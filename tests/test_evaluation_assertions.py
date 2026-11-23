@@ -294,3 +294,33 @@ def test_assertion_revision_retains_plan_and_rechecks_new_statement(example, mon
     state = check_assertions(repo, plan, final, task.result_read_audit, review)
     assert state["items"][0]["status"] == "supported"
     assert state["run_id"] == "revised"
+
+
+def test_source_quote_ignores_trailing_whitespace_but_keeps_leading_indent_and_line_count(tmp_path):
+    from oskernel_agent.analysis.source_evidence import check_source_quote
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    src = "void f(void) {\n  int r; \n  \n  return;\n}\n"
+    (repo / "lock.c").write_text(src, encoding="utf-8")
+    lines = src.splitlines()
+    output = f"<path>{repo / 'lock.c'}</path>\n<content>\n" + "\n".join(
+        f"{i + 1}: {v}" for i, v in enumerate(lines)) + "\n</content>"
+    events = [
+        {"type": "tool_use", "sessionID": "s", "part": {"type": "tool", "tool": "read",
+            "callID": "1", "state": {"status": "completed", "input": {}, "output": output}}},
+        {"type": "step_finish", "sessionID": "s", "part": {"reason": "stop"}},
+    ]
+    audit = build_read_audit("\n".join(json.dumps(e) for e in events), repo,
+                             batch_id="ws", run_id="s", returncode=0)[0]
+    # Stripping trailing space on code line and blank line is accepted.
+    checked, err = check_source_quote(repo, audit, {
+        "ref": "lock.c:1-5", "quote": "void f(void) {\n  int r;\n\n  return;\n}"})
+    assert err is None and checked is not None
+    # Changing leading indentation is still rejected.
+    _, err_indent = check_source_quote(repo, audit, {
+        "ref": "lock.c:1-5", "quote": "void f(void) {\nint r;\n\n  return;\n}"})
+    assert err_indent == "unverified_evidence"
+    # Dropping a blank line (wrong line count) is still rejected.
+    _, err_count = check_source_quote(repo, audit, {
+        "ref": "lock.c:1-5", "quote": "void f(void) {\n  int r;\n  return;\n}"})
+    assert err_count == "unverified_evidence"

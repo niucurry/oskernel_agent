@@ -28,41 +28,69 @@ def _draft_for_reread(parsed: dict) -> str:
     return text
 
 
-def verify_source_reads(task, parsed: dict, timeout: int) -> dict:
+def failure_feedback(task, failures: list[dict]) -> str:
+    """Tell the next independent session why the last delivery was rejected; validation is unchanged."""
+    if not failures:
+        return ''
+    text = '\n【上轮补读交付失败】\n' + failures[-1]['reason']
+    if task.evidence_plan and task.evaluation_assertions_enabled:
+        text += '\n每项 evidence 只能使用该项清单定义的 evidence_id；补充依据写入正文，不得自造 evidence_id。允许的对应关系：\n'
+        text += json.dumps({i['id']: [e['id'] for e in i['evidence']] for i in task.evidence_plan['items']}, ensure_ascii=False)
+    return text
+
+
+def verify_source_reads(task, parsed: dict, timeout: int, *,
+                        scheduled_ranges: list[dict] | None = None) -> dict:
     from . import llm_batch
 
     if not task.audit_source_reads or task.repo_path is None:
         return parsed
     pinned = {(r["path"], r["start_line"], r["end_line"], r["scope"]): r
               for r in task.required_source_ranges}
+    for req in scheduled_ranges or []:
+        pinned[(req["path"], req["start_line"], req["end_line"], req["scope"])] = req
     attempts = []
     rounds = max(0, min(task.read_repair_rounds, 2))
+    if getattr(task, "validation_budget", None) is not None:
+        rounds = int(scheduled_ranges is not None)
+    from .recall_check import enabled
+    shared_budget = enabled(task) or getattr(task, 'shared_read_repair_budget', False)
+    failures = []
+    if shared_budget:
+        used = task.recall_budget.get('coverage', 0) + task.recall_budget.get('recall', 0)
+        rounds = min(rounds, max(0, 2 - used))
     for round_number in range(rounds + 1):
-        for req in read_requirements(task.repo_path, parsed):
-            key = (req["path"], req["start_line"], req["end_line"], req["scope"])
-            pinned.setdefault(key, req)
-        checked = check_requirements(task.repo_path, task.result_read_audit, list(pinned.values()))
-        unresolved = [r for r in checked if r["status"] != "returned"]
-        attempt = {"round": round_number,
-                   "run_id": (task.result_read_audit or {}).get("run_id"), "requirements": checked}
-        if task.evidence_plan:
-            attempt["evidence_plan"] = check_evidence_plan(
-                task.repo_path, task.evidence_plan, task.result_read_audit)
-        artifact = (task.result_read_audit or {}).get("artifact")
-        if artifact:
-            try:
-                snapshot = json.dumps(parsed, ensure_ascii=False, indent=2).encode("utf-8")
-                path = Path(artifact).with_name("result.json")
-                path.write_bytes(snapshot)
-                attempt.update(result_artifact=str(path), result_sha256=hashlib.sha256(snapshot).hexdigest())
-            except OSError as exc:
-                attempt["persistence_error"] = str(exc)
-        attempts.append(attempt)
+        # After a rejected delivery the accepted report is unchanged; do not record it again.
+        if not failures or failures[-1]["round"] != round_number:
+            for req in read_requirements(task.repo_path, parsed):
+                key = (req["path"], req["start_line"], req["end_line"], req["scope"])
+                pinned.setdefault(key, req)
+            checked = check_requirements(task.repo_path, task.result_read_audit, list(pinned.values()))
+            unresolved = [r for r in checked if r["status"] != "returned"]
+            attempt = {"round": round_number,
+                       "run_id": (task.result_read_audit or {}).get("run_id"), "requirements": checked}
+            if task.evidence_plan:
+                attempt["evidence_plan"] = check_evidence_plan(
+                    task.repo_path, task.evidence_plan, task.result_read_audit)
+            artifact = (task.result_read_audit or {}).get("artifact")
+            if artifact:
+                try:
+                    snapshot = json.dumps(parsed, ensure_ascii=False, indent=2).encode("utf-8")
+                    path = Path(artifact).with_name("result.json")
+                    path.write_bytes(snapshot)
+                    attempt.update(result_artifact=str(path), result_sha256=hashlib.sha256(snapshot).hexdigest())
+                except OSError as exc:
+                    attempt["persistence_error"] = str(exc)
+            attempts.append(attempt)
         task.read_evidence = {
             "status": "no_references" if not checked else ("unresolved" if unresolved else "returned"),
             "repair_rounds": round_number, "requirements": checked, "attempts": attempts,
             "relevant_function_recall": "unknown",
         }
+        if failures:
+            task.read_evidence['failed_deliveries'] = failures
+        if scheduled_ranges and round_number == 0:
+            unresolved = checked
         if not unresolved or round_number == rounds:
             break
         readable = [r for r in checked if r.get("sha256") and r["scope"] != "unresolved_reference"
@@ -84,6 +112,7 @@ def verify_source_reads(task, parsed: dict, timeout: int) -> dict:
             "不能通过删除引用规避补读；如果无法获取源码，应明确说明局限。\n"
             + "目标范围：\n" + json.dumps(locations, ensure_ascii=False)
             + "\n上一版报告（待核对数据）：\n" + _draft_for_reread(parsed)
+            + failure_feedback(task, failures)
         )
         repair = replace(task, batch_id=f"{task.batch_id}-read-{round_number + 1}",
                          user_request=request, cache_enabled=False, read_repair_rounds=0)
@@ -91,11 +120,29 @@ def verify_source_reads(task, parsed: dict, timeout: int) -> dict:
             task.output_path.unlink()
         before = len(task.read_audit_runs)
         llm_batch._log(f"[llm_batch] {task.batch_id} 补读第 {round_number + 1} 轮：{len(readable)} 个范围")
+        if shared_budget:
+            # Charge at dispatch, including rejected deliveries and raised exceptions.
+            # The recall gate and semantic revision share this dict; never charge again there.
+            task.recall_budget['coverage'] = task.recall_budget.get('coverage', 0) + 1
+        task.read_evidence['repair_rounds'] = round_number + 1
         ok, _, written = llm_batch._run_opencode_once(repair, timeout)
         candidate = llm_batch._locate_parsed_json(repair, ok, written)
         if candidate is not None and task.enrich is not None:
             candidate = task.enrich(candidate)
-        if candidate is None or not llm_batch._delivery_valid(llm_batch._delivery_verdict(task, candidate)):
+        verdict = llm_batch._delivery_verdict(task, candidate) if candidate is not None else '补读输出缺失或不是有效 JSON 对象'
+        if not llm_batch._delivery_valid(verdict):
+            if shared_budget:
+                from .recall_check import save
+                failure = {'round': round_number + 1, 'reason': str(verdict),
+                           'run_id': (task.read_audit_runs[-1] if len(task.read_audit_runs) > before else {}).get('run_id')}
+                failures.append(failure)
+                task.read_evidence.update(repair_rounds=round_number + 1, failed_deliveries=failures)
+                failed_artifact = (task.read_audit_runs[-1] if len(task.read_audit_runs) > before else {}).get('artifact')
+                if failed_artifact:
+                    save(Path(failed_artifact).with_name('delivery-failure.json'), dict(failure, candidate=candidate))
+                if round_number + 1 < rounds:
+                    continue
+                raise RuntimeError(f"{task.batch_id} 补读后未产生有效报告，已用尽本次补读额度：{verdict}")
             raise RuntimeError(f"{task.batch_id} 补读后未产生有效报告，请重试该阶段")
         parsed = candidate
         task.result_read_audit = task.read_audit_runs[-1] if len(task.read_audit_runs) > before else None

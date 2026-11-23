@@ -1,0 +1,329 @@
+{
+  "version": 1,
+  "name": "six-reviewed-claims-development-execution",
+  "dataset_role": "development",
+  "scope": "Exact spinlock/sleeplock function bodies on Linux x86_64, deterministic CPU/process/interrupt/panic stubs; all six pre-existing reviewed claims retained.",
+  "limitations": [
+    "not_a_kernel_boot",
+    "same_development_repository_not_independent_data",
+    "no_concurrent_scheduler_or_memory_model_test",
+    "stub_cpu_and_proc_layouts_not_kernel_ABI",
+    "panic_stub_longjmp_not_real_kernel_panic",
+    "expected_results_are_evaluator_declared",
+    "not_all_claim_facets_executed",
+    "no_score_mapping"
+  ],
+  "headers": [
+    "sleeplock.h",
+    "spinlock.h",
+    "types.h",
+    "config.h"
+  ],
+  "report_file_sha256": "4be805ea8dd5d5d26ad6ccc03f78ac8605844ecf87d5243e5fc70ee17de5e2e3",
+  "plan_file_sha256": "1ba54ee3e4ce1bee91b9408cd888ee19899818358b8d59674ffbad1f37cd9233",
+  "source_inventory_sha256": "06559149551522db77eb51d69651918fea520abaae1bd0a9f361bd27c1d7ad14",
+  "sources": {
+    "kernel/spinlock.c": [
+      "initlock",
+      "acquire",
+      "release",
+      "holding",
+      "push_off",
+      "pop_off"
+    ],
+    "kernel/sleeplock.c": [
+      "initsleeplock",
+      "acquiresleep",
+      "releasesleep",
+      "holdingsleep"
+    ]
+  },
+  "claims": [
+    {
+      "id": "2ced1731c51c53d727dd",
+      "key": "release-ownership",
+      "text": "releasesleep 不校验调用者是否为持有者，直接清零 locked/pid 并 wakeup；非持有者调用会静默破坏互斥，而 self spinlock 的 release 在 !holding 时 panic。",
+      "sha256": "84116c2e85a80281d48e065d96cf11a350ab77bb348b1a533bfd608db9c7f013",
+      "bounded_question": "同一 CPU 上切换进程身份后，睡眠锁释放清状态；自旋锁非所属 CPU／未持锁释放进入 panic 分支。",
+      "unresolved_facets": [
+        "真实并发互斥是否被破坏、调用约束和调度器不在本实验内。"
+      ]
+    },
+    {
+      "id": "a8cab5e972e7b08095cd",
+      "key": "lock-names",
+      "text": "所有睡眠锁的内部自旋锁统一命名为 sleep lock，panic 或调试输出无法区分具体实例。",
+      "sha256": "e8315ec30b4da633d849fe20bb94c30965fc4926447f7f7ca215eb168e44fd7c",
+      "bounded_question": "两个不同外部名字保留在睡眠锁，内嵌锁名字相同；重入 panic 的名字相同。",
+      "unresolved_facets": [
+        "未遍历所有调用点、打印工具或所有类型的诊断输出。"
+      ]
+    },
+    {
+      "id": "c20cc3131744e4e80cff",
+      "key": "busy-spin",
+      "text": "自旋等待为无条件空循环，没有 pause 或让出动作，长临界区在单核或虚拟化环境下会持续占用流水线。",
+      "sha256": "92bb04381f0305ba142c8d038ce2504ab134b5a67fa9d101a5f1765a7c36af72",
+      "bounded_question": "本轮不把顺序执行当作忙等性能测量。",
+      "unresolved_facets": [
+        "单核／虚拟化条件下的流水线占用、争用和吞吐没有测量。"
+      ]
+    },
+    {
+      "id": "d26cd2f66b2ec6dd945d",
+      "key": "null-context",
+      "text": "acquiresleep 与 holdingsleep 直接解引用 myproc()，而 cpuinit 将 cpus[].proc 置 0（kernel/cpu.c:20），无当前进程上下文调用会空指针；pid 复用误判仍需核验。",
+      "sha256": "63c55c04f83bda50109889ce4b5246f63b6d6ef157f02e88a3007c2063adacb2",
+      "bounded_question": "仅对 unlocked + NULL 当前进程执行 holdingsleep 短路路径，延续已发现的开发反例。",
+      "unresolved_facets": [
+        "locked=true 的空指针路径、真实 CPU 初始化到调用的可达性、PID 生命周期未执行。"
+      ]
+    },
+    {
+      "id": "7c8d4e40c06c05f6c6f2",
+      "key": "memory-order",
+      "text": "获取后与释放前各插入一次 __sync_synchronize 全屏障，保证临界区访存不被重排到锁外。",
+      "sha256": "c839e7ea16707f928f579fb1426132cc7803fb61886c63789251cdf0896d6735",
+      "bounded_question": "本轮不把 x86_64 主机顺序测试当作目标架构内存模型证明。",
+      "unresolved_facets": [
+        "RISC-V／LoongArch 屏障生成、弱内存并发重排、完整临界区可见性未验证。"
+      ]
+    },
+    {
+      "id": "a5e274298b6c836ffbd0",
+      "key": "reentry",
+      "text": "acquire 先 push_off 关中断，并在 holding 成立时 panic，避免同 CPU 重入与中断导致的死锁。",
+      "sha256": "6152d267330097c5802401073c1f0a67d2c32fb878d3c0efa05637fa6def517b",
+      "bounded_question": "同 CPU 重入的 panic 前调用顺序及中断计数嵌套恢复在桩环境中检查。",
+      "unresolved_facets": [
+        "真实硬件关中断、中断重入调度和整个内核死锁自由性未验证。"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "id": "sleep_release_owner",
+      "conditions": "locked=1, owner pid=7, current pid=7, CPU=0, interrupts initially enabled; wakeup stub only",
+      "expected": {
+        "locked": 0,
+        "pid": 0,
+        "guard_locked": 0,
+        "interrupts": 1,
+        "noff": 0,
+        "wakeup": 1,
+        "myproc": 0,
+        "wake_after_clear": 1
+      },
+      "relations": {
+        "release-ownership": {
+          "kind": "observation",
+          "interpretation": "观察清零及唤醒先后；未调用 myproc。互斥的真实并发后果仍未验证。"
+        },
+        "lock-owner-state": {
+          "kind": "observation",
+          "interpretation": "预定源码项的有限行为观测，不补齐原引文缺口，不计算分数。"
+        }
+      }
+    },
+    {
+      "id": "sleep_release_nonowner",
+      "conditions": "locked=1, owner pid=7, current pid=9, CPU=0, interrupts initially enabled; wakeup stub only",
+      "expected": {
+        "locked": 0,
+        "pid": 0,
+        "guard_locked": 0,
+        "interrupts": 1,
+        "noff": 0,
+        "wakeup": 1,
+        "myproc": 0,
+        "wake_after_clear": 1
+      },
+      "relations": {
+        "release-ownership": {
+          "kind": "observation",
+          "interpretation": "观察清零及唤醒先后；未调用 myproc。互斥的真实并发后果仍未验证。"
+        },
+        "lock-owner-state": {
+          "kind": "observation",
+          "interpretation": "预定源码项的有限行为观测，不补齐原引文缺口，不计算分数。"
+        }
+      }
+    },
+    {
+      "id": "spin_release_nonowner",
+      "conditions": "CPU 0 acquired guard; switch stub CPU to 1, then release; panic stub longjmps",
+      "expected": {
+        "panic": "release,lk:guard,hart:1\n",
+        "locked": 1,
+        "owner_cpu": 0,
+        "cpu0_noff": 1,
+        "cpu1_noff": 0
+      },
+      "relations": {
+        "release-ownership": {
+          "kind": "observation",
+          "interpretation": "非所属 CPU 进入原 release 的 panic 分支，未清锁；CPU 切换为测试桩。"
+        }
+      }
+    },
+    {
+      "id": "spin_release_unlocked",
+      "conditions": "initialized unlocked guard; CPU 0 releases without acquire; panic stub longjmps",
+      "expected": {
+        "panic": "release,lk:guard,hart:0\n",
+        "locked": 0,
+        "owner_cpu": -1,
+        "cpu0_noff": 0,
+        "cpu1_noff": 0
+      },
+      "relations": {
+        "release-ownership": {
+          "kind": "observation",
+          "interpretation": "未持锁释放进入 panic 分支，不等同于完整内核异常处理。"
+        }
+      }
+    },
+    {
+      "id": "spin_reentry",
+      "conditions": "CPU 0 acquires guard twice; interrupts initially enabled; panic stub longjmps",
+      "expected": {
+        "panic": "double acquire guard",
+        "locked": 1,
+        "noff": 2,
+        "interrupts": 0,
+        "off_calls": 2
+      },
+      "relations": {
+        "reentry": {
+          "kind": "observation",
+          "interpretation": "第二次获取先调用 push_off 再进入重入 panic；不证明全局无死锁。"
+        }
+      }
+    },
+    {
+      "id": "spin_roundtrip_enabled",
+      "conditions": "CPU 0 sequential acquire/release, interrupts initially 1, no contention",
+      "expected": {
+        "acquired_state": 1,
+        "locked": 0,
+        "owner_cleared": 1,
+        "noff": 0,
+        "interrupts": 1,
+        "off_calls": 1,
+        "on_calls": 1
+      },
+      "relations": {
+        "reentry": {
+          "kind": "observation",
+          "interpretation": "只核对中断桩与嵌套计数恢复，不作为并发屏障或硬件关中断验证。"
+        }
+      }
+    },
+    {
+      "id": "spin_roundtrip_disabled",
+      "conditions": "CPU 0 sequential acquire/release, interrupts initially 0, no contention",
+      "expected": {
+        "acquired_state": 1,
+        "locked": 0,
+        "owner_cleared": 1,
+        "noff": 0,
+        "interrupts": 0,
+        "off_calls": 1,
+        "on_calls": 0
+      },
+      "relations": {
+        "reentry": {
+          "kind": "observation",
+          "interpretation": "只核对中断桩与嵌套计数恢复，不作为并发屏障或硬件关中断验证。"
+        }
+      }
+    },
+    {
+      "id": "nested_locks",
+      "conditions": "CPU 0 acquires two distinct guards, releases inner then outer; interrupts initially enabled",
+      "expected": {
+        "both_depth": 2,
+        "inner_depth": 1,
+        "inner_interrupts": 0,
+        "final_depth": 0,
+        "final_interrupts": 1,
+        "off_calls": 2,
+        "on_calls": 1
+      },
+      "relations": {
+        "reentry": {
+          "kind": "observation",
+          "interpretation": "两把不同锁的嵌套中断计数路径；没有构造线程争用或真实中断。"
+        }
+      }
+    },
+    {
+      "id": "sleep_name_pair",
+      "conditions": "Initialize two sleep locks using distinct static names alpha and beta",
+      "expected": {
+        "first_outer": "alpha",
+        "second_outer": "beta",
+        "first_inner": "sleep lock",
+        "second_inner": "sleep lock"
+      },
+      "relations": {
+        "lock-names": {
+          "kind": "observation",
+          "interpretation": "在两实例中外部名字不同、内嵌自旋锁名字相同；不能据此概括所有诊断渠道。"
+        },
+        "lock-owner-state": {
+          "kind": "observation",
+          "interpretation": "预定源码项的有限行为观测，不补齐原引文缺口，不计算分数。"
+        }
+      }
+    },
+    {
+      "id": "name_panic_alpha",
+      "conditions": "Acquire internal spinlock of sleep lock named alpha twice on CPU 0; panic stub",
+      "expected": {
+        "panic": "double acquire sleep lock"
+      },
+      "relations": {
+        "lock-names": {
+          "kind": "observation",
+          "interpretation": "两次独立进程的原 acquire panic 名字相同，仅涉及该诊断分支。"
+        }
+      }
+    },
+    {
+      "id": "name_panic_beta",
+      "conditions": "Acquire internal spinlock of sleep lock named beta twice on CPU 0; panic stub",
+      "expected": {
+        "panic": "double acquire sleep lock"
+      },
+      "relations": {
+        "lock-names": {
+          "kind": "observation",
+          "interpretation": "两次独立进程的原 acquire panic 名字相同，仅涉及该诊断分支。"
+        }
+      }
+    },
+    {
+      "id": "holding_unlocked_no_process",
+      "conditions": "Initialized unlocked sleep lock; myproc stub returns NULL; real extracted spinlock functions used",
+      "expected": {
+        "result": 0,
+        "myproc": 0,
+        "locked": 0,
+        "guard_locked": 0,
+        "interrupts": 1,
+        "noff": 0
+      },
+      "relations": {
+        "null-context": {
+          "kind": "counterexample",
+          "interpretation": "未持锁时短路返回 0，不调用 myproc，限定原来无条件空指针说法；已知开发反例的扩展依赖复现。"
+        },
+        "lock-owner-state": {
+          "kind": "observation",
+          "interpretation": "预定源码项的有限行为观测，不补齐原引文缺口，不计算分数。"
+        }
+      }
+    }
+  ]
+}

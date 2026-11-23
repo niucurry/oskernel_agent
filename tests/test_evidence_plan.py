@@ -165,7 +165,9 @@ def test_unmentioned_configuration_is_pinned_and_repaired_with_bounded_budget(ex
     def run(cmd, **kwargs):
         calls.append(cmd)
         if len(calls) > 1:
-            assert "源码读取补证" in " ".join(cmd)
+            prompt = kwargs['stdin'].read().decode('utf-8')
+            assert "源码读取补证" in prompt and "config.h" in prompt
+            assert kwargs['stdin'].read() == b''
         # The writer neither cites nor admits the missing configuration.
         task.output_path.write_text(json.dumps({"summary": "仅描述入口 request.c:1",
                                                 "evidence_plan": {"status": "returned"}}))
@@ -173,7 +175,7 @@ def test_unmentioned_configuration_is_pinned_and_repaired_with_bounded_budget(ex
             (repo / "config.h").write_text("#define DEFAULT_RETRIES 9\n")
         text = events(repo, include_config=mode == "repair" and len(calls) > 1, session=f"s{len(calls)}")
         return SimpleNamespace(returncode=0, stdout=text, stderr="")
-    monkeypatch.setattr(llm_batch.subprocess, "run", run)
+    monkeypatch.setattr(llm_batch, "_run_process", run)
     result = llm_batch.run_batch_task(task)
     assert "config.h" not in result["summary"]
     checked = check_evidence_plan(repo, task.evidence_plan, task.result_read_audit)

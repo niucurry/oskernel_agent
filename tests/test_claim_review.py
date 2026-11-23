@@ -176,6 +176,65 @@ def test_failed_reviewer_remains_insufficient_and_report_escapes_markup(repo, mo
     assert "<script>" not in html and "&lt;script&gt;" in html
 
 
+@pytest.mark.parametrize('finish,verdict,want_error', [
+    ('length', 'supported', 'review_length_limit'), ('stop', 'insufficient', None)])
+def test_execution_failure_is_distinct_from_valid_insufficient(repo, monkeypatch, finish, verdict, want_error):
+    from oskernel_agent.reports.html_tree import _render_claim_reviews
+    monkeypatch.setenv('AGENT_RECALL_CHECK', '1')
+    claims = select_claims(repo, draft())['selected']
+    def runner(task, timeout):
+        task.output_path.write_text(json.dumps(response(claims, verdict)))
+        task.read_audit_runs.append(audit(repo))
+        llm_batch._record_review_outcome(task, json.dumps({'type': 'step_finish', 'sessionID': 's1',
+                                                         'part': {'reason': finish}}), 0)
+        return True, '', []
+    monkeypatch.setattr(llm_batch, '_run_opencode_once', runner)
+    checked = claim_review._review_once(repo, claims, repo / 'length-review', 'check', 10)
+    assert all(c['verdict'] == 'insufficient' for c in checked['reviews'])
+    assert checked['execution']['status'] == ('length_limit' if want_error else 'completed')
+    for row in checked['reviews']:
+        assert (want_error in row['errors']) if want_error else not row['errors']
+    if want_error:
+        rendered = _render_claim_reviews({'verdict': {'claim_review': {'status': 'completed',
+            'claims': [dict(claims[0], status='insufficient', reviews=checked['reviews'])]}}})
+        assert '生成因长度限制结束，未形成有效判断' in rendered
+
+
+@pytest.mark.parametrize('enabled,measured,isolated,agent,expected', [
+    ('1', '0', '1', 'os-kernel-claim-review', 16384),
+    ('0', '0', '1', 'os-kernel-claim-review', 4096),
+    ('0', '1', '1', 'os-kernel-claim-review', 16384),
+    ('1', '0', '1', 'os-kernel-subsys', 4096),
+    ('1', '0', '0', 'os-kernel-claim-review', None),
+])
+def test_output_budget_changes_only_private_review_configuration(repo, monkeypatch, enabled, measured, isolated, agent, expected):
+    source = repo / 'source-config'
+    source.mkdir()
+    permissions = {'read': 'allow', 'bash': 'deny'}
+    config = {'model': 'audit/mock', 'agent': {'os-kernel-claim-review': {'permission': permissions}},
+              'provider': {'audit': {'models': {'mock': {'limit': {'context': 65536, 'output': 4096}}}}}}
+    original = json.dumps(config)
+    (source / 'opencode.json').write_text(original)
+    monkeypatch.setenv('AGENT_RECALL_CHECK', enabled)
+    monkeypatch.setenv('AGENT_MEASURE_CLAIM_REVIEW', measured)
+    monkeypatch.setenv('AGENT_OPENCODE_ISOLATED_DATA', isolated)
+    monkeypatch.setenv('AGENT_CLAIM_REVIEW_OUTPUT_TOKENS', '16384')
+    monkeypatch.setenv('AGENT_OPENCODE_SOURCE_CONFIG_DIR', str(source))
+    monkeypatch.setenv('AGENT_OPENCODE_SOURCE_DATA_DIR', str(repo / 'unused-auth'))
+    monkeypatch.setattr(llm_batch, '_opencode_isolated_root', lambda: repo / 'runtime')
+    task = llm_batch.BatchTask('review-budget', agent, '', repo / 'out.json', repo, '', repo_path=repo)
+    if expected is None:
+        with pytest.raises(ValueError, match='独立 OpenCode 数据目录'):
+            llm_batch._opencode_env(task)
+    else:
+        env = llm_batch._opencode_env(task)
+        private = json.loads((Path(env['XDG_CONFIG_HOME']) / 'opencode/opencode.json').read_text())
+        assert private['provider']['audit']['models']['mock']['limit']['output'] == expected
+        assert private['agent']['os-kernel-claim-review']['permission'] == permissions
+        assert private['model'] == config['model']
+    assert (source / 'opencode.json').read_text() == original
+
+
 def test_restored_model_metadata_is_not_trusted(repo):
     from oskernel_agent.pipeline.tree_builder import _apply_subsys_result, _review_description_result
     parsed = {"summary": "说明", "modules": [], "claim_review": {"status": "supported"}}

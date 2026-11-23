@@ -49,7 +49,8 @@ def review_prefix(text: str) -> str:
     return match[1] if match else ""
 
 
-def select_claims(repo: Path, result: dict, limit: int = 6, *, assertions: dict | None = None) -> dict:
+def select_claims(repo: Path, result: dict, limit: int = 6, *, assertions: dict | None = None,
+                  all_assertions: bool = False) -> dict:
     candidates = []
     inventory = {}
 
@@ -87,10 +88,10 @@ def select_claims(repo: Path, result: dict, limit: int = 6, *, assertions: dict 
             add(["modules", index, "summary"], module.get("summary"))
     if assertions:
         for row in assertions["items"]:
-            if row["status"] != "ready_for_review":
+            if row["status"] != "ready_for_review" and not all_assertions:
                 continue
             candidates.append({"id": row["claim_id"], "route": ["evaluation_claims", row["item_id"]],
-                "text": row["statement"], "location": row["evidence"][0]["ref"], "kind": "evaluation_assertion",
+                "text": row["statement"], "location": next((e["ref"] for e in row["evidence"]), ""), "kind": "evaluation_assertion",
                 "priority": 200, "selection_factors": {"declared_evaluation_item": row["item_id"]},
                 "requirements": row["requirements"], "assertion_context": {
                     key: row[key] for key in ("item_id", "question", "scope", "conditions", "counterevidence",

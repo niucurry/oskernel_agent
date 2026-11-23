@@ -646,9 +646,10 @@ def _process_one_subsys(subsys_node: dict, repo_path: Path,
         cache_validator=_delivery_complete,
         audit_source_reads=True,
         read_repair_rounds=2,
+        recall_scope=tuple(str(f.get("path", "")) for f in subsys_node.get("files", [])),
     )
     from ..engines.evidence_plan import bind_evidence_plan
-    bind_evidence_plan(task, subsys_node.get("_evidence_plan"), with_assertions=True)
+    bind_evidence_plan(task, subsys_node.get("_evidence_plan"), with_assertions=True, scheduled=True)
     parsed = run_batch_task(
         task,
         schema_hint='{"name":str,"role":str,"summary":str,'
@@ -2103,6 +2104,9 @@ def _review_description_result(task: BatchTask, parsed: dict) -> tuple[dict, dic
             raise RuntimeError("评价断言未形成完整有效输出：" + "；".join(errors))
     if task.result_read_audit is None:
         return parsed, {"status": "unknown", "reason": "no_current_run_audit"}
+    if getattr(task, "validation_budget", None) is not None:
+        from ..engines.evidence_scheduler import validate_report
+        return validate_report(task, parsed)
     from ..engines.claim_review import review_and_revise
     return review_and_revise(task, parsed)
 
@@ -2164,7 +2168,7 @@ def run_verdict_stage(tree_root: dict, facts: dict | None,
         audit_source_reads=True,
         read_repair_rounds=2,
     )
-    bind_evidence_plan(task, plan, with_assertions=True)
+    bind_evidence_plan(task, plan, with_assertions=True, scheduled=True)
     parsed = run_batch_task(
         task,
         schema_hint='{"score_total":int,"dimensions":[...6 items...],'

@@ -22,10 +22,27 @@ def _statement_ends(tree, function: dict) -> list[tuple[int, int]]:
     for node in walk(tree.root_node):
         if (node.type in _STATEMENTS and not node.has_error and node.text.endswith(b";")
                 and node.start_byte > function["body_byte"]
+                and node.end_byte <= function.get("body_end_byte", node.end_byte)
                 and node.end_point[0] + 1 <= function["end_line"]
                 and (node.parent is None or node.parent.type not in {"for_statement", "for_range_loop"})):
             ends.add((node.end_point[0] + 1, node.end_byte))
     return sorted(ends)
+
+
+def marker_points(tree, function: dict, data: bytes, positions: tuple[str, ...]) -> list[dict]:
+    """Where start/mid/end markers go; short functions only get the positions that exist."""
+    start_line = data[:function["body_byte"] + 1].count(b"\n") + 1
+    points = [{"position": "start", "line": start_line, "byte": function["body_byte"] + 1}]
+    ends = [e for e in (_statement_ends(tree, function) if tree else []) if e[0] != start_line]
+    chosen = {}
+    if "end" in positions and ends:
+        chosen["end"] = ends[-1]
+    middle = (function["start_line"] + function["end_line"]) / 2
+    rest = [e for e in ends if e[0] != chosen.get("end", (0,))[0]]
+    if "mid" in positions and rest:
+        chosen["mid"] = min(rest, key=lambda e: abs(e[0] - middle))
+    points += [{"position": position, "line": line, "byte": byte} for position, (line, byte) in chosen.items()]
+    return sorted(points, key=lambda m: m["line"])
 
 
 def _write_json(path: Path, value: object, *, private: bool = False) -> None:
@@ -114,21 +131,9 @@ def prepare_canary(repo: Path, targets: list[dict], destination: Path,
         for target in group:
             # Insertions never add newlines, so lines from the original bytes stay valid.
             target["marker_line"] = data[:target["body_byte"] + 1].count(b"\n") + 1
-            markers = [{"position": "start", "line": target["marker_line"],
-                        "byte": target["body_byte"] + 1, "token": target["token"]}]
-            ends = [e for e in (_statement_ends(tree, target) if tree else [])
-                    if e[0] != target["marker_line"]]
-            chosen = {}
-            if "end" in positions and ends:
-                chosen["end"] = ends[-1]
-            middle = (target["start_line"] + target["end_line"]) / 2
-            rest = [e for e in ends if e[0] != chosen.get("end", (0,))[0]]
-            if "mid" in positions and rest:
-                chosen["mid"] = min(rest, key=lambda e: abs(e[0] - middle))
-            for position, (line, byte) in chosen.items():
-                markers.append({"position": position, "line": line, "byte": byte,
-                                "token": secrets.token_hex(16)})
-            target["markers"] = sorted(markers, key=lambda m: m["line"])
+            target["markers"] = [dict(point, token=target["token"] if point["position"] == "start"
+                                      else secrets.token_hex(16))
+                                 for point in marker_points(tree, target, data, positions)]
             inserts += target["markers"]
         for marker in sorted(inserts, key=lambda m: m["byte"], reverse=True):
             token = f" /* {MARKER}{marker['token']} */ ".encode()

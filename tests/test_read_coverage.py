@@ -108,13 +108,14 @@ def test_real_batch_path_repairs_then_rechecks_full_function(repo, monkeypatch):
         invocations.append(cmd)
         ranges = [[1, 80], [263, 302]] if len(invocations) == 1 else [[1, 200], [201, 302]]
         if len(invocations) == 2:
-            assert "源码读取补证" in " ".join(cmd)
-            assert '"end_line": 302' in " ".join(cmd)
+            prompt = kwargs['stdin'].read().decode('utf-8')
+            assert "源码读取补证" in prompt and '"end_line": 302' in prompt
+            assert kwargs['stdin'].read() == b''
         report = {"summary": "mm.c:250"}
         task.output_path.write_text(json.dumps(report))
         return SimpleNamespace(stdout=_events(repo, ranges, report, f"s{len(invocations)}"),
                                stderr="", returncode=0)
-    monkeypatch.setattr(llm_batch.subprocess, "run", run)
+    monkeypatch.setattr(llm_batch, "_run_process", run)
     result = llm_batch.run_batch_task(task)
     assert result["summary"] == "mm.c:250"
     assert len(invocations) == 2
@@ -135,7 +136,7 @@ def test_deleting_citation_and_disjoint_sessions_cannot_pass(repo, monkeypatch):
         ranges = [[1, 200]] if len(calls) == 1 else [[201, 302]]
         return SimpleNamespace(stdout=_events(repo, ranges, report, f"s{len(calls)}"),
                                stderr="", returncode=0)
-    monkeypatch.setattr(llm_batch.subprocess, "run", run)
+    monkeypatch.setattr(llm_batch, "_run_process", run)
     llm_batch.run_batch_task(task)
     assert len(calls) == 3
     assert task.read_evidence["status"] == "unresolved"
@@ -152,7 +153,27 @@ def test_failed_delivery_retry_keeps_original_evidence_identity(repo, monkeypatc
             task.output_path.write_text('{"summary":"mm.c:2"}')
         return SimpleNamespace(stdout=_events(repo, [[1, 2]], {}, f"s{len(calls)}"),
                                stderr="", returncode=0)
-    monkeypatch.setattr(llm_batch.subprocess, "run", run)
+    monkeypatch.setattr(llm_batch, "_run_process", run)
     llm_batch.run_batch_task(task)
     assert len(calls) == 2
     assert task.result_read_audit["session_ids"] == ["s1"]
+
+
+def test_normal_review_can_share_two_rereads_across_author_revision(repo, monkeypatch):
+    from dataclasses import replace
+    task = task_for(repo, monkeypatch)
+    task.shared_read_repair_budget = True
+    monkeypatch.setenv('AGENT_RECALL_CHECK', '0')
+    calls = []
+    def partial(cmd, **kwargs):
+        calls.append(cmd)
+        report = {'summary': 'mm.c:250'}
+        task.output_path.write_text(json.dumps(report))
+        return SimpleNamespace(stdout=_events(repo, [[1, 20]], report, f's{len(calls)}'), stderr='', returncode=0)
+    monkeypatch.setattr(llm_batch, '_run_process', partial)
+    llm_batch.run_batch_task(task)
+    assert len(calls) == 3 and task.recall_budget == {'coverage': 2}
+    revised = replace(task, batch_id='revised', read_audit_runs=[], result_read_audit=None, read_evidence={})
+    llm_batch.run_batch_task(revised)
+    assert len(calls) == 4 and revised.recall_budget == {'coverage': 2}
+    assert revised.read_evidence['status'] == 'unresolved'

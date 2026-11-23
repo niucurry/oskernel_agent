@@ -11,17 +11,20 @@ from pathlib import Path
 import shutil
 import sys
 import threading
+import time
 
 import pytest
 
 from oskernel_agent.analysis.read_audit import report_read_audit
 from oskernel_agent.engines import llm_batch
+from oskernel_agent.engines.request_budget import RequestBudget
+from oskernel_agent.engines.request_recorder import RecordingProxy, load_records
 
 
 @pytest.mark.skipif(os.environ.get("OSKERNEL_TEST_OPENCODE") != "1",
                     reason="real OpenCode transport test is opt-in")
-@pytest.mark.parametrize("repair_mode", [False, True])
-def test_real_native_and_project_mcp_tools_share_audit(tmp_path, monkeypatch, repair_mode):
+@pytest.mark.parametrize("repair_mode,budgeted", [(False, False), (True, False), (True, True)])
+def test_real_native_and_project_mcp_tools_share_audit(tmp_path, monkeypatch, repair_mode, budgeted):
     pytest.importorskip("mcp")
     executable = shutil.which("opencode")
     if not executable:
@@ -99,10 +102,21 @@ def test_real_native_and_project_mcp_tools_share_audit(tmp_path, monkeypatch, re
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
+    upstream = f"http://127.0.0.1:{server.server_port}"
+    budget = proxy = None
+    if budgeted:
+        budget = RequestBudget.create(tmp_path / "budget.jsonl", {
+            "version": 1, "budget_id": "localhost-opencode-repair", "max_requests": 20,
+            "max_total_tokens": 1000000, "expires_at": time.time() + 240,
+            "models": {"mock": {"max_prompt_tokens": 65536, "max_completion_tokens": 4096,
+                "bound_basis": "localhost scripted model returns exactly 1 input + 1 output token"}}})
+        proxy = RecordingProxy(upstream, "local-test", tmp_path / "model-requests", timeout=30, budget=budget)
+        proxy.__enter__()
+        upstream = proxy.base_url
     config = {
         "model": "audit/mock", "small_model": "audit/mock", "share": "disabled",
         "provider": {"audit": {"npm": "@ai-sdk/openai-compatible", "name": "Local audit test",
-            "options": {"baseURL": f"http://127.0.0.1:{server.server_port}/v1", "apiKey": "local-test"},
+            "options": {"baseURL": upstream + "/v1", "apiKey": "local-test"},
             "models": {"mock": {"name": "mock", "limit": {"context": 65536, "output": 4096}}}}},
         "agent": {"audit": {"mode": "primary", "prompt": "Run the transport audit.",
             "permission": {"*": "deny", "read": "allow", "grep": "allow", "bash": "allow",
@@ -140,12 +154,22 @@ def test_real_native_and_project_mcp_tools_share_audit(tmp_path, monkeypatch, re
         else:
             ok, text, _ = llm_batch._run_opencode_once(task, 90)
     finally:
+        if proxy is not None:
+            proxy.__exit__(None, None, None)
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
     assert not failures, failures
     assert received, "OpenCode did not reach the localhost model"
     assert ok, text
+    if budget is not None:
+        state = budget.snapshot()
+        records = load_records(tmp_path / "model-requests")
+        assert state["requests_used"] == len(received) == len(records)
+        assert state["charged_tokens"] == 2 * len(received)
+        assert all(r["state"] == "known" for r in state["reservations"].values())
+        assert all(r["response"]["stream_complete"] for r in records)
+        assert not state["halted"] and state["denied_requests"] == 0
     report = task.read_audit_runs[0]
     assert report["stream_status"] == "complete", report
     assert {c["tool"] for c in report["calls"]} >= {"read", "grep", "bash", "os-kernel-tools_read_file"}

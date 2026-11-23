@@ -22,7 +22,10 @@ def check_source_quote(repo: Path, audit: dict | None, item: object) -> tuple[di
         if not 1 <= low <= high or high - low >= 40 or path.stat().st_size > 10_000_000:
             raise ValueError("invalid_range")
         lines = path.read_text(encoding="utf-8").splitlines()
-        if high > len(lines) or "\n".join(lines[low - 1:high]) != item["quote"]:
+        src_lines = lines[low - 1:high]
+        quote_lines = item["quote"].replace("\r\n", "\n").split("\n")
+        if (high > len(lines) or len(quote_lines) != len(src_lines)
+                or any(s.rstrip() != q.rstrip() for s, q in zip(src_lines, quote_lines))):
             raise ValueError("quote_mismatch")
         inventory = source_functions(repo, relative)
         # Explicit references also support config formats without a source suffix.

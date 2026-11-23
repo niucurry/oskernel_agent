@@ -14,7 +14,15 @@ def configured_plan(repo: Path) -> dict | None:
     return load_evidence_plan(repo, Path(path)) if path else None
 
 
-def bind_evidence_plan(task, plan: dict | None, *, with_assertions: bool = False) -> None:
+def bind_evidence_plan(task, plan: dict | None, *, with_assertions: bool = False, scheduled: bool = False) -> None:
+    if scheduled:
+        task.validation_budget = int(os.environ.get("AGENT_VALIDATION_BUDGET", "6"))
+        if task.validation_budget < 0:
+            raise ValueError("核验动作预算不能为负数")
+        path = os.environ.get("AGENT_EXECUTION_CASES")
+        if path:
+            from .validation_execution import ExecutionCases
+            task.execution_cases = ExecutionCases(task.repo_path, Path(path))
     if not plan:
         return
     if task.repo_path is None or str(task.repo_path.resolve()) != plan["repo_path"]:

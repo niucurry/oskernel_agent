@@ -24,10 +24,14 @@ import threading
 import time
 import uuid
 import atexit
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import TYPE_CHECKING, Protocol
+
+if TYPE_CHECKING:
+    from .validation_execution import ExecutionCases
 
 from oskernel_agent.paths import PROJECT_ROOT, SOURCE_ROOT
 
@@ -233,6 +237,8 @@ def _opencode_env(task: "BatchTask") -> dict:
     )
     if task.repo_path is not None:
         env["OSKERNEL_AGENT_REPO_PATH"] = str(Path(task.repo_path).resolve())
+    if os.environ.get('AGENT_EXPERIMENT_OUTPUT_PATH') == '1':
+        env['OSKERNEL_AGENT_OUTPUT_PATH'] = str(task.output_path.resolve())
     if opencode_isolated_data_enabled() and not task.runtime_env:
         isolated_root = _prepare_opencode_data_home(task)
         env["XDG_DATA_HOME"] = str(isolated_root / "data")
@@ -244,6 +250,28 @@ def _opencode_env(task: "BatchTask") -> dict:
     # 为每个 worker 隔离 session
     env["OPENCODE_SESSION_ID"] = uuid.uuid4().hex
     env.update(task.runtime_env)
+    budget = os.environ.get('AGENT_CLAIM_REVIEW_OUTPUT_TOKENS', '').strip()
+    if task.agent_name == 'os-kernel-claim-review' and budget and _measure_review():
+        if not opencode_isolated_data_enabled() or task.runtime_env:
+            raise ValueError('复核输出预算覆盖需要独立 OpenCode 数据目录')
+        maximum = int(budget)
+        if not 1024 <= maximum <= 65536:
+            raise ValueError('复核输出 token 上限必须为 1024–65536')
+        config_path = Path(env['XDG_CONFIG_HOME']) / 'opencode' / 'opencode.json'
+        if config_path.with_suffix('.jsonc').exists():
+            raise ValueError('复核输出预算覆盖仅支持独立目录内单一 opencode.json 配置')
+        cfg = json.loads(config_path.read_text(encoding='utf-8'))
+        model = (cfg.get('agent', {}).get(task.agent_name) or {}).get('model') or cfg.get('model')
+        if not model or '/' not in model:
+            raise ValueError('复核输出预算需要明确的 provider/model 配置')
+        provider, name = model.split('/', 1)
+        limits = cfg['provider'][provider]['models'][name]['limit']
+        if maximum >= limits['context']:
+            raise ValueError('复核输出预算必须小于模型上下文上限')
+        limits['output'] = maximum
+        config_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding='utf-8')
+        config_path.chmod(0o600)
+        task.invocation_outcome['output_token_limit'] = maximum
     return env
 
 
@@ -307,6 +335,14 @@ def cache_write(cache_dir: Path, key: str, data: dict) -> None:
 
 # OpenCode 调用
 
+class RecallSource(Protocol):
+    """Trusted evaluator input for a configuration-specific source experiment."""
+
+    def inventory(self, repo: Path) -> list[dict]: ...
+
+    def prepare(self, repo: Path, targets: list[dict], destination: Path, *, positions: tuple[str, ...]) -> dict: ...
+
+
 @dataclass
 class BatchTask:
     """单个 LLM batch 任务的描述。"""
@@ -346,6 +382,17 @@ class BatchTask:
     recall_runs: list[dict] = field(default_factory=list, repr=False)
     recall_evidence: dict = field(default_factory=dict, repr=False)
     recall_budget: dict = field(default_factory=dict, repr=False)
+    invocation_outcome: dict = field(default_factory=dict, repr=False)
+    # Repo-relative files the task covers; unmarked recall controls are drawn from them.
+    recall_scope: tuple[str, ...] = ()
+    recall_source: RecallSource | None = field(default=None, repr=False)
+    # Only evaluator-selected public task premises may be passed to independent reviewers.
+    review_input_files: tuple[Path, ...] = ()
+    shared_read_repair_budget: bool = False
+    # None preserves the fixed review protocol used by study baselines.
+    validation_budget: int | None = None
+    retry_generation: bool = True
+    execution_cases: ExecutionCases | None = field(default=None, repr=False)
 
 
 _print_lock = threading.Lock()
@@ -419,22 +466,27 @@ def _opencode_message(text: str) -> str:
     return re.sub(r"[\r\n]+", " ", text).strip()
 
 
+def _stdin_prompt_path(task: BatchTask) -> Path | None:
+    structured_audit = task.audit_source_reads and any(c in task.user_request for c in ('"', '\n', '\r'))
+    if not structured_audit and len(_opencode_message(task.user_request)) <= _WINDOWS_SAFE_MESSAGE_LIMIT:
+        return None
+    safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "-", task.batch_id)[:80] or "batch"
+    return task.output_path.parent / f".{safe_id}.prompt.txt"
+
+
 def _opencode_command(task: BatchTask) -> list[str]:
     """构造不会超过 Windows CreateProcess 长度上限的 OpenCode 命令。"""
     message = _opencode_message(task.user_request)
     input_files = [Path(path).resolve() for path in task.input_files]
-    if len(message) > _WINDOWS_SAFE_MESSAGE_LIMIT:
-        safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "-", task.batch_id)[:80] or "batch"
-        prompt_path = task.output_path.parent / f".{safe_id}.prompt.txt"
+    prompt_path = _stdin_prompt_path(task)
+    if prompt_path is not None:
         prompt_path.parent.mkdir(parents=True, exist_ok=True)
         prompt_path.write_text(task.user_request, encoding="utf-8")
-        input_files.append(prompt_path.resolve())
-        message = (
-            "任务说明过长，已作为文本附件随消息提供。请完整读取附件中的任务说明和输入数据，"
-            "严格按其中要求调用 write_report，不得省略任何部分。"
-        )
+        # OpenCode renders --file text through read, truncating a JSON line at
+        # 2,000 characters. Its noninteractive stdin accepts the original text.
+        message = "请按以下完整任务说明执行。"
         _log(
-            f"[llm_batch] {task.batch_id} 超长任务改用附件："
+            f"[llm_batch] {task.batch_id} 任务说明使用标准输入："
             f"{len(task.user_request)} 字符"
         )
 
@@ -638,6 +690,58 @@ def _run_opencode_once(task: BatchTask, timeout: int) -> tuple[bool, str, list[P
     return _run_opencode_once_raw(task, timeout)
 
 
+def _run_process(cmd: list[str], *, timeout: int, stdin=subprocess.DEVNULL, **kwargs) -> subprocess.CompletedProcess:
+    """subprocess.run, but a timeout kills the whole process group.
+
+    The `opencode` launcher is a node script that spawns the native binary; killing
+    only the launcher leaves the binary (and its MCP servers) running as orphans.
+    """
+    options = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                   errors="replace", stdin=stdin, **kwargs)
+    if os.name == "nt":
+        return subprocess.run(cmd, timeout=timeout, **options)
+    with subprocess.Popen(cmd, start_new_session=True, **options) as proc:
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except BaseException as exc:
+            import signal
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                proc.kill()
+            stdout, stderr = proc.communicate()
+            if isinstance(exc, subprocess.TimeoutExpired):
+                raise subprocess.TimeoutExpired(cmd, timeout, output=stdout, stderr=stderr) from None
+            raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+
+
+def _measure_review() -> bool:
+    return os.environ.get('AGENT_RECALL_CHECK') == '1' or os.environ.get('AGENT_MEASURE_CLAIM_REVIEW') == '1'
+
+
+def _record_review_outcome(task: BatchTask, stdout: str, returncode: int | None, failure: str = '') -> None:
+    if task.agent_name != 'os-kernel-claim-review' or not _measure_review():
+        return
+    from ..analysis.read_audit import parse_events
+    events, invalid = parse_events(stdout)
+    sessions = sorted({e['sessionID'] for e in events})
+    finished = [e['part'].get('reason') for e in events if e['type'] == 'step_finish']
+    reason = finished[-1] if finished else None
+    if failure:
+        status = failure
+    elif invalid or len(sessions) != 1:
+        status = 'unknown'
+    elif reason == 'length':
+        status = 'length_limit'
+    elif any(e['type'] == 'error' for e in events) or returncode not in (0, 1):
+        status = 'process_error'
+    else:
+        status = 'completed' if reason == 'stop' else 'incomplete'
+    task.invocation_outcome.update(status=status, finish_reason=reason, returncode=returncode,
+                                   session_ids=sessions, invalid_event_lines=invalid)
+
+
 def _run_opencode_once_raw(task: BatchTask, timeout: int) -> tuple[bool, str, list[Path]]:
     """跑一次 OpenCode 子进程。
 
@@ -654,28 +758,26 @@ def _run_opencode_once_raw(task: BatchTask, timeout: int) -> tuple[bool, str, li
         if opencode_isolated_data_enabled():
             dependencies = Path(environment['XDG_CONFIG_HOME']) / 'opencode' / 'node_modules'
     try:
-        with _opencode_run_guard():
-            proc = subprocess.run(
+        prompt_path = _stdin_prompt_path(task)
+        with _opencode_run_guard(), (prompt_path.open('rb') if prompt_path is not None else nullcontext()) as prompt:
+            # Both a regular file and DEVNULL supply a finite stdin with EOF.
+            proc = _run_process(
                 cmd,
                 env=environment,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
                 timeout=timeout,
-                # opencode.exe run 即使带 positional message，仍会阻塞读 stdin；
-                # 子进程 stdin 是未关闭的管道时会一直等到超时。给 DEVNULL 立即 EOF。
-                stdin=subprocess.DEVNULL,
+                **({'stdin': prompt} if prompt is not None else {}),
                 **({"cwd": task.repo_path} if task.runtime_env else {}),
             )
     except subprocess.TimeoutExpired as exc:
         partial = exc.stdout or ""
         if isinstance(partial, bytes):
             partial = partial.decode("utf-8", errors="replace")
+        _record_review_outcome(task, partial, None, 'timeout')
         _record_source_reads(task, partial, None)
         _log(f"[llm_batch] {task.batch_id} 超时 {timeout}s")
         return False, "", []
     except OSError:
+        _record_review_outcome(task, '', None, 'process_error')
         _record_source_reads(task, "", None)
         raise
     finally:
@@ -684,6 +786,7 @@ def _run_opencode_once_raw(task: BatchTask, timeout: int) -> tuple[bool, str, li
         if dependencies is not None:
             shutil.rmtree(dependencies, ignore_errors=True)
     stdout = proc.stdout or ""
+    _record_review_outcome(task, stdout, proc.returncode)
     _record_source_reads(task, stdout, proc.returncode)
     actual_writes: list[Path] = []
     if task.audit_source_reads:
@@ -832,7 +935,7 @@ def run_batch_task(task: BatchTask, schema_hint: str = "",
         task.cache_enabled = False
         task.recall_evidence = {}
     parsed = _run_batch_task(task, schema_hint, timeout, repair_validator)
-    if active and not parsed.get("_error") and _delivery_valid(_delivery_verdict(task, parsed)):
+    if active and task.validation_budget is None and not parsed.get("_error") and _delivery_valid(_delivery_verdict(task, parsed)):
         parsed = verify(task, parsed, timeout)
     return parsed
 
@@ -865,7 +968,7 @@ def _run_batch_task(task: BatchTask, schema_hint: str = "",
     if parsed is not None:
         task.result_read_audit = task.read_audit_runs[-1] if len(task.read_audit_runs) > before else None
 
-    if parsed is None:
+    if parsed is None and task.retry_generation:
         # 尝试 json 修复：输入优先取模型实际落盘的内容（定向修，不重建），
         # 找不到落盘内容才退到 stdout 摘要。
         raw = _best_written_content(task, written)
@@ -883,7 +986,7 @@ def _run_batch_task(task: BatchTask, schema_hint: str = "",
             if parsed is not None:
                 task.result_read_audit = task.read_audit_runs[-1] if len(task.read_audit_runs) > before else None
 
-    if parsed is None:
+    if parsed is None and task.retry_generation:
         # 最终重试 1 次（知情重试：附上上次输出片段，让模型对照修正格式）
         _log(f"[llm_batch] {task.batch_id} 重试 1 次")
         no_write = (not ok) and (not written)   # 空转：无任何落盘内容
@@ -917,7 +1020,7 @@ def _run_batch_task(task: BatchTask, schema_hint: str = "",
     # 增补正文后再做交付校验：保证缺正文、残留英文等语义不完整结果也会自动重试。
     parsed = enrich_result(parsed)
     delivery_valid = _delivery_valid(_delivery_verdict(task, parsed))
-    if not parsed.get("_error") and not delivery_valid:
+    if task.retry_generation and not parsed.get("_error") and not delivery_valid:
         _log(f"[llm_batch] {task.batch_id} 未通过交付校验，重试 1 次")
         if task.output_path.exists():
             try:

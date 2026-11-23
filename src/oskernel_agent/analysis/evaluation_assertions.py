@@ -127,7 +127,16 @@ def check_assertions(repo: Path, plan: dict, result: dict, audit: dict | None,
             "missing_evidence": row.get("missing_evidence", []), "unquoted_targets": unquoted,
             "evidence": verified, "requirements": list(unique.values()), "status": status,
             "errors": sorted(set(errors)), "execution_status": "not_run", "score_status": "not_computed"})
-    if (review or {}).get("recall_check"):
+    if review_matches and review.get("schedule"):
+        schedule = review["schedule"]
+        for item in output:
+            key = item["claim_id"]
+            if key in schedule["states"]:
+                item["evidence_state"] = schedule["states"][key]
+                item["execution_status"] = schedule["states"][key]["execution_status"]
+            if key in schedule["executions"]:
+                item["execution"] = schedule["executions"][key]
+    if review_matches and (review or {}).get("recall_check"):
         from ..engines.recall_check import dependencies
         for item in output:
             item["recall_dependencies"] = dependencies(review["recall_check"], item["requirements"])

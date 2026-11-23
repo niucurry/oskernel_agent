@@ -13,7 +13,7 @@ import json
 import re
 from pathlib import Path
 
-from .read_canary import MARKER
+from .read_canary import MARKER, marker_points
 from .read_coverage import source_functions, syntax_tree, walk
 
 PROBE_TAG = "【记忆测试】"
@@ -80,8 +80,12 @@ def _content_probes(repo: Path, item: dict, role: str, marker_lines: set[int]) -
     return probes
 
 
-def build_probes(manifest: dict, controls: list[dict] | None = None) -> list[dict]:
-    """Canary probes for every marker, null-answer controls, and source-content probes."""
+def build_probes(manifest: dict, controls: list[dict] | None = None, *, marker_positions: bool = False) -> list[dict]:
+    """Canary probes for every marker, null-answer controls, and source-content probes.
+
+    marker_positions asks controls at the lines a marker would occupy (production gate);
+    the default keeps the original experiment protocol (one question at the start line).
+    """
     repo = Path(manifest["repo"])
     probes = []
     for item in manifest["targets"] + manifest.get("decoys", []):
@@ -101,10 +105,17 @@ def build_probes(manifest: dict, controls: list[dict] | None = None) -> list[dic
         if len(found) != 1:
             raise ValueError(f"对照函数不存在或不唯一：{control}")
         item = dict(found[0], path=inv["path"])
-        probes.append({**{k: item[k] for k in ("path", "symbol", "start_line", "end_line")},
-                       "id": f"canary:{item['path']}:{item['symbol']}:start", "kind": "canary",
-                       "role": "nomarker", "position": "start", "line": item["start_line"],
-                       "answer": None, "needle": None})
+        points = [{"position": "start", "line": item["start_line"]}]
+        if marker_positions:
+            # Ask at the exact lines a marker would occupy, so controls look like targets.
+            data = (repo / item["path"]).read_bytes()
+            points = marker_points(syntax_tree(Path(item["path"]).suffix.lower(), data), item, data,
+                                   tuple(manifest.get("positions") or ("start",)))
+        for point in points:
+            probes.append({**{k: item[k] for k in ("path", "symbol", "start_line", "end_line")},
+                           "id": f"canary:{item['path']}:{item['symbol']}:{point['position']}", "kind": "canary",
+                           "role": "nomarker", "position": point["position"], "line": point["line"],
+                           "answer": None, "needle": None})
         probes += _content_probes(repo, item, "nomarker", set())
     for path in sorted({t["path"] for t in manifest["targets"]}):
         names = {f["symbol"] for f in source_functions(repo, path)["functions"]}

@@ -219,7 +219,7 @@ def test_dispatcher_captures_both_tools_without_replaying_tool_output(source, mo
     def run(cmd, **kwargs):
         assert cmd[cmd.index("--format") + 1] == "json"
         return SimpleNamespace(stdout=events, stderr="", returncode=0)
-    monkeypatch.setattr(llm_batch.subprocess, "run", run)
+    monkeypatch.setattr(llm_batch, "_run_process", run)
     monkeypatch.setattr(llm_batch, "_opencode_env", lambda task: {})
     ok, text, _ = llm_batch._run_opencode_once(task, 10)
     assert ok and json.loads(text)["summary"] == "ok"
@@ -249,7 +249,7 @@ def test_retry_receipts_are_separate_and_timeout_preserves_partial_output(source
     events = stream(event("read", {"filePath": str(source)}, native_read(source, 1, 2)), finish=False)
     def run(cmd, **kwargs):
         raise subprocess.TimeoutExpired(cmd, 1, output=events.encode())
-    monkeypatch.setattr(llm_batch.subprocess, "run", run)
+    monkeypatch.setattr(llm_batch, "_run_process", run)
     monkeypatch.setattr(llm_batch, "_opencode_env", lambda task: {})
     llm_batch._run_opencode_once(task, 1)
     retry = llm_batch._retry_task(task, "retry")

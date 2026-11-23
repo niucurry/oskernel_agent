@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 from pathlib import Path
 
@@ -27,7 +28,7 @@ def syntax_tree(suffix: str, data: bytes):
     return Parser(Language(grammar.language())).parse(data)
 
 
-def source_functions(repo: Path, raw_path: str) -> dict:
+def source_functions(repo: Path, raw_path: str, *, compiled_index: Path | None = None) -> dict:
     root = repo.resolve()
     try:
         path = (root / raw_path).resolve()
@@ -68,13 +69,18 @@ def source_functions(repo: Path, raw_path: str) -> dict:
                         and n.child_by_field_name("function") is not None})
         result["functions"].append({"symbol": symbol, "start_line": node.start_point[0] + 1,
                                     "end_line": node.end_point[0] + 1,
-                                    "body_byte": body.start_byte, "calls": calls,
+                                    "body_byte": body.start_byte, "body_end_byte": body.end_byte, "calls": calls,
                                     "branch_points": sum(n.type in {
                                         "if_statement", "if_expression", "for_statement", "for_expression",
                                         "while_statement", "while_expression", "do_statement",
                                         "case_statement", "match_arm", "conditional_expression",
                                     } for n in visit(body))})
-    return dict(result, status="partial" if tree.root_node.has_error else "parsed")
+    result["status"] = "partial" if tree.root_node.has_error else "parsed"
+    directory = compiled_index or os.environ.get("AGENT_COMPILED_INDEX")
+    if directory and result["status"] == "partial" and path.suffix.lower() == ".c":
+        from .compiled_view import apply_index
+        return apply_index(root, Path(directory), result, data)
+    return result
 
 
 _REFERENCE = re.compile(

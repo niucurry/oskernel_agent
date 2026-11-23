@@ -571,7 +571,12 @@ def _collect_report_issues(tree_json: dict) -> list[dict]:
         if not path or not quote or not re.search(r"(?::|#L)\d+(?:-L?\d+)?$", path):
             return
         from ..analysis.claim_review import claim_warning
-        quote = claim_warning(review_node or {}, str(item.get("quote") or ""), path) + quote
+        warning = claim_warning(review_node or {}, str(item.get("quote") or ""), path)
+        for row in ((review_node or {}).get("evaluation_assertions") or {}).get("items", []):
+            if row.get("statement") == item.get("quote") and row.get("execution_status") == "counterexample_observed":
+                warning = "【指定条件下观察到反例，原断言降级】"
+                break
+        quote = warning + quote
         severity = str(item.get("severity") or "medium")
         if severity not in _SEVERITY_RANK:
             severity = "medium"
@@ -666,6 +671,7 @@ def _render_issue_row(item: dict, resolver, *, main: bool) -> str:
 
 def _render_judge_conclusion(tree_json: dict, resolver) -> str:
     digest = description_digest_from_tree(tree_json)
+    conclusion = _claim_body(tree_json.get("verdict") or {}, resolver) or _esc(digest.conclusion)
     issues = _collect_report_issues(tree_json)
     major_rows = [
         _render_issue_row(item, resolver, main=True) for item in issues if item["major"]
@@ -679,7 +685,7 @@ def _render_judge_conclusion(tree_json: dict, resolver) -> str:
 <section id="verdict" data-section-id="verdict" class="brief-card p-5 mb-5">
   <div class="text-xs font-semibold tracking-wider text-blue-700 dark:text-blue-300 mb-2">先看结论</div>
   <h2 class="text-xl font-bold mb-2">AI 分析结论</h2>
-  <p class="text-base leading-relaxed mb-5">{_esc(digest.conclusion)}</p>
+  <div class="text-base leading-relaxed mb-5">{conclusion}</div>
   <div id="findings" data-section-id="findings">
     <h3 class="font-semibold mb-1">AI 检测到的重要问题</h3>
     <p class="text-xs text-slate-500 mb-3">严格按严重程度排序；全部高、中风险及影响语义正确性的缺失均直接展示，不设数量上限。低风险局部问题下沉到对应模块，不在这里重复。</p>
@@ -934,6 +940,78 @@ def _render_evidence_list(label: str, paths: list[str], resolver) -> str:
     )
 
 
+_SOURCE_STATUS = {"supported": "两次源码复核支持", "adjudicated_supported": "分歧后源码复核支持",
+                  "contradicted": "源码复核反驳", "adjudicated_contradicted": "分歧后复核反驳",
+                  "disputed": "复核有分歧", "insufficient": "证据不足，尚不能确认",
+                  "ready_for_review": "来源核对通过，待语义复核", "not_reviewed": "未完成独立复核"}
+_EXEC_STATUS = {"bounded_observations": "取得限定条件下的观测", "counterexample_observed": "指定条件下观察到反例",
+                "execution_inconclusive": "执行未解决", "unavailable": "没有匹配的执行用例", "not_run": "未运行"}
+
+
+def _claim_body(owner, resolver, *, paths=None):
+    section = owner.get("evaluation_assertions") or {}
+    review = owner.get("claim_review") or {}
+    items = list(section.get("items", []))
+    if review.get("status") == "completed":
+        claims = [*review.get("claims", []), *review.get("unreviewed", [])]
+        for claim in claims:
+            if not isinstance(claim, dict) or not claim.get("id") or not claim.get("text"):
+                continue
+            if section.get("items") and (claim.get("execution") or {}).get("status") != "counterexample_observed":
+                continue
+            if any(row["claim_id"] == claim["id"] for row in items):
+                continue
+            evidence = [e for r in claim.get("reviews", []) for e in r.get("evidence", [])]
+            if claim.get("location"):
+                evidence.append({"ref": claim["location"]})
+            items.append({"claim_id": claim["id"], "statement": claim["text"], "status": claim.get("status", "not_reviewed"),
+                          "requirements": claim.get("requirements", []),
+                          "execution": claim.get("execution", {}), "evidence": evidence,
+                          "limitations": "；".join(r["reason"] for r in claim.get("reviews", []) if r.get("reason"))})
+    if not items:
+        return "<p>本模块尚无已绑定的评价断言。</p>" if review.get("schedule") else ""
+    visible, overflow = [], []
+    chars = 0
+    for row in items:
+        refs = list(dict.fromkeys(e["ref"] for e in row.get("evidence", [])))
+        sources = {_path_without_line(ref) for ref in refs} | {r["path"] for r in row.get("requirements", [])}
+        if paths is not None and not paths.intersection(sources):
+            continue
+        execution = row.get("execution", {})
+        status = execution.get("status", row.get("execution_status", "not_run"))
+        label = _SOURCE_STATUS.get(row["status"], "尚未确认")
+        if status == "counterexample_observed":
+            label = _EXEC_STATUS[status] + "，原断言降级"
+        conditions = "；".join(filter(None, [row.get("scope"), *row.get("conditions", [])]))
+        lines = [f'<strong>{_esc(label)}</strong> {_esc(row["statement"])}']
+        if conditions:
+            lines.append("适用范围和条件　" + _esc(conditions))
+        if refs:
+            lines.append("依据　" + "、".join(_resolve_path_anchor(ref, resolver) for ref in refs))
+        if row.get("limitations"):
+            lines.append("局限　" + _esc(row["limitations"]))
+        if status != "not_run" or row.get("validation_need") == "execution":
+            lines.append("执行验证：" + _esc(_EXEC_STATUS.get(status, "尚未确认")))
+        if "actual" in execution:
+            lines.append("观测　" + _esc(json.dumps(execution["actual"], ensure_ascii=False, sort_keys=True)))
+        if execution.get("reason"):
+            lines.append("执行记录　" + _esc(execution["reason"]))
+        cid = _esc(row["claim_id"])
+        lines.append(f'<small>断言 <code>{cid}</code></small>')
+        body = f'<li data-claim-id="{cid}">' + "<br>".join(lines) + "</li>"
+        if not visible or chars + len(row["statement"]) <= 300:
+            visible.append(body)
+            chars += len(row["statement"])
+        else:
+            overflow.append(body)
+    if not visible and not overflow:
+        return "<p>本模块尚无已绑定的评价断言。</p>"
+    body = "<ul>" + "".join(visible) + "</ul>"
+    if overflow:
+        body += f'<details><summary>展开其余 {len(overflow)} 条断言</summary><ul>{"".join(overflow)}</ul></details>'
+    return body
+
+
 def _render_all_subsystems(tree_json: dict, resolver) -> str:
     issues = _collect_report_issues(tree_json)
     major_quotes = {str(item.get("quote") or "") for item in issues if item.get("major")}
@@ -975,6 +1053,14 @@ def _render_all_subsystems(tree_json: dict, resolver) -> str:
         name = section["name"]
         node = section["node"]
         local_issues = section["issues"]
+        parent = section["parent"]
+        bound = _claim_body(parent or node, resolver, paths=section["scope"] if parent else None)
+        if bound:
+            local = [_render_issue_row(i, resolver, main=False) for i in local_issues if not i.get("major")]
+            details = ('<details><summary>局部问题及独立复核状态</summary><ul>'
+                       + "".join(local) + "</ul></details>") if local else ""
+            cards.append(f'<article class="core-card" data-subsystem="{_esc(name)}"><h3>{_esc(name)}</h3>{bound}{details}</article>')
+            continue
         visible, deferred = _section_statements(
             node, section["parent"], tree_json, local_issues, major_quotes,
         )
@@ -1068,6 +1154,10 @@ _RECALL_LABELS = {'retained_recalled': '标记保留且全部答对', 'dropped':
                   'present_not_recalled': '标记仍在，未准确召回', 'misattributed': '张冠李戴',
                   'not_observed': '未确认标记曾返回', 'unknown': '无法确认', 'unmarked': '未布置标记'}
 _RECALL_LABELS['attribution_target'] = '本函数标记被错误归给另一函数'
+_RECALL_LABELS['unmarked_control'] = '未标记对照，不计入正向召回率'
+_RECALL_LABELS['control_source_dropped'] = '最终请求中未核对到此对照的完整源码'
+_RECALL_LABELS['unmarked_source_dropped'] = '未布置标记；写报告时的请求中未核对到其完整源码'
+_RECALL_EXCLUDED = {'parser_partial': '所在文件语法解析不完整', 'outside_candidate_inventory': '不在候选清单（符号链接或排除目录）'}
 
 
 def _recall_dependency_text(items):
@@ -1096,22 +1186,37 @@ def _render_recall_check(tree_json: dict) -> str:
                             f"<td>{_esc(markers)}；{_esc(_RECALL_LABELS.get(function['status'], function['status']))}</td><td>{_esc(actions)}</td></tr>")
         metrics = check.get('metrics', {})
         ratio = lambda key: '未知' if metrics.get(key) is None else f"{metrics[key]:.1%}"
+        markers = [m for f in check.get('functions', []) for m in f.get('markers', [])]
+        measured = [m for m in markers if m['present'] is not None and m.get('returned')]
+        present = [m for m in measured if m['present'] is True]
+        recallable = [m for m in present if m.get('probe_present') is True]
+        full = [f for f in check.get('functions', []) if f.get('coverage') == 'returned' and f.get('source_present') is not None]
+        retention_count = f"（{len(present)}/{len(measured)}）" if metrics.get('retention_rate') is not None else ''
+        recall_count = f"（{sum(bool(m.get('correct')) for m in recallable)}/{len(recallable)}）" if metrics.get('recall_rate') is not None else ''
+        accuracy_count = f"（{sum(bool(m.get('correct')) for m in markers)}/{len(markers)}）" if metrics.get('answer_accuracy') is not None else ''
+        full_count = f"（{sum(bool(f['source_present']) for f in full)}/{len(full)}）" if metrics.get('function_retention_rate') is not None else ''
         calls = check.get('calls', [])
         costs = [(a.get('metrics') or {}).get('prompt_tokens') for a in check.get('attempts', [check])]
         cost = sum(costs) if all(c is not None for c in costs) else '记录不完整'
         selection = check.get('selection', {})
         state = {'checked': '已核对', 'unknown': '无法确认：缺少本轮会话记录', 'probe_invalid': '提问无效，召回结果不采信',
                  'no_candidates': '没有可核对的函数'}.get(check.get('status'), '无法确认')
-        controls = '；'.join(f"{c['path']} {c['symbol']}：" + {'control_correct': '正确返回 null', 'confabulation': '对照误报', 'unknown': '无法确认'}.get(c['status'], c['status']) for c in check.get('controls', []))
-        sections.append(f"<h4>{_esc(node.get('name', ''))}</h4><p>{_esc(state)}。最终标记保留率：{ratio('retention_rate')}；完整函数保留率：{ratio('function_retention_rate')}；"
-                        f"present 样本召回率：{ratio('recall_rate')}；张冠李戴：{metrics.get('misattributed', '未知')}；"
+        controls = '；'.join(f"{c['path']} {c['symbol']}{'（' + c['position'] + '）' if c.get('position') else ''}：" + {'control_correct': '正确返回 null', 'confabulation': '对照误报', 'unknown': '无法确认'}.get(c['status'], c['status']) for c in check.get('controls', []))
+        excluded = '；'.join(f"{e['path']}:{e['start_line']} {e['symbol']}（{_RECALL_EXCLUDED.get(e['reason'], e['reason'])}）" for e in selection.get('excluded', []))
+        extra = f"全部标记答对率：{ratio('answer_accuracy')}{accuracy_count}；" + (
+            f"随机抽查：计划 {selection.get('sample_requested', 0)}，纳入 {selection.get('sample_selected', 0)}；"
+            f"被引用或必要但未纳入核对：{len(selection.get('excluded', []))}；" if 'excluded' in selection else '')
+        sections.append(f"<h4>{_esc(node.get('name', ''))}</h4><p>{_esc(state)}。最终已读标记保留率：{ratio('retention_rate')}{retention_count}；已完整读取函数的保留率：{ratio('function_retention_rate')}{full_count}；"
+                        f"present 样本召回率：{ratio('recall_rate')}{recall_count}；本轮标记总数：{len(markers)}；"
+                        f"未确认读取的标记：{sum(not m.get('returned') for m in markers)}；张冠李戴：{metrics.get('misattributed', '未知')}；"
                         f"对照题误报：{metrics.get('confabulations', '未知')}；各轮提问输入 token 合计：{cost}。"
                         f"调用列表题：{sum(c['correct'] for c in calls)}/{len(calls)}；"
-                        f"补读轮数：{check.get('total_repair_rounds', 0)}；超预算未核对：{len(selection.get('omitted', []))}；"
+                        f"补读轮数：{check.get('total_repair_rounds', 0)}；超预算未核对：{len(selection.get('omitted', []))}；{extra}"
                         f"提问时上下文变化：{metrics.get('probe_context_changed', 0)}；"
                         f"未标记对照缺额：{selection.get('control_shortfall', 2)}；报告标记 echo：{any(a.get('report_echo') for a in check.get('attempts', [check]))}。</p>"
                         '<table><thead><tr><th>轮次</th><th>函数</th><th>读取与源码保留</th><th>标记与召回</th><th>触发动作</th></tr></thead><tbody>'
-                        + ''.join(rows) + '</tbody></table><p>对照题：' + _esc(controls or '无可用对照') + '</p>')
+                        + ''.join(rows) + '</tbody></table><p>对照题：' + _esc(controls or '无可用对照') + '</p>'
+                        + (f"<p>未纳入核对的函数：{_esc(excluded)}</p>" if excluded else ''))
     if not sections:
         return ''
     return ('<section data-recall-check="true"><h3>源码保留与召回核对</h3>'
@@ -1123,10 +1228,7 @@ def _render_recall_check(tree_json: dict) -> str:
 def _render_evaluation_assertions(tree_json: dict) -> str:
     nodes = list((tree_json.get("tree") or {}).get("children") or [])
     nodes.append(dict(tree_json.get("verdict") or {}, name="总评"))
-    labels = {"supported": "两次源码复核支持", "adjudicated_supported": "分歧后源码复核支持",
-              "contradicted": "两次复核反驳", "adjudicated_contradicted": "分歧后复核反驳",
-              "disputed": "复核有分歧", "insufficient": "证据不足，尚不能确认",
-              "ready_for_review": "来源核对通过，待语义复核", "not_reviewed": "未完成独立复核"}
+    labels = _SOURCE_STATUS
     reasons = {"invalid_assertion_structure": "断言格式或项目对应无效",
                "incomplete_author_session": "生成会话记录不完整",
                "required_evidence_not_returned": "必要范围未完整返回或源码发生变化",
@@ -1144,7 +1246,7 @@ def _render_evaluation_assertions(tree_json: dict) -> str:
                 f"<td><ul>{evidence}</ul>{_esc(labels.get(item['status'], '尚未确认'))}"
                 f"<br>{_esc(errors or item.get('limitations', ''))}"
                 + _recall_dependency_text(item.get("recall_dependencies", [])) +
-                "<br>执行验证：未运行；分数：未计算</td></tr>")
+                f"<br>执行验证：{_esc(_EXEC_STATUS.get(item.get('execution_status', 'not_run'), '尚未确认'))}；分数：未计算</td></tr>")
     if not rows:
         return ""
     return ('<div class="text-xs mt-4" data-evaluation-assertions="true"><h3 class="font-bold">按评价项核对的事实断言</h3>'
@@ -1215,7 +1317,11 @@ def _render_read_audit(tree_json: dict) -> str:
                 req.get("scope"), "引用范围（未确认函数边界）")
             coverage_rows.append(f'<tr><td>{_esc(node.get("name", ""))}</td>'
                                  f'<td>{_esc(location)} {_esc(req.get("symbol", ""))}</td>'
-                                 f'<td>{scope}：{_esc(label)}；补读 {coverage.get("repair_rounds", 0)} 轮</td></tr>')
+                                 f'<td>{scope}：{_esc(label)}；补读 {coverage.get("repair_rounds", 0)} 轮'
+                                 + (f'（其中 {len(coverage["failed_deliveries"])} 轮交付未通过校验，未采用）' if coverage.get("failed_deliveries") else '')
+                                 + (f'；修订前另有 {len(coverage["prior_failed_deliveries"])} 轮交付未通过校验，历史记录保留'
+                                    if coverage.get("prior_failed_deliveries") else '')
+                                 + '</td></tr>')
         if not audit.get("run_id"):
             continue
         labels = {
@@ -1318,12 +1424,34 @@ def _render_claim_reviews(tree_json: dict) -> str:
 # 渲染入口
 
 def render_tree_html(tree_json: dict, title: str = "代码树报告",
-                     resolver=None) -> str:
+                     resolver=None, *, execution_evidence: dict | None = None) -> str:
     """渲染“问题完整、文字精简”的评委作品描述报告。"""
     assert_report_complete("", structured=tree_json)
     meta = tree_json.get("meta", {})
-    conclusion_html = _render_judge_conclusion(tree_json, resolver)
     review_html = _render_claim_reviews(tree_json)
+    if execution_evidence is not None:
+        # Explicit host input only: never take execution status from model prose.
+        from .execution_evidence import render_execution_evidence
+        review_html += render_execution_evidence(execution_evidence, tree_json)
+        from copy import deepcopy
+        tree_json = deepcopy(tree_json)
+        cases = {case["id"]: case for case in execution_evidence["cases"]}
+        for target in execution_evidence["targets"]:
+            node = tree_json
+            for part in target["node_path"]:
+                node = node[part]
+            rows = (node.get("evaluation_assertions") or {}).get("items", [])
+            if target["kind"] == "reviewed_claim":
+                rows = list((node.get("claim_review") or {}).get("claims", [])) + list(rows)
+            for row in rows:
+                identity = (row.get("claim_id", row.get("id")) if target["kind"] == "reviewed_claim"
+                            else row.get("item_id"))
+                if identity == target["id"]:
+                    row["execution_status"] = target["execution_status"]
+                    row["execution"] = {"status": target["execution_status"],
+                        "actual": [{"case": cid, "conditions": cases[cid]["conditions"], "value": cases[cid]["actual"]}
+                                   for cid in target["cases"]]}
+    conclusion_html = _render_judge_conclusion(tree_json, resolver)
     hardcode_html = _render_hardcode_brief(tree_json, resolver)
     modules_html = _render_all_subsystems(tree_json, resolver)
     toc_html = _render_brief_toc()

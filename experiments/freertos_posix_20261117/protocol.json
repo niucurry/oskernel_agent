@@ -1,0 +1,20 @@
+{
+  "version": 2,
+  "experiment_id": "freertos-posix-api-feasibility",
+  "repository_url": "https://github.com/FreeRTOS/FreeRTOS-Kernel",
+  "commit": "dbf70559b27d39c1fdb68dfb9a32140b6a6777a0",
+  "data_role": "execution_feasibility_development",
+  "measurement": "Phase records on stderr preserve API observations before scheduler shutdown. A timeout remains unresolved even when the API observation matches. Final match still requires exit 0 and exact stdout JSON.",
+  "scope": "Unmodified upstream kernel V11.1.0, official POSIX port on Linux x86_64; evaluator config, one controller and optional higher-priority worker.",
+  "limitations": ["not_target_hardware", "not_realtime_performance", "finite_conditions_only", "not_model_method_comparison", "not_independent_human_gold", "two_other_port_submodules_not_fetched", "no_competition_score_mapping"],
+  "cases": [
+    {"id":"queue_fifo_full","conditions":"length=2; int values 11,22,33; send-to-back and receive, all timeout=0", "expected":{"send":[1,1,0],"receive":[1,1],"values":[11,22],"remaining":0}},
+    {"id":"queue_peek","conditions":"length=2; send 11,22; peek once then receive once; all timeout=0", "expected":{"peek_success":1,"peek_value":11,"count_after_peek":2,"receive_success":1,"receive_value":11,"remaining":1}},
+    {"id":"queue_empty","conditions":"fresh empty queue length=2; receive timeout=0", "expected":{"receive_success":0,"remaining":0}},
+    {"id":"binary_semaphore","conditions":"xSemaphoreCreateBinary; take, give twice, take twice; all takes timeout=0", "expected":{"initial_take":0,"give":[1,0],"later_take":[1,0]}},
+    {"id":"heap_lifecycle","conditions":"heap_4; scheduler already started; allocate two 64-byte blocks, fill distinct patterns, free both; no concurrent allocating application task", "expected":{"separate":1,"contents":1,"aligned":1,"free_decreased":1,"free_restored":1,"minimum_preserved":1}},
+    {"id":"heap_oversize","conditions":"heap_4; request twice configTOTAL_HEAP_SIZE with malloc-failure hook disabled", "expected":{"returned_null":1,"free_unchanged":1}},
+    {"id":"heap_free_null","conditions":"heap_4; call vPortFree(NULL) after scheduler startup", "expected":{"free_unchanged":1}},
+    {"id":"scheduler_handoff","conditions":"preemption enabled; controller priority 2 creates worker priority 3; worker blocks on request queue, adds 1 to 41, replies then deletes itself; events before wait, before send, after receive, after send", "expected":{"sent":1,"received":1,"reply":42,"events":[1,2,3,4],"event_count":4}}
+  ]
+}

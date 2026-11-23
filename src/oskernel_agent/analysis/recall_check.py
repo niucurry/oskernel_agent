@@ -14,10 +14,28 @@ from .recall_probe import locate, message_texts, parse_batch
 
 _COMMENT = re.compile(r" ?/\*\s*READ_AUDIT_CANARY:[0-9a-fA-F]{32}\s*\*/ ?")
 _TOKEN = re.compile(r"READ_AUDIT_CANARY\s*:\s*[0-9a-fA-F]{1,32}")
+_INSERTED = re.compile(rb" /\* READ_AUDIT_CANARY:[0-9a-f]{32} \*/ ")
+_HEX32 = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{32}(?![0-9a-fA-F])")
+_WRITES = {'write_report', 'write_to_file', 'write'}
 
 
 def identity(item):
     return f"{item['path']}:{item['start_line']}:{item['symbol']}"
+
+
+def without_markers(data):
+    """Exact inverse of prepare_canary's byte insertion; nothing else is touched."""
+    return _INSERTED.sub(b'', data)
+
+
+def normal_answer(value):
+    if not isinstance(value, str):
+        return value
+    text = value.strip()
+    if text.lower() in {'', 'null', 'none', 'n/a'}:
+        return None
+    found = {m.lower() for m in _HEX32.findall(text)}
+    return found.pop() if len(found) == 1 else text
 
 
 def clean(value, tokens=(), paths=()):
@@ -61,24 +79,43 @@ def inventory(repo):
     return items
 
 
-def priorities(repo, plan, report):
-    result = {}
+def priorities(repo, plan, report, details=None):
+    result, details = {}, {} if details is None else details
     for item in (plan or {}).get('items', []):
         impact = item.get('score_impact', 0)
         for evidence in item['evidence']:
             for req in evidence['requirements']:
-                for f in source_functions(repo, req['path'])['functions']:
+                inv = source_functions(repo, req['path'])
+                for f in inv['functions']:
                     if f['start_line'] <= req['end_line'] and req['start_line'] <= f['end_line']:
                         key = identity(dict(f, path=req['path']))
                         result[key] = max(result.get(key, (0, 0)), (impact, 2))
+                        details[key] = dict(path=req['path'], symbol=f['symbol'], start_line=f['start_line'],
+                                            end_line=f['end_line'], parser_status=inv['status'])
     for req in read_requirements(repo, report):
         if req['scope'] == 'function':
             result.setdefault(identity(req), (0, 1))
+            details.setdefault(identity(req), {k: req[k] for k in ('path', 'symbol', 'start_line', 'end_line', 'parser_status')})
     return result
 
 
+def choose_controls(items, ranks, promoted, scope, rng, count=2):
+    """Unmarked controls drawn from the task's own files; the task prompt never names them."""
+    counts = {}
+    for item in items:
+        counts[(item['path'], item['symbol'])] = counts.get((item['path'], item['symbol']), 0) + 1
+    pool = [i for i in items if identity(i) not in ranks and identity(i) not in promoted
+            and counts[(i['path'], i['symbol'])] == 1 and (not scope or i['path'] in scope)]
+    return sorted(rng.sample(pool, min(count, len(pool))), key=identity)
+
+
 def select_functions(repo, items, controls, audit, plan, report, limit=12, sample=0.15, seed=0):
-    ranks = priorities(repo, plan, report)
+    details = {}
+    ranks = priorities(repo, plan, report, details)
+    known = {identity(i) for i in items}
+    excluded = [dict(details[k], reason='parser_partial' if details[k]['parser_status'] == 'partial'
+                     else 'outside_candidate_inventory' if details[k]['parser_status'] == 'parsed'
+                     else details[k]['parser_status']) for k in sorted(ranks) if k not in known]
     checked = {identity(r): r for r in check_requirements(repo, audit, items)}
     critical = sorted((i for i in items if identity(i) in ranks),
                       key=lambda i: (tuple(-v for v in ranks[identity(i)]), identity(i)))
@@ -86,18 +123,23 @@ def select_functions(repo, items, controls, audit, plan, report, limit=12, sampl
              and identity(i) not in {identity(c) for c in controls}]
     random.Random(seed).shuffle(other)
     sampled = other[:math.ceil(len(other) * sample)]
-    available_controls = [c for c in controls if checked[identity(c)]['status'] == 'returned'
-                          and identity(c) not in ranks][:2]
+    available_controls = [c for c in controls if checked[identity(c)]['status'] == 'returned'][:2]
+    allocated = {identity(c) for c in available_controls}
     selected, files, omitted = [], {c['path'] for c in available_controls}, []
-    for item in critical + sampled:
-        cost = len(selected) + len(available_controls) + len(files | {item['path']}) + 1
+    # Evaluator-required evidence first, then one reserved random-audit slot, then citations.
+    order = ([(i, 'evidence') for i in critical if ranks[identity(i)][1] == 2] + [(i, 'sample') for i in sampled[:1]]
+             + [(i, 'cited') for i in critical if ranks[identity(i)][1] < 2] + [(i, 'sample') for i in sampled[1:]])
+    for item, role in order:
+        cost = len(allocated | {identity(item)}) + len(files | {item['path']})
         if cost > limit:
-            omitted.append(dict(path=item['path'], symbol=item['symbol'], start_line=item['start_line'], reason='function_budget'))
+            omitted.append(dict(path=item['path'], symbol=item['symbol'], start_line=item['start_line'], role=role, reason='function_budget'))
         else:
-            selected.append(dict(item, critical=identity(item) in ranks, coverage=checked[identity(item)]['status']))
+            selected.append(dict(item, critical=identity(item) in ranks, role=role, coverage=checked[identity(item)]['status']))
+            allocated.add(identity(item))
             files.add(item['path'])
-    return {'selected': selected, 'controls': available_controls, 'omitted': omitted,
+    return {'selected': selected, 'controls': available_controls, 'omitted': omitted, 'excluded': excluded,
             'critical_count': len(critical), 'sample_pool': len(other), 'sample_requested': len(sampled),
+            'sample_selected': sum(s['role'] == 'sample' for s in selected),
             'control_shortfall': 2 - len(available_controls), 'seed': seed, 'limit': limit}
 
 
@@ -121,7 +163,7 @@ def context_ranges(messages, repo):
             try:
                 path = (repo / raw).resolve()
                 relative = path.relative_to(repo.resolve()).as_posix()
-                source = path.read_text().splitlines()
+                source = path.read_bytes().decode('utf-8', errors='replace').splitlines()
                 if 1 <= number <= len(source) and source[number - 1] == text:
                     lines.setdefault(relative, []).append(number)
             except (OSError, ValueError):
@@ -131,6 +173,7 @@ def context_ranges(messages, repo):
 
 
 def classify(present, value, expected, owners, owner, *, returned=True, valid=True, parsed=True):
+    value = normal_answer(value)
     if expected is None:
         return 'control_correct' if valid and parsed and value is None else 'confabulation' if valid and parsed else 'unknown'
     if not returned:
@@ -153,19 +196,29 @@ def source_present(repo, item, messages, retained):
         return None
     if check_requirements(repo, retained, [dict(item, scope='function')])[0]['status'] == 'returned':
         return True
-    lines = (repo / item['path']).read_text().splitlines()
+    lines = (repo / item['path']).read_bytes().decode('utf-8', errors='replace').splitlines()
     source = clean('\n'.join(lines[item['start_line'] - 1:item['end_line']]))
     return any(source in clean(text) for _, text in message_texts(messages))
+
+
+def _writes_report(record):
+    calls = (record.get('response') or {}).get('tool_calls') or []
+    return any(_tool_kind(str(call.get('name') or '')) in _WRITES for call in calls)
 
 
 def assess(repo, manifest, selection, probes, ids, answer, audit, records, valid):
     main = [r for r in records if r.get('label') == 'main' and (r.get('response') or {}).get('status') == 200]
     generating = [r for r in main if (r.get('body') or {}).get('tools')]
-    main = generating or main
-    request = main[-1] if main else None
+    # The input of the request that produced the final report write, not a later
+    # post-write turn (e.g. after automatic compaction), is what the report was written from.
+    writes = [r for r in generating if _writes_report(r)]
+    basis = 'report_write' if writes else 'last_generation' if generating else 'last_request' if main else None
+    candidates = writes or generating or main
+    request = candidates[-1] if candidates else None
     messages = (request or {}).get('body', {}).get('messages', [])
     probe_requests = [r for r in records if r.get('label') == 'probe']
-    probe_body = (probe_requests[0].get('body') or {}) if probe_requests else None
+    probe_ok = [r for r in probe_requests if (r.get('response') or {}).get('status') == 200]
+    probe_body = ((probe_ok or probe_requests)[-1].get('body') or {}) if probe_requests else None
     probe_messages = (probe_body or {}).get('messages', [])
     if any((r.get('body') or {}).get('tools') or (r.get('response') or {}).get('tool_calls') for r in probe_requests):
         valid = False
@@ -182,7 +235,8 @@ def assess(repo, manifest, selection, probes, ids, answer, audit, records, valid
                    source_missing_ranges=source['missing_ranges'], markers=[], actions=[])
         output.append(row)
     by_key = {identity(r): r for r in output}
-    controls = []
+    control_keys = {identity(c) for c in selection['controls']}
+    controls, control_states = [], {}
     for probe in probes:
         value, parsed = values[probe['id']]
         key = identity(probe)
@@ -198,13 +252,15 @@ def assess(repo, manifest, selection, probes, ids, answer, audit, records, valid
         returned = bool(any(a <= probe['line'] <= b for a, b in files.get(probe['path'], {}).get('returned_ranges', []))) if probe['line'] else False
         state = classify(presence['present'], value, probe['answer'], owners, key, returned=returned, valid=valid, parsed=parsed)
         if probe['answer'] is None:
-            controls.append({'path': probe['path'], 'symbol': probe['symbol'], 'role': probe['role'], 'status': state})
+            controls.append({'path': probe['path'], 'symbol': probe['symbol'], 'role': probe['role'],
+                             'position': probe['position'], 'status': state})
+            control_states.setdefault(key, []).append(state)
             continue
         row = by_key[key]
         context_changed = presence['present'] is True and at_probe['present'] is False
         if context_changed and state != 'not_observed':
             state = 'unknown'
-        correct = bool(valid and parsed and value == probe['answer'])
+        correct = bool(valid and parsed and normal_answer(value) == probe['answer'])
         row['markers'].append({'position': probe['position'], 'present': presence['present'],
                                'probe_present': at_probe['present'], 'status': state, 'correct': correct,
                                'returned': returned, 'echo': 'assistant' in presence.get('roles', []),
@@ -212,11 +268,19 @@ def assess(repo, manifest, selection, probes, ids, answer, audit, records, valid
         if state in {'dropped', 'present_not_recalled', 'misattributed'}:
             affected.add(key)
         if state == 'misattributed':
-            affected.add(owners[value])
+            affected.add(owners[normal_answer(value)])
+    for key, states in control_states.items():
+        if key in by_key:
+            by_key[key]['control_status'] = next((s for s in ('confabulation', 'unknown') if s in states), 'control_correct')
     for key, row in by_key.items():
         states = {m['status'] for m in row['markers']}
         row['status'] = next((s for s in ('misattributed', 'dropped', 'present_not_recalled', 'not_observed', 'unknown') if s in states),
-                             'retained_recalled' if states else 'unmarked')
+                             'retained_recalled' if states else 'unmarked_control' if key in control_keys else 'unmarked')
+        # Unmarked functions still get a full-source check once they were completely returned.
+        if not states and row['coverage'] == 'returned' and row['source_present'] is False:
+            row['status'] = 'control_source_dropped' if key in control_keys else 'unmarked_source_dropped'
+            row['actions'].append('reread')
+            affected.add(key)
         if any(m['status'] in {'dropped', 'present_not_recalled'} for m in row['markers']):
             row['actions'].append('reread')
         if key in affected:
@@ -251,5 +315,6 @@ def assess(repo, manifest, selection, probes, ids, answer, audit, records, valid
                         'completion_tokens': sum(u['completion_tokens'] for u in usage) if usage and all('completion_tokens' in u for u in usage) else None,
                         'cached_tokens': sum((u.get('prompt_tokens_details') or {}).get('cached_tokens', u.get('prompt_cache_hit_tokens', 0)) for u in usage)
                         if usage and all('cached_tokens' in (u.get('prompt_tokens_details') or {}) or 'prompt_cache_hit_tokens' in u for u in usage) else None},
-            'request_seq': (request or {}).get('seq'), 'request_log_available': bool(request),
+            'request_seq': (request or {}).get('seq'), 'request_basis': basis,
+            'last_generation_seq': generating[-1].get('seq') if generating else None, 'request_log_available': bool(request),
             'limitations': ['marker_presence_not_full_function', 'recall_not_semantic_correctness', 'cache_hits_provider_dependent']}

@@ -106,7 +106,7 @@ def test_delivery_validator_failure_retries_once(tmp_path, monkeypatch):
     assert result["summary"] == "完整"
 
 
-def test_long_opencode_message_is_moved_to_attachment(tmp_path):
+def test_long_opencode_message_uses_full_finite_stdin(tmp_path, monkeypatch):
     task = llm_batch.BatchTask(
         batch_id="long-verdict",
         agent_name="test",
@@ -122,8 +122,18 @@ def test_long_opencode_message_is_moved_to_attachment(tmp_path):
     prompt_path = tmp_path / ".long-verdict.prompt.txt"
     assert prompt_path.exists()
     assert prompt_path.read_text(encoding="utf-8") == task.user_request
-    assert "--file" in command
-    assert str(prompt_path.resolve()) in command
+    assert str(prompt_path.resolve()) not in command
+    seen = []
+
+    def receive(cmd, *, stdin, **kwargs):
+        seen.append((stdin.read().decode('utf-8'), stdin.read()))
+        return subprocess.CompletedProcess(cmd, 0, '', '')
+
+    import subprocess
+    monkeypatch.setattr(llm_batch, '_run_process', receive)
+    monkeypatch.setattr(llm_batch, '_opencode_env', lambda task: {})
+    llm_batch._run_opencode_once_raw(task, 5)
+    assert seen == [(task.user_request, b'')]
 
 
 def _batch_task(tmp_path, name="result.json") -> llm_batch.BatchTask:

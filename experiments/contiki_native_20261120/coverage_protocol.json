@@ -1,0 +1,19 @@
+{
+  "parent_freeze_sha256": "846edc41e1c5245c8b358eb4f2f93de2f17e1e1122326b097dafbb079c41bb5b",
+  "parent_result_sha256": "b3debbe3abe156b2bb2a1d44b653c4fa570d7f44191bbc18457cdee854775a67",
+  "source_byte_budgets": [1024,4096],
+  "candidates": "原生测试程序涉及的四个上游 C 单元。使用生产 source_functions 的完整解析。两组共享从公开测试程序事先列出的根接口和其余调用名。接口组按给定次序选完整函数。一层调用组先取同样的头两个根，再依次取各根在这四个单元内静态可定位的直接调用名，最后回填其余接口。每个函数只考虑一次，超过余量则记入跳过并继续。",
+  "measurement": "先冻结每档实际选择、原文范围和字节，再令原构建多使用 --coverage。每个场景在独立目录仅运行一次。行为字段必须逐项匹配早先两次执行。读取 GCC 13 的结构化计数，只取四个原始 C 文件中 count 大于零的不同文件与行号对。每档报告命中行、实际执行行、已选可计数行和实际使用字节。",
+  "failure": "保留所有八个预定位置及错误原因。未完成采样、原结果不一致、缺失计数文件或来源变化时不产生有效得分。保持原来的十六次行为执行和标签。",
+  "interpretation": "本次比较观测到的路径。代码行被执行、模型曾阅读、语义论证必需分别需要各自的证据。使用同一预算上限，实际装入字节可以不同。已有行为标签可见，本阶段提前冻结的是覆盖采样及选择规则。",
+  "cases": {
+    "event_fifo": ["process_post","process_run","process_init","process_alloc_event","process_start","process_is_running","process_nevents"],
+    "poll_twice": ["process_poll","process_run","process_init","process_alloc_event","process_start","process_is_running","process_nevents"],
+    "ring_fifo": ["ringbuf_put","ringbuf_get","ringbuf_init","ringbuf_elements"],
+    "ring_empty": ["ringbuf_put","ringbuf_get","ringbuf_init","ringbuf_elements"],
+    "pool_reuse": ["memb_free","memb_alloc","memb_init","memb_numfree"],
+    "pool_two": ["memb_free","memb_alloc","memb_init","memb_numfree"],
+    "list_front": ["list_push","list_head","list_init","list_length","list_add","list_tail"],
+    "list_pop": ["list_pop","list_length","list_init","list_add","list_head","list_tail"]
+  }
+}

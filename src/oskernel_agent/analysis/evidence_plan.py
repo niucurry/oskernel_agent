@@ -60,9 +60,14 @@ def _resolve_target(repo: Path, raw: dict, inventories: dict) -> dict:
     if not target["sha256"]:
         return dict(target, resolution="missing_or_unreadable")
     if symbol is not None:
-        if inventory["status"] != "parsed":
+        functions = inventory["functions"]
+        if inventory.get("compiled_view"):
+            target["compiled_view"] = {k: v for k, v in inventory["compiled_view"].items()
+                                       if k in {"status", "scope", "preprocessed_sha256"}}
+            functions = [f for f in functions if f.get("compiled_binding")]
+        if inventory["status"] != "parsed" and not (inventory.get("compiled_view") and functions):
             return dict(target, resolution="unreliable_parse")
-        matches = [f for f in inventory["functions"] if f["symbol"] == symbol
+        matches = [f for f in functions if f["symbol"] == symbol
                    and ("start_line" not in target or f["start_line"] == target["start_line"])]
         if len(matches) != 1:
             return dict(target, resolution="ambiguous_symbol" if matches else "symbol_not_found")

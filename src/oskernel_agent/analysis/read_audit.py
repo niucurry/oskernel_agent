@@ -279,6 +279,10 @@ def build_read_audit(stdout: str, repo_path: Path, *, batch_id: str,
         "schema_version": 1, "batch_id": batch_id, "run_id": run_id,
         "session_ids": sessions, "returncode": returncode,
         "stream_status": "complete" if complete else ("partial" if events else "unknown"),
+        "finish_reasons": [e['part'].get('reason') for e in finishes],
+        "stream_errors": [str((e.get('error') or {}).get('name') or 'unspecified')[:80]
+                          if isinstance(e.get('error'), dict) else 'unspecified'
+                          for e in events if e['type'] == 'error'],
         "invalid_event_lines": invalid, "unresolved_tool_calls": unresolved,
         "measurement": "tool_output_matching_current_repository",
         "source_read_coverage": "unknown", "calls": calls,

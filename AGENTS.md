@@ -3,8 +3,11 @@
 ## Tests
 
 - Unit tests: `python -m pytest tests/test_recall_probe.py tests/test_read_canary.py tests/test_read_coverage.py tests/test_read_audit.py tests/test_llm_batch.py -q`
+  (recall gate also: `tests/test_recall_check.py tests/test_claim_review.py tests/test_evidence_plan.py tests/test_evaluation_assertions.py`).
 - Real OpenCode + MCP tests (localhost scripted model, no API cost) are opt-in:
-  `OSKERNEL_TEST_OPENCODE=1 python -m pytest tests/test_read_audit_opencode.py tests/test_recall_probe_opencode.py -q`.
+  `OSKERNEL_TEST_OPENCODE=1 python -m pytest tests/test_read_audit_opencode.py tests/test_recall_probe_opencode.py tests/test_recall_check_opencode.py -q`.
+  Run with `PYTHONPATH=src` and a fresh `--basetemp` (reusing a basetemp across runs caused spurious setup errors).
+- Tests that fake OpenCode patch `llm_batch._run_process` (it kills the whole process group on timeout), not `subprocess.run`.
   They need a Python with `mcp` installed (the system `python3` currently lacks it; the
   experiment venv `/home/niu/agent-recall-probe-20261029/venv` has `mcp[cli]==1.30.0`).
 - No `ruff` is installed on this machine.

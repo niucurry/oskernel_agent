@@ -31,7 +31,7 @@ def _contains_wording(value: object, text: str) -> bool:
 
 
 def _review_once(repo: Path, claims: list[dict], directory: Path, role: str,
-                 timeout: int, disagreements: list[dict] | None = None) -> dict:
+                 timeout: int, disagreements: list[dict] | None = None, *, input_files: tuple[Path, ...] = ()) -> dict:
     from . import llm_batch
 
     directory.mkdir(parents=True, exist_ok=True)
@@ -72,7 +72,7 @@ def _review_once(repo: Path, claims: list[dict], directory: Path, role: str,
     task = llm_batch.BatchTask(batch_id=f"claim-{role}-{task_key}",
         agent_name="os-kernel-claim-review", user_request=request, output_path=output,
         cache_dir=directory, cache_key="", cache_enabled=False, repo_path=repo,
-        audit_source_reads=True)
+        audit_source_reads=True, input_files=input_files)
     # Exactly one independent invocation; missing/invalid output is insufficient,
     # never a silent support vote. No hidden generation/JSON-repair retry budget.
     try:
@@ -82,30 +82,48 @@ def _review_once(repo: Path, claims: list[dict], directory: Path, role: str,
         response = {"error_type": type(exc).__name__}
     audit = task.read_audit_runs[-1] if task.read_audit_runs else None
     checked = validate_review(repo, claims, response, audit)
+    if task.invocation_outcome:
+        execution = dict(task.invocation_outcome)
+        if execution['status'] == 'completed' and not isinstance(response.get('reviews'), list):
+            execution['status'] = 'missing_output'
+        checked['execution'] = execution
+        explanations = {'length_limit': '复核生成因长度限制结束，未形成有效判断（输出或上下文限制）',
+                        'timeout': '复核会话超时，未形成有效判断',
+                        'process_error': '复核进程或接口发生错误，未形成有效判断',
+                        'missing_output': '复核未交付指定 JSON，未形成有效判断',
+                        'incomplete': '复核会话未正常结束，未形成有效判断',
+                        'unknown': '复核会话状态无法确认，未形成有效判断'}
+        for row in checked['reviews']:
+            row['execution'] = execution
+            if execution['status'] != 'completed':
+                row['verdict'] = 'insufficient'
+                row['errors'] = sorted(set(row['errors'] + ['review_' + execution['status']]))
+                row['reason'] = explanations[execution['status']]
     _save(directory / "checked.json", checked)
     return checked
 
 
 def _review_pair(repo: Path, selection: dict, directory: Path, timeout: int,
-                 adjudicate: bool) -> list[dict]:
+                 adjudicate: bool, *, input_files: tuple[Path, ...] = ()) -> list[dict]:
     claims = selection["selected"]
     if not claims:
         return []
     # Sequential dispatch still uses separate sessions; neither initial prompt
     # includes the other review, votes, or suggested corrections.
-    first = _review_once(repo, claims, directory / "check", "check", timeout)
-    second = _review_once(repo, claims, directory / "counterexample", "counterexample", timeout)
+    context = {'input_files': input_files} if input_files else {}
+    first = _review_once(repo, claims, directory / "check", "check", timeout, **context)
+    second = _review_once(repo, claims, directory / "counterexample", "counterexample", timeout, **context)
     combined = combine_reviews(claims, first, second)
     disagreements = [c for c in combined if c["status"] == "disputed"]
     if adjudicate and disagreements:
         third = _review_once(repo, disagreements, directory / "adjudicate", "adjudicate", timeout,
-                              disagreements=[{"id": c["id"], "reviews": c["reviews"]} for c in disagreements])
+                              disagreements=[{"id": c["id"], "reviews": c["reviews"]} for c in disagreements], **context)
         combined = combine_reviews(claims, first, second, third)
     return combined
 
 
 def review_and_revise(task, parsed: dict, *, limit: int = 6, timeout: int = 300,
-                      allow_revision: bool = True) -> tuple[dict, dict]:
+                      allow_revision: bool = True, fixed_pair: bool = False) -> tuple[dict, dict]:
     from . import llm_batch
 
     repo = task.repo_path
@@ -125,7 +143,7 @@ def review_and_revise(task, parsed: dict, *, limit: int = 6, timeout: int = 300,
         if task.evaluation_assertions_enabled and task.evidence_plan:
             from ..analysis.evaluation_assertions import check_assertions
             assertions = check_assertions(repo, task.evidence_plan, value, task.result_read_audit)
-        selection = select_claims(repo, value, limit, assertions=assertions)
+        selection = select_claims(repo, value, limit, assertions=assertions, all_assertions=fixed_pair)
         if getattr(task, "recall_evidence", None):
             from .recall_check import prioritize_claims
             selection = prioritize_claims(task.recall_evidence, selection)
@@ -133,14 +151,16 @@ def review_and_revise(task, parsed: dict, *, limit: int = 6, timeout: int = 300,
 
     selection = select_current(parsed)
     _save(directory / "selection.json", selection)
-    initial = _review_pair(repo, selection, directory / "initial", timeout, adjudicate=True)
+    inputs = getattr(task, 'review_input_files', ())
+    context = {'input_files': inputs} if inputs else {}
+    initial = _review_pair(repo, selection, directory / "initial", timeout, adjudicate=not fixed_pair, **context)
     final = initial
     revision = {"attempted": False}
     problematic = [c for c in initial if c["status"] not in {"supported", "adjudicated_supported"}]
     actionable = [c for c in problematic if any(not r["errors"] for r in c["reviews"])]
     if problematic and not actionable:
         revision["not_attempted_reason"] = "no_valid_review_evidence"
-    if actionable and allow_revision:
+    if actionable and allow_revision and not fixed_pair:
         revision["attempted"] = True
         feedback = [{"text": c["text"], "location": c["location"], "status": c["status"],
                      "assertion_context": c.get("assertion_context"),
@@ -163,7 +183,10 @@ def review_and_revise(task, parsed: dict, *, limit: int = 6, timeout: int = 300,
             raise RuntimeError(f"{task.batch_id} 结论修订未形成有效报告，请重试该阶段")
         parsed = candidate
         task.result_read_audit = rewrite.result_read_audit
+        prior_failures = task.read_evidence.get("failed_deliveries")
         task.read_evidence = rewrite.read_evidence
+        if prior_failures:
+            task.read_evidence = dict(task.read_evidence, prior_failed_deliveries=prior_failures)
         task.read_audit_runs.extend(rewrite.read_audit_runs)
         if rewrite.recall_evidence:
             prior = task.recall_evidence
@@ -172,7 +195,7 @@ def review_and_revise(task, parsed: dict, *, limit: int = 6, timeout: int = 300,
                 affected=sorted(set(prior.get('affected', [])) | set(rewrite.recall_evidence.get('affected', []))),
                 total_repair_rounds=rewrite.recall_evidence.get('total_repair_rounds', 0))
         selection = select_current(parsed)
-        final = _review_pair(repo, selection, directory / "final", timeout, adjudicate=False)
+        final = _review_pair(repo, selection, directory / "final", timeout, adjudicate=False, **context)
         revision["new_report_sha256"] = report_hash(parsed)
         # Exact textual absence is reported as absence, not semantic correction.
         revision["original_wording_absent"] = [c["id"] for c in problematic

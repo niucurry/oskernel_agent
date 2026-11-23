@@ -93,21 +93,20 @@ dimensions 恰好 6 项，name 严格使用：
   原创性 / 架构合理性 / 代码质量 / 文档质量 / 完整性 / 功能性
 
 〔约束5：one_line ≤ 80 字〕
-one_line 必须逐项出现“编译”“运行”“硬编码”三个词，并分别写明状态；最后再写最严重的
-设计问题。日志未提供时明确写“本报告未实测，无法核验”，不得省略，也不得表述为失败。
-confirmed / suspected / cleared 只允许出现在 status 枚举字段，禁止写入 one_line；若所有
-硬编码线索均为 cleared，one_line 直接写“未发现硬编码”。
+one_line 写明硬编码结论和最严重的设计问题，不得出现“编译”“构建”“make”“镜像”等
+未实测构建状态表述。confirmed / suspected / cleared 只允许出现在 status 枚举字段，
+禁止写入 one_line；若所有硬编码线索均为 cleared，one_line 直接写“未发现硬编码”。
 
 〔约束6：说人话并把问题前置〕
 禁止使用“综上所述”“值得注意的是”“从上述分析可以看出”等空泛套话。
-结论直接写“能否编译/运行、是否发现硬编码线索、最严重的设计问题”。
+结论直接写“是否发现硬编码线索、最严重的设计问题”。
 对把握不足的判断，在 quote 或 reason 末尾写“置信度：XX%”。
 专有名词首次出现时用“中文名（英文全称，缩写）”解释。
 
 ━━ HTML 输出规范（重要：直接写 HTML，不要写 Markdown）━━
 
 你产出的内容会**原样嵌入**最终页面（不经过任何 Markdown 转换），页面已加载
-Tailwind CSS + ECharts。请直接输出**语义化 HTML 片段**：
+Tailwind CSS。请直接输出**语义化 HTML 片段**：
 
 - 正文用 `<h2>` / `<h3>` / `<p>` / `<ul><li>` / `<strong>`，外层会套 `prose` 排版。
 - **文件引用**直接写 `path:line`（如 `kernel/trap.c:42`），系统会自动变成可点击
@@ -115,30 +114,9 @@ Tailwind CSS + ECharts。请直接输出**语义化 HTML 片段**：
   正文里提到的关键函数 / 结构 / 位置都要带 file:line。路径一律用**相对仓库根的
   完整路径**（facts.key_files / 工具返回里的原样路径），**严禁只写文件名或部分路径**——
   裸文件名无法定位，会渲染成断链。
-- 唯一允许的图是下面那张 **ECharts 雷达图**（option 必须是合法 JSON：双引号、无注释、无尾逗号）；
-  **不要画架构图/流程图**（不要 `<pre class="mermaid">`）。
+- **不要画架构图/流程图/雷达图**（不要输出 `<pre class="mermaid">` 或 `<div class="echarts-chart">`）；
+  六维雷达图与总分卡片由最终渲染器根据 JSON `dimensions` 自动生成。
 - **禁止**输出 ```echarts 这类 Markdown 围栏。
-
-#### 强制图：6 维度雷达图（基于本会话给出的 6 个 dimensions 评分）
-
-```html
-<div class="echarts-chart" style="height:380px"><script type="application/json">
-{
-  "title": {"text": "综合评分", "left": "center"},
-  "radar": {"indicator": [
-    {"name":"原创性","max":100},
-    {"name":"架构合理性","max":100},
-    {"name":"代码质量","max":100},
-    {"name":"文档质量","max":100},
-    {"name":"完整性","max":100},
-    {"name":"功能性","max":100}
-  ]},
-  "series": [{"type":"radar","data":[{"value":[s1,s2,s3,s4,s5,s6],"name":"综合"}]}]
-}
-</script></div>
-```
-（s1..s6 用你给出的 6 个 dimensions[].score 实际数字替换。子系统不打分，
-故不再画"子系统得分对比"图。）
 
 <!-- format -->
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -146,17 +124,13 @@ Tailwind CSS + ECharts。请直接输出**语义化 HTML 片段**：
 
 #### 1. 详细评判 HTML 片段（写入 outputs.content_path）
 
-**只写下面这些：雷达图 + 六节分析。**不要写"综合评判"大标题、得分列表、
-也不要写"亮点/问题"列表 —— 总分、一句话总评、维度评分、亮点/槽点都由报告卡片
+**只写下面六节分析。**不要写"综合评判"大标题、得分列表、雷达图，
+也不要写"亮点/问题"列表 —— 总分、一句话总评、维度评分、雷达图、亮点/槽点都由报告卡片
 另行统一展示，在正文里重复会显得混乱。
 **不要在正文里写「原创性 / 相似度分析」一节** —— 与参考 OS 的相似度由独立的
 「相似度分析」卡片（`similarity` 字段）统一展示，正文重复会冲突。
 
 ```html
-<div class="echarts-chart" style="height:380px"><script type="application/json">
-{ ...6 维度雷达图 option，用真实 dimensions[].score... }
-</script></div>
-
 <h3>一、子系统横向对比</h3>
 <p>{2–3 段：哪个子系统最强 / 哪个偏弱，依据是 subsys_summaries 中各子系统的
  summary 与 highlights / issues 分布（不依赖分数）}</p>
@@ -211,7 +185,7 @@ Tailwind CSS + ECharts。请直接输出**语义化 HTML 片段**：
       "excerpt":"不超过200字的关键代码摘录"
     }
   ],
-  "one_line": "编译与运行均未实测，无法核验；未发现硬编码，页表回收不完整。"
+  "one_line": "未发现硬编码；页表回收路径缺少释放检查，存在内存泄漏风险。"
 }
 ```
 
@@ -256,5 +230,5 @@ Tailwind CSS + ECharts。请直接输出**语义化 HTML 片段**：
 - `issues[].confidence`：integer 0–100，必须来自本次 AI 判断，不得使用固定默认值
 - `hardcode_reviews[].category`：只能取以下一个固定值：`按测试名或 ELF 名称分支`、
   `测试专用缓存策略`、`疑似写死测试结果`、`脚本强制忽略失败`
-- `one_line`：≤ 80 字，必须覆盖编译、运行、硬编码和最严重设计问题
+- `one_line`：≤ 80 字，写明硬编码结论和最严重设计问题，不得出现编译/构建状态表述
 - **所有字符串字段 ≤200 字符**
