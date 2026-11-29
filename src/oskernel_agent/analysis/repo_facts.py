@@ -45,7 +45,7 @@ def _probe_standard_syscalls(repo_path: Path) -> tuple[int, list[str]]:
     """
     func_c = re.compile(r"^\s*(?:static\s+)?(?:unsigned\s+)?(?:int|long|isize_t|ssize_t|"
                         r"size_t|void|u?int\d+_t|u?int\d+|uintptr_t|usize|char|bool)\s+(\w+)\s*\(", re.M)
-    func_rs = re.compile(r"^\s*(?:pub\s+)?fn\s+(\w+)\s*\(", re.M)
+    func_rs = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+(\w+)\s*\(", re.M)
     skip = {"vendor", "third_party", "target", ".git", "node_modules"}
 
     implemented: set[str] = set()
@@ -113,22 +113,27 @@ def _probe_key_files(repo_path: Path) -> list[dict]:
             })
         except Exception:
             continue
-    # 还兜底扫一下 syscall.c 同名文件（不限路径），保证 syscall.c 一定被采到
+    # 还兜底扫一下 syscall.c / syscall.rs / syscall/mod.rs 同名文件（不限路径）
     if not any("syscall" in f["path"] for f in facts):
-        for cand in repo_path.rglob("syscall.c"):
-            if any(p in cand.parts for p in ("vendor", "third_party", "target")):
-                continue
-            rel = str(cand.relative_to(repo_path))
-            try:
-                text = cand.read_text(encoding="utf-8", errors="replace")
-                facts.append({
-                    "path":  rel,
-                    "bytes": cand.stat().st_size,
-                    "lines": text.count("\n") + 1,
-                })
+        for pat in ("syscall.c", "syscall.rs", "syscall/mod.rs"):
+            matched = False
+            for cand in repo_path.rglob(pat):
+                if any(p in cand.parts for p in ("vendor", "third_party", "target")):
+                    continue
+                rel = str(cand.relative_to(repo_path))
+                try:
+                    text = cand.read_text(encoding="utf-8", errors="replace")
+                    facts.append({
+                        "path":  rel,
+                        "bytes": cand.stat().st_size,
+                        "lines": text.count("\n") + 1,
+                    })
+                    matched = True
+                    break
+                except Exception:
+                    continue
+            if matched:
                 break
-            except Exception:
-                continue
     return facts
 
 

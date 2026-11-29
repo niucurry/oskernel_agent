@@ -39,6 +39,7 @@ session_prompts/
 # 编辑器
 .idea/
 .vscode/
+.devin/
 *.swp
 *~
 .DS_Store

@@ -24,6 +24,8 @@ def apply_index(repo: Path, directory: Path, raw: dict, data: bytes) -> dict:
         if (units.count(path) != 1 or unit["path"] != path or unit.get("original_sha256") != raw["sha256"]
                 or protocol["source_inventory_sha256"] != object_digest(repository_inventory(repo))):
             return dict(raw, compiled_view={"status": "snapshot_mismatch"})
+        if unit.get("status") == "preprocess_failed":
+            return dict(raw, compiled_view={"status": "preprocess_failed"})
         if unit.get("compiled_parse_status") != "parsed":
             return dict(raw, compiled_view={"status": "compiled_parse_incomplete"})
         if "-E" not in protocol["command_prefix"] or not unit.get("configuration_scope"):

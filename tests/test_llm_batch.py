@@ -414,3 +414,149 @@ def test_stdout_json_mention_still_triggers_repair(tmp_path, monkeypatch):
 
     assert captured                     # repair 被调用
     assert result == {"summary": "修复后"}
+
+
+def test_parse_json_file_repairs_unescaped_inner_quotes_invalid_escapes_and_fences(tmp_path):
+    """单行未转义英文双引号（如 SC7 closure-2.json 第 113 行）、无效转义与围栏应零成本本地修复。"""
+    p = tmp_path / "closure-2.json"
+    p.write_text(
+        '```json\n'
+        '{\n'
+        '  "overview": "总览",\n'
+        '  "findings": [\n'
+        '    {\n'
+        '      "title": "procfs 解析 self 时未校验 "/self..." 后段",\n'
+        '      "category": "bug",\n'
+        '      "location": "kernel/procfs.c:76-106",\n'
+        '      "description": "使用 strncmp(pid_start, "self", 4) 且未检查 \'\\0\' 结束",\n'
+        '    },\n'
+        '  ],\n'
+        '}\n'
+        '```\n',
+        encoding="utf-8",
+    )
+    parsed = llm_batch._parse_json_file(p)
+    assert isinstance(parsed, dict)
+    assert parsed["overview"] == "总览"
+    assert len(parsed["findings"]) == 1
+    assert parsed["findings"][0]["title"] == 'procfs 解析 self 时未校验 "/self..." 后段'
+    assert 'strncmp(pid_start, "self", 4)' in parsed["findings"][0]["description"]
+    assert "\\0" in parsed["findings"][0]["description"]
+
+
+def test_parse_json_file_refuses_missing_comma_between_fields_without_swallowing_keys(tmp_path):
+    """删去字段间逗号时必须拒绝修复返回 None，严禁把下一字段（如 category）静默吞进前一个字符串值。"""
+    multiline_missing_comma = tmp_path / "missing_comma_multi.json"
+    multiline_missing_comma.write_text(
+        '{\n'
+        '  "findings": [\n'
+        '    {\n'
+        '      "title": "procfs 解析 self 时未校验"\n'
+        '      "category": "bug",\n'
+        '      "location": "kernel/procfs.c:76-106",\n'
+        '      "description": "说明"\n'
+        '    }\n'
+        '  ]\n'
+        '}\n',
+        encoding="utf-8",
+    )
+    assert llm_batch._parse_json_file(multiline_missing_comma) is None
+
+    singleline_missing_comma = tmp_path / "missing_comma_single.json"
+    singleline_missing_comma.write_text(
+        '{"title": "foo" "category": "bug", "location": "a.c:1-2", "description": "d"}',
+        encoding="utf-8",
+    )
+    assert llm_batch._parse_json_file(singleline_missing_comma) is None
+
+
+def test_parse_json_file_rejects_missing_comma_in_array_without_swallowing(tmp_path):
+    """数组元素间缺少逗号（如 ["a.c" "b.c"]）必须拒收返回 None，绝不静默合并成一个畸形元素。"""
+    cases = [
+        '{"modules": [{"name": "m", "summary": "s", "file_paths": ["a.c" "b.c"]}]}',
+        '{"modules": [{"name": "m", "summary": "s", "file_paths": ["a.c"\n"b.c"]}]}',
+        '{"file_paths": ["a.c", "b.c" "c.c"]}',
+        '{"items": ["a.c" 123, "b.c"]}',
+        '{"items": ["a.c" {"k": 1}]}',
+    ]
+    for idx, raw in enumerate(cases):
+        p = tmp_path / f"bad_arr_{idx}.json"
+        p.write_text(raw, encoding="utf-8")
+        assert llm_batch._parse_json_file(p) is None, f"Should reject missing array comma: {raw}"
+
+    # Valid inner quotes inside a single array string must still repair cleanly.
+    ok_inner = tmp_path / "ok_arr_inner.json"
+    ok_inner.write_text('{"notes": ["检查 "/proc/self" 路径", "b"]}', encoding="utf-8")
+    parsed = llm_batch._parse_json_file(ok_inner)
+    assert parsed == {"notes": ['检查 "/proc/self" 路径', "b"]}
+
+
+def test_json_repair_preserves_original_author_read_audit(tmp_path, monkeypatch):
+    """json_repair 成功后必须保留原生成会话的 result_read_audit，不得被空读源修复会话覆盖。"""
+    author_audit = {"run_id": "author-1", "stream_status": "complete", "files": [{"path": "a.c"}]}
+    repair_audit = {"run_id": "repair-1", "stream_status": "complete", "files": []}
+
+    def fake_run(task, timeout):
+        if task.agent_name == "os-kernel-json-repair":
+            task.read_audit_runs.append(repair_audit)
+            task.output_path.write_text(json.dumps({"summary": "ok"}), encoding="utf-8")
+            return True, "", []
+        task.read_audit_runs.append(author_audit)
+        task.output_path.write_text('{"summary": "缺" 尾}', encoding="utf-8")
+        return True, "", []
+
+    monkeypatch.setattr(llm_batch, "_run_opencode_once", fake_run)
+    task = _batch_task(tmp_path)
+    task.cache_enabled = False
+    task.audit_source_reads = True
+
+    result = llm_batch.run_batch_task(task, schema_hint='{"summary":str}')
+    assert result == {"summary": "ok"}
+    assert task.result_read_audit == author_audit
+
+
+def test_verify_source_reads_triggers_json_repair_and_keeps_reread_audit(tmp_path, monkeypatch):
+    """verify_source_reads 补读落盘截断 JSON 时若传 schema_hint 可触发 json_repair 且保留补读审计。"""
+    from oskernel_agent.engines.read_repair import verify_source_reads
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    src = repo / "mm.c"
+    src.write_text("int f(void) {\n  return 1;\n}\n", encoding="utf-8")
+    import hashlib
+    sha = hashlib.sha256(src.read_bytes()).hexdigest()
+
+    reread_audit = {
+        "run_id": "reread-1",
+        "stream_status": "complete",
+        "files": [{"path": "mm.c", "sha256": sha, "returned_ranges": [[1, 3]]}],
+    }
+    repair_audit = {"run_id": "repair-2", "stream_status": "complete", "files": []}
+
+    def fake_run(task, timeout):
+        if task.agent_name == "os-kernel-json-repair":
+            task.read_audit_runs.append(repair_audit)
+            task.output_path.write_text(json.dumps({"summary": "repaired", "claims": []}), encoding="utf-8")
+            return True, "", []
+        task.read_audit_runs.append(reread_audit)
+        task.output_path.write_text('{"summary": "truncated', encoding="utf-8")
+        return True, "", []
+
+    monkeypatch.setattr(llm_batch, "_run_opencode_once", fake_run)
+    task = _batch_task(tmp_path, name="closure-2.json")
+    task.repo_path = repo
+    task.audit_source_reads = True
+    task.read_repair_rounds = 1
+    task.result_read_audit = {"run_id": "init-0", "stream_status": "complete", "files": []}
+
+    updated = verify_source_reads(
+        task,
+        {"summary": "init", "claims": []},
+        timeout=30,
+        scheduled_ranges=[{"path": "mm.c", "start_line": 1, "end_line": 3, "scope": "function", "sha256": sha}],
+        delta_mode=True,
+        schema_hint='{"summary":str,"claims":[]}',
+    )
+    assert updated == {"summary": "repaired", "claims": []}
+    assert task.result_read_audit == reread_audit
+    assert not task.read_evidence.get("last_reread_failed")

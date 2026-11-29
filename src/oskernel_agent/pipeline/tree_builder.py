@@ -671,6 +671,21 @@ def _process_one_subsys(subsys_node: dict, repo_path: Path,
         task.result_read_audit, parsed, repo_path,
     )
     subsys_node["read_audit"]["coverage"] = task.read_evidence
+    if isinstance(task.result_read_audit, dict) and task.result_read_audit.get("stream_status") == "complete":
+        repo_cov = ((claim_review.get("schedule") or {}).get("repo_coverage") or {}).get("final")
+        if repo_cov is None and task.recall_scope:
+            from ..analysis.repo_coverage import build_repo_symbol_graph, measure_repo_read_coverage
+            graph = build_repo_symbol_graph(repo_path, scope_files=task.recall_scope)
+            repo_cov = measure_repo_read_coverage(repo_path, task.result_read_audit, graph, parsed=parsed)
+        if isinstance(repo_cov, dict):
+            subsys_node["read_audit"]["repo_coverage"] = repo_cov
+            from ..analysis.description_scope import description_scope
+            subsys_node["description_scope"] = description_scope(
+                subsys_node.get("files") or [],
+                subsys_node.get("_prompt_files"),
+                subsys_node["children"],
+                repo_coverage=repo_cov,
+            )
     if task.evidence_plan:
         from ..analysis.evidence_plan import check_evidence_plan
         subsys_node["evidence_plan"] = check_evidence_plan(repo_path, task.evidence_plan, task.result_read_audit)

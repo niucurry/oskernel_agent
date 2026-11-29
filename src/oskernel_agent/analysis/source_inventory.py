@@ -5,8 +5,8 @@ from __future__ import annotations
 import re
 
 _RUST_SYMBOL_RE = re.compile(
-    r"\b(?:pub\s+)?(?:unsafe\s+)?(?:extern\s+\"C\"\s+)?fn\s+([A-Za-z_][\w]*)"
-    r"|^\s*(?:pub\s+)?(?:struct|enum|trait)\s+([A-Za-z_][\w]*)",
+    r"\b(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+\"[^\"]+\"\s+)?fn\s+([A-Za-z_][\w]*)"
+    r"|^\s*(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum|trait|type)\s+([A-Za-z_][\w]*)",
     re.MULTILINE,
 )
 
@@ -16,19 +16,22 @@ _CONTROL_KEYWORDS = {"if", "else", "for", "while", "do", "switch", "case", "retu
 
 
 def quick_symbols(text: str, suffix: str) -> dict:
-    if suffix.lower() == ".rs":
-        return {"symbols": [(m.group(1) or m.group(2), text.count("\n", 0, m.start()) + 1)
-                            for m in _RUST_SYMBOL_RE.finditer(text)], "status": "heuristic"}
-    if suffix.lower() not in {".c", ".h", ".cc", ".cpp", ".hpp"}:
+    ext = suffix.lower()
+    if ext not in {".c", ".h", ".cc", ".cpp", ".hpp", ".rs"}:
         return {"symbols": [], "status": "unsupported"}
     try:
         from tree_sitter import Language, Parser
-        if suffix.lower() in {".cc", ".cpp", ".hpp"}:
+        if ext == ".rs":
+            import tree_sitter_rust as grammar
+        elif ext in {".cc", ".cpp", ".hpp"}:
             import tree_sitter_cpp as grammar
         else:
             import tree_sitter_c as grammar
         root = Parser(Language(grammar.language())).parse(text.encode("utf-8")).root_node
     except (ImportError, RuntimeError, TypeError, ValueError):
+        if ext == ".rs":
+            return {"symbols": [(m.group(1) or m.group(2), text.count("\n", 0, m.start()) + 1)
+                                for m in _RUST_SYMBOL_RE.finditer(text)], "status": "heuristic"}
         return {"symbols": [], "status": "unavailable"}
 
     def visit(node):
@@ -37,6 +40,17 @@ def quick_symbols(text: str, suffix: str) -> dict:
             yield from visit(child)
 
     symbols = []
+    if ext == ".rs":
+        for node in visit(root):
+            if node.type in {"function_item", "struct_item", "enum_item", "trait_item", "type_item", "macro_definition"}:
+                name = node.child_by_field_name("name")
+                if name is not None:
+                    symbol = name.text.decode("utf-8", errors="replace")
+                    if symbol not in _CONTROL_KEYWORDS:
+                        symbols.append((symbol, name.start_point[0] + 1))
+        return {"symbols": sorted(set(symbols), key=lambda item: (item[1], item[0])),
+                "status": "partial" if root.has_error else "parsed"}
+
     for node in visit(root):
         if node.type == "function_definition":
             declarator = node.child_by_field_name("declarator")

@@ -811,14 +811,277 @@ def _run_opencode_once_raw(task: BatchTask, timeout: int) -> tuple[bool, str, li
     return ok, stdout, written
 
 
+_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*\r?\n(.*?)\r?\n```\s*$", re.IGNORECASE | re.DOTALL)
+_JSON_KEY_COLON_RE = re.compile(r'"(?:[^"\\\r\n]|\\.){1,160}"\s*:')
+_JSON_ARR_NEXT_RE = re.compile(
+    r'(?:\]|"|\{|\[|(?:true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?=\s*[,\]]) )'.replace(" )", ")")
+)
+_JSON_HEX_RE = re.compile(r"^[0-9a-fA-F]{4}$")
+_JSON_VALID_ESCAPES = set('"\\/bfnrt')
+
+
+def _skip_ws(text: str, pos: int) -> int:
+    n = len(text)
+    while pos < n and text[pos] in " \t\r\n":
+        pos += 1
+    return pos
+
+
+def _is_closing_string_quote(text: str, quote_pos: int, container_state: str | None) -> bool:
+    """Return True iff `text[quote_pos]` is the structural closing quote of a JSON string."""
+    j = _skip_ws(text, quote_pos + 1)
+    if j >= len(text):
+        return container_state is None
+    nxt = text[j]
+    if container_state == "obj_key":
+        return nxt == ":"
+    if container_state == "obj_val":
+        if nxt == "}":
+            return True
+        if nxt == ",":
+            k = _skip_ws(text, j + 1)
+            return k < len(text) and (text[k] == "}" or _JSON_KEY_COLON_RE.match(text, k) is not None)
+        return False
+    if container_state == "arr_val":
+        if nxt == "]":
+            return True
+        if nxt == ",":
+            k = _skip_ws(text, j + 1)
+            return k < len(text) and _JSON_ARR_NEXT_RE.match(text, k) is not None
+        return False
+    return True
+
+
+_JSON_LITERAL_DELIM_RE = re.compile(
+    r"(?:true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*[,\]}]"
+)
+
+
+class _UnrepairableJson(Exception):
+    """Raised when lenient syntax repair detects structural breakage (e.g., missing comma)."""
+
+
+def _has_same_line_closing_quote(
+    text: str,
+    inner_quote_pos: int,
+    container_state: str | None,
+    *,
+    inner_quotes_seen: int = 0,
+) -> bool:
+    """Return True iff `text[inner_quote_pos]` is safely an inner quote on a single-line string.
+
+    Prevents silently swallowing missing commas between JSON fields or array elements (e.g.,
+    `"title": "foo"\n  "category": "bug"`, `{"title": "foo" "category": "bug"}`,
+    `["a.c" "b.c"]`, or `["a.c" 123, "b.c"]`):
+      1) If the next non-whitespace token is another `"key":` member, abort immediately.
+      2) Inside a JSON array (`arr_val`), when `inner_quotes_seen` is even (not closing an
+         already-opened inner quote), seeing whitespace + another JSON value starter (`"`, `{`,
+         `[`, or a literal before `,`/`]`) signals a missing comma between elements -> abort.
+      3) A matching structural closing quote MUST exist later on the SAME line (before \\n/\\r),
+         with no `"key":` pattern inside the intervening span.
+    """
+    n = len(text)
+    j = _skip_ws(text, inner_quote_pos + 1)
+    if j < n and _JSON_KEY_COLON_RE.match(text, j) is not None:
+        return False
+    if container_state == "arr_val" and inner_quotes_seen % 2 == 0 and j < n:
+        if text[j] in '"{[' or _JSON_LITERAL_DELIM_RE.match(text, j) is not None:
+            return False
+    k = inner_quote_pos + 1
+    while k < n and text[k] not in "\r\n":
+        ch = text[k]
+        if ch == "\\":
+            k += 2
+            continue
+        if ch == '"':
+            if _is_closing_string_quote(text, k, container_state):
+                return True
+            if _JSON_KEY_COLON_RE.match(text, k) is not None:
+                return False
+            nxt = _skip_ws(text, k + 1)
+            if nxt < n and _JSON_KEY_COLON_RE.match(text, nxt) is not None:
+                return False
+        k += 1
+    return False
+
+
+def _sanitize_json_syntax(raw: str) -> str:
+    """Deterministically repair minor LLM JSON syntax glitches without inventing or swallowing fields.
+
+    Handles:
+      - outer ```json ... ``` fences;
+      - unescaped inner ASCII double quotes inside single-line, properly terminated JSON string values
+        (e.g. `"title": "procfs 解析 self 时未校验 "/self..." 后段",`);
+      - invalid backslash escapes inside strings (e.g. `\\0` / `\\s` in C/Rust snippets);
+      - unescaped control characters (\\n/\\r/\\t) inside strings;
+      - trailing commas before `}` or `]`.
+    Structural breakage (missing comma between keys, truncated string, missing closing `}`)
+    raises `_UnrepairableJson` or remains invalid so fields are NEVER silently swallowed.
+    """
+    text = raw.lstrip("\ufeff").strip()
+    m = _FENCE_RE.match(text)
+    if m:
+        text = m.group(1).strip()
+
+    out: list[str] = []
+    stack: list[str] = []
+    n = len(text)
+    i = 0
+
+    def _finish_value() -> None:
+        if not stack:
+            return
+        if stack[-1] == "obj_val":
+            stack[-1] = "obj_after"
+        elif stack[-1] == "arr_val":
+            stack[-1] = "arr_after"
+
+    while i < n:
+        ch = text[i]
+        if ch in " \t\r\n":
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "{":
+            out.append(ch)
+            stack.append("obj_key")
+            i += 1
+            continue
+        if ch == "[":
+            out.append(ch)
+            stack.append("arr_val")
+            i += 1
+            continue
+        if ch in "}]":
+            out.append(ch)
+            if stack:
+                stack.pop()
+            _finish_value()
+            i += 1
+            continue
+        if ch == ":":
+            out.append(ch)
+            if stack and stack[-1] == "obj_colon":
+                stack[-1] = "obj_val"
+            i += 1
+            continue
+        if ch == ",":
+            k = _skip_ws(text, i + 1)
+            if k < n and text[k] in "}]":
+                # Drop trailing comma before closing delimiter.
+                i += 1
+                continue
+            out.append(ch)
+            if stack:
+                if stack[-1] == "obj_after":
+                    stack[-1] = "obj_key"
+                elif stack[-1] == "arr_after":
+                    stack[-1] = "arr_val"
+            i += 1
+            continue
+        if ch == '"':
+            state = stack[-1] if stack else None
+            out.append('"')
+            i += 1
+            closed = False
+            inner_quotes_seen = 0
+            while i < n:
+                c = text[i]
+                if c == "\\":
+                    if i + 1 < n:
+                        esc = text[i + 1]
+                        if esc in _JSON_VALID_ESCAPES:
+                            out.append("\\" + esc)
+                            i += 2
+                            continue
+                        if esc == "u" and i + 6 <= n and _JSON_HEX_RE.match(text[i + 2:i + 6]):
+                            out.append(text[i:i + 6])
+                            i += 6
+                            continue
+                        out.append("\\\\" + esc)
+                        i += 2
+                        continue
+                    out.append("\\\\")
+                    i += 1
+                    continue
+                if c == '"':
+                    if _is_closing_string_quote(text, i, state):
+                        out.append('"')
+                        i += 1
+                        closed = True
+                        break
+                    if not _has_same_line_closing_quote(
+                        text, i, state, inner_quotes_seen=inner_quotes_seen
+                    ):
+                        raise _UnrepairableJson(f"ambiguous quote at offset {i}")
+                    out.append('\\"')
+                    inner_quotes_seen += 1
+                    i += 1
+                    continue
+                if c == "\n":
+                    out.append("\\n")
+                    i += 1
+                    continue
+                if c == "\r":
+                    out.append("\\r")
+                    i += 1
+                    continue
+                if c == "\t":
+                    out.append("\\t")
+                    i += 1
+                    continue
+                out.append(c)
+                i += 1
+            if closed and stack:
+                if stack[-1] == "obj_key":
+                    stack[-1] = "obj_colon"
+                else:
+                    _finish_value()
+            continue
+
+        # Literal token (number, true, false, null) or unexpected byte.
+        j = i
+        while j < n and text[j] not in " \t\r\n,{}[]:\"":
+            j += 1
+        out.append(text[i:j])
+        _finish_value()
+        i = j
+
+    return "".join(out)
+
+
+def _parse_json_lenient(raw: str) -> dict | None:
+    """Try deterministic local syntax repair; return dict only if cleanly parseable."""
+    try:
+        sanitized = _sanitize_json_syntax(raw)
+        parsed = json.loads(sanitized)
+    except (_UnrepairableJson, json.JSONDecodeError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
 def _parse_json_file(path: Path) -> dict | None:
     if not path.exists():
         return None
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
+        raw = path.read_text(encoding="utf-8")
+    except OSError as e:
         _log(f"[llm_batch] 解析失败 {path.name}: {e}")
         return None
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else None
+    except json.JSONDecodeError as e:
+        try:
+            parsed = json.loads(raw, strict=False)
+            return parsed if isinstance(parsed, dict) else None
+        except json.JSONDecodeError:
+            repaired = _parse_json_lenient(raw)
+            if repaired is not None:
+                _log(f"[llm_batch] 容错语法修复解析成功 {path.name}（原错：{e}）")
+                return repaired
+            _log(f"[llm_batch] 解析失败 {path.name}: {e}")
+            return None
 
 
 def _try_repair_json(task: BatchTask, raw_text: str,
@@ -964,9 +1227,10 @@ def _run_batch_task(task: BatchTask, schema_hint: str = "",
 
     before = len(task.read_audit_runs)
     ok, stdout, written = _run_opencode_once(task, timeout)
+    author_audit = task.read_audit_runs[-1] if len(task.read_audit_runs) > before else None
     parsed = _locate_parsed_json(task, ok, written)
     if parsed is not None:
-        task.result_read_audit = task.read_audit_runs[-1] if len(task.read_audit_runs) > before else None
+        task.result_read_audit = author_audit
 
     if parsed is None and task.retry_generation:
         # 尝试 json 修复：输入优先取模型实际落盘的内容（定向修，不重建），
@@ -984,7 +1248,8 @@ def _run_batch_task(task: BatchTask, schema_hint: str = "",
             parsed = _try_repair_json(task, raw, schema_hint, timeout,
                                       repair_validator)
             if parsed is not None:
-                task.result_read_audit = task.read_audit_runs[-1] if len(task.read_audit_runs) > before else None
+                # 保留原生成会话的源码实读审计，避免被无读源的 json_repair 会话覆盖。
+                task.result_read_audit = author_audit
 
     if parsed is None and task.retry_generation:
         # 最终重试 1 次（知情重试：附上上次输出片段，让模型对照修正格式）

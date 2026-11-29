@@ -15,7 +15,7 @@ BINARY_SHA = "2c1f4d3fcf79bac9bbcb0e29bafacc2249e40179e0bb6ce2261f230543816194"
 METHODS = {
     "author": {"coverage_rereads": 0, "recall": False, "review": False, "decision": "raw_prediction"},
     "review": {"coverage_rereads": 0, "recall": False, "review": True, "decision": "review_prediction"},
-    "state-driven": {"coverage_rereads": 2, "recall": True, "review": True, "validation_credits": 10,
+    "state-driven": {"coverage_rereads": 2, "recall": True, "review": True, "validation_credits": 16,
                      "decision": "scheduled_prediction"},
 }
 

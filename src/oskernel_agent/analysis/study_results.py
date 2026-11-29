@@ -94,7 +94,8 @@ def validate_protocol(protocol: dict) -> dict:
                 and text(oracle.get('limitations')), '须明确金标准状态及局限')
         if oracle['status'] == 'verified':
             require(type(oracle.get('label')) is bool and sha(oracle.get('artifact_sha256'))
-                    and oracle.get('kind') in ('execution', 'adjudicated_human'), '已核验标签须有外部依据和版本')
+                    and oracle.get('kind') in ('execution', 'adjudicated_human', 'source_inspected_catalog'),
+                    '已核验标签须有外部依据和版本')
         else:
             require(oracle.get('label') is None, '未解决的金标准不能偷偷带入标签')
         unit_map[unit['id']] = unit

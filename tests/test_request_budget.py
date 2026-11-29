@@ -341,3 +341,30 @@ def test_invalid_upstream_url_still_settles_and_records_failure(policy, tmp_path
         assert exc.value.code == 502
     assert next(iter(b.snapshot()['reservations'].values()))['state'] == 'unknown'
     assert load_records(tmp_path / 'logs')[0]['response']['status'] == 502
+
+
+def test_proxy_retries_transient_connection_refused_before_settling_known(policy, tmp_path, upstream, monkeypatch):
+    from oskernel_agent.engines import request_recorder
+
+    url, state = upstream
+    real_urlopen = urllib.request.urlopen
+    calls = {'n': 0}
+
+    def flaky_urlopen(req, *args, **kwargs):
+        if isinstance(req, urllib.request.Request) and req.full_url.startswith(url):
+            calls['n'] += 1
+            if calls['n'] == 1:
+                raise urllib.error.URLError(ConnectionRefusedError(111, 'Connection refused'))
+        return real_urlopen(req, *args, **kwargs)
+
+    monkeypatch.setattr(urllib.request, 'urlopen', flaky_urlopen)
+    monkeypatch.setattr(request_recorder.time, 'sleep', lambda _s: None)
+    b = RequestBudget.create(tmp_path / 'budget.jsonl', policy, clock=lambda: 1000)
+    with RecordingProxy(url, 'fake-secret', tmp_path / 'logs', budget=b) as proxy:
+        assert json.loads(post(proxy.base_url))['usage'] == usage()
+    assert calls['n'] == 2
+    assert len(state['requests']) == 1
+    res = next(iter(b.snapshot()['reservations'].values()))
+    assert res['state'] == 'known' and res['charged_tokens'] == 8
+    rec = load_records(tmp_path / 'logs')[0]['response']
+    assert rec['status'] == 200 and rec['connect_retries'] == 1

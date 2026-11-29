@@ -37,10 +37,71 @@ def test_range_references_declarations_rust_and_unsupported(tmp_path):
     inv = source_functions(tmp_path, "lib.rs")
     assert inv["status"] == "parsed"
     assert inv["functions"][0]["calls"] == ["g"]
+    assert inv["functions"][0]["visibility"] == "private"
+    assert inv["functions"][0]["is_static"] is True
     reqs = read_requirements(tmp_path, {"summary": "lib.rs:1-5"})
     assert {r["symbol"] for r in reqs} == {"f", "g", ""}
     (tmp_path / "boot.S").write_text("entry:\n ret\n")
     assert read_requirements(tmp_path, {"summary": "boot.S:1-2"})[0]["scope"] == "cited_lines"
+
+
+def test_rust_source_functions_extracts_visibility_impl_qualified_names_and_call_sites(tmp_path):
+    (tmp_path / "task.rs").write_text(
+        "pub use crate::mm::{alloc_frame, AddrSpace as AS};\n"
+        "#[path = \"swap_stub.rs\"]\n"
+        "mod swap;\n"
+        "#[unsafe(no_mangle)]\n"
+        "fn kernel_entry() {}\n"
+        "pub(crate) fn crate_helper() {}\n"
+        "fn file_private() {}\n"
+        "pub struct Task;\n"
+        "pub trait Sched { fn next(&mut self); }\n"
+        "impl Task {\n"
+        "    pub fn new() -> Self { Self }\n"
+        "    fn run(&self, space: &mut Arc<AddrSpace>) {\n"
+        "        fn nested_local() {}\n"
+        "        nested_local();\n"
+        "        self.tick();\n"
+        "        Self::new();\n"
+        "        space.populate::<u8>();\n"
+        "        crate::mm::alloc_frame();\n"
+        "        <Task as Sched>::next(self);\n"
+        "    }\n"
+        "    pub(super) fn tick(&self) {}\n"
+        "}\n"
+        "impl Sched for Task {\n"
+        "    fn next(&mut self) { self.tick(); }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    inv = source_functions(tmp_path, "task.rs")
+    assert inv["status"] == "parsed"
+    by_qual = {f["qualified_symbol"]: f for f in inv["functions"]}
+    assert by_qual["kernel_entry"]["visibility"] == "extern"
+    assert by_qual["kernel_entry"]["is_static"] is False
+    assert by_qual["crate_helper"]["visibility"] == "pub(crate)"
+    assert by_qual["file_private"]["visibility"] == "private"
+    assert by_qual["file_private"]["is_static"] is True
+    assert by_qual["nested_local"]["visibility"] == "local"
+    assert by_qual["nested_local"]["is_static"] is True
+    assert by_qual["Task::new"]["visibility"] == "pub"
+    assert by_qual["Task::new"]["has_self"] is False
+    assert by_qual["Task::tick"]["visibility"] == "pub(super)"
+    assert by_qual["Task::tick"]["has_self"] is True
+    assert by_qual["Task::next"]["visibility"] == "trait_impl"
+    assert by_qual["Task::next"]["impl_trait"] == "Sched"
+
+    run_sites = by_qual["Task::run"]["call_sites"]
+    assert {"kind": "self_method", "name": "tick", "type": "Task"} in run_sites
+    assert {"kind": "self_assoc", "name": "new", "type": "Task"} in run_sites
+    assert {"kind": "method", "name": "populate", "receiver_types": ["Arc", "AddrSpace"]} in run_sites
+    assert {"kind": "scoped", "path": ["crate", "mm", "alloc_frame"], "name": "alloc_frame"} in run_sites
+    assert {"kind": "scoped", "path": ["Task", "next"], "name": "next", "trait": "Sched"} in run_sites
+
+    meta = inv["rust_meta"]
+    assert meta["reexports"][""]["explicit"]["alloc_frame"] == ["crate", "mm", "alloc_frame"]
+    assert meta["reexports"][""]["explicit"]["AS"] == ["crate", "mm", "AddrSpace"]
+    assert meta["mod_path_overrides"] == [{"mod_stack": [], "mod_name": "swap", "file_path": "swap_stub.rs"}]
 
 
 def test_changed_source_unknown_stream_and_untrusted_metadata(repo):
@@ -177,3 +238,28 @@ def test_normal_review_can_share_two_rereads_across_author_revision(repo, monkey
     llm_batch.run_batch_task(revised)
     assert len(calls) == 4 and revised.recall_budget == {'coverage': 2}
     assert revised.read_evidence['status'] == 'unresolved'
+
+
+def test_c_macro_defined_process_thread_indexed_as_function(tmp_path):
+    (tmp_path / "etimer.c").write_text(
+        "PROCESS_THREAD(etimer_process, ev, data)\n"
+        "{\n"
+        "  PROCESS_BEGIN();\n"
+        "  if(process_post() != 0) {\n"
+        "    etimer_request_poll();\n"
+        "  }\n"
+        "  PROCESS_END();\n"
+        "}\n"
+        "void etimer_request_poll(void) {}\n",
+        encoding="utf-8",
+    )
+    inv = source_functions(tmp_path, "etimer.c")
+    by_sym = {f["symbol"]: f for f in inv["functions"]}
+    assert "PROCESS_THREAD(etimer_process)" in by_sym
+    pt = by_sym["PROCESS_THREAD(etimer_process)"]
+    assert (pt["start_line"], pt["end_line"]) == (1, 8)
+    assert pt["is_static"] is True
+    assert pt["macro_defined"] is True
+    assert "process_post" in pt["calls"] and "etimer_request_poll" in pt["calls"]
+    reqs = read_requirements(tmp_path, {"summary": "etimer.c:4-6"})
+    assert any(r["symbol"] == "PROCESS_THREAD(etimer_process)" and r["scope"] == "function" for r in reqs)

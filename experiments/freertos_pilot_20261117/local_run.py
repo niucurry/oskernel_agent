@@ -31,8 +31,8 @@ WORK = Path('/tmp/freertos-pilot')
 SRC = Path('/inputs/FreeRTOS-Kernel')
 CONTRACT = Path('/inputs/contract')
 MODEL = 'scripted'
-LIMIT = {'max_requests': 48, 'max_total_tokens': 262144, 'wall_seconds': 480,
-         'max_prompt_tokens': 65536, 'max_completion_tokens': 8192, 'session_seconds': 65}
+LIMIT = {'max_requests': 36, 'max_total_tokens': 262144, 'wall_seconds': 480,
+         'max_prompt_tokens': 65536, 'max_completion_tokens': 16384, 'session_seconds': 65}
 CONTRACT_LIST_SHA = '137be2adda90892f5976f3f01fd62af4ee74c5581036c589666e478330be3388'
 
 
@@ -61,6 +61,7 @@ def run_method(method: str, plan: dict, tasks: list[dict], model: str, proxy_url
     repo = Path(plan['repo_path'])
     author = 'os-kernel-subsys'
     cfg = _opencode_config(proxy_url, model, repo, limits['max_prompt_tokens'], limits['max_completion_tokens'], 'off')
+    cfg['mcp']['os-kernel-tools']['command'].extend(['--max-steps', '80'])
     profile = cfg['agent'].pop(TRIAL_AGENT)
     for name in (author, 'os-kernel-claim-review', 'os-kernel-json-repair'):
         cfg['agent'][name] = copy.deepcopy(profile)
@@ -82,6 +83,9 @@ def run_method(method: str, plan: dict, tasks: list[dict], model: str, proxy_url
     task = BatchTask(batch_id='freertos-posix-report', agent_name=author, output_path=output,
         user_request=(f'本次评价仓库 {repo}。公开附件含 8 题及固定配置和测试程序。'
                       '分析题设中的行为，给每题写一个 evaluation_claims 条目。必要时声明证据不足。'
+                      '每项 conditions 数组仅包含本题 conditions 原文这一条字符串（不附加额外元素）；'
+                      'evidence 只能使用该项清单列出的 evidence_id，每条 quote 只取能证明该断言的关键 3–15 行完整源码（无需粘贴整函数）；'
+                      '读完必要范围后直接调用 write_report 写入结果，避免在输出前冗长重复草稿。'
                       f'必须用 write_report 写入以下绝对路径。\nPILOT_OUTPUT={output}\n'),
         repo_path=repo, cache_dir=WORK, cache_key='', cache_enabled=False, input_files=(premises,),
         review_input_files=(premises,), retry_generation=False, read_repair_rounds=recipe['coverage_rereads'], shared_read_repair_budget=True,
@@ -243,8 +247,9 @@ def gateway_worker(method: str) -> None:
     repo = WORK / 'source'
     shutil.copytree(SRC, repo, ignore=shutil.ignore_patterns('.git'))
     frozen, plan, tasks = context(CONTRACT, repo)
+    extra = {'thinking': {'type': spec['thinking']}} if spec.get('thinking') else None
     try:
-        with chat_endpoint(Path('/service/model.sock'), spec['limits']['session_seconds']) as base_url:
+        with chat_endpoint(Path('/service/model.sock'), spec['limits']['session_seconds'], extra_body=extra) as base_url:
             run_method(method, plan, tasks, spec['model'], base_url, spec['limits'])
     finally:
         write_json(WORK / 'source-integrity.json', {'source_unchanged': object_digest(repository_inventory(repo)) == frozen['source_inventory_sha256']})

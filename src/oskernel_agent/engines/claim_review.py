@@ -58,6 +58,8 @@ def _review_once(repo: Path, claims: list[dict], directory: Path, role: str,
         "完整读取 requirements 中的所有必要证据，包括配置与调用入口；作者引文不能代替本会话读取。"
         "特别区分总调用次数与额外重试次数。条件与断言不相容或条件过窄未回答问题时，不判 supported。"
         "每条 claim 必须输出且仅输出一次，不增加 claim。支持或反驳都需至少一段源码证据。"
+        "注意判定极性：verdict 是针对「作者给出的结论本身是否正确」，而非原始命题表面真假——"
+        "当作者明确断定某行为不成立/为假且源码证实确实如此时，应判 supported；仅当作者的结论与源码矛盾时才判 contradicted。"
         "evidence.ref 格式为相对路径:起始行-结束行；quote 必须逐字复制该范围的完整源码行，"
         "保留行首缩进，不含工具行号前缀，每段最多 40 行。证据不足也必须如实说明。"
         "若反驳，suggested_correction 写出限定范围的修正建议。\n"

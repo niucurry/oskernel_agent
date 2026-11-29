@@ -167,7 +167,20 @@ class RecordingProxy:
                             proxy.upstream + self.path, data=body, method="POST",
                             headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}",
                                      "Accept": self.headers.get("Accept", "*/*")})
-                        upstream = urllib.request.urlopen(request, timeout=timeout)
+                        for attempt in range(3):
+                            try:
+                                upstream = urllib.request.urlopen(request, timeout=timeout)
+                                break
+                            except urllib.error.HTTPError:
+                                raise
+                            except urllib.error.URLError as exc:
+                                # Only retry TCP ConnectionRefusedError (zero HTTP bytes left client;
+                                # impossible for the upstream provider to have processed or billed tokens).
+                                if isinstance(exc.reason, ConnectionRefusedError) and attempt < 2:
+                                    record["connect_retries"] = attempt + 1
+                                    time.sleep(0.5 * (attempt + 1))
+                                    continue
+                                raise
                     except urllib.error.HTTPError as exc:
                         raw = exc.read()
                         record.update(status=exc.code, error=raw[:2000].decode("utf-8", errors="replace"))

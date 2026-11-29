@@ -55,7 +55,24 @@ void release(Thread *p) {
 
 
 def test_rust_inventory_and_unsupported_assembly_remain_explicit():
-    assert quick_symbols("pub fn run() {}\nstruct Task {}", ".rs")["symbols"] == [
-        ("run", 1), ("Task", 2),
-    ]
+    res = quick_symbols("pub fn run() {}\nstruct Task {}", ".rs")
+    assert res["status"] == "parsed"
+    assert res["symbols"] == [("run", 1), ("Task", 2)]
+
+    rich = quick_symbols(
+        "// pub fn ignored_in_comment() {}\n"
+        "pub(crate) async unsafe fn boot() {}\n"
+        "pub enum State { Ready }\n"
+        "pub trait FileLike { fn read(&self); }\n"
+        "macro_rules! nullable { () => {}; }\n",
+        ".rs",
+    )
+    assert rich["status"] == "parsed"
+    names = [name for name, _ in rich["symbols"]]
+    assert names == ["boot", "State", "FileLike", "nullable"]
+    assert "ignored_in_comment" not in names
+
+    broken = quick_symbols("pub fn ok() {}\npub fn broken(", ".rs")
+    assert broken["status"] == "partial"
+    assert ("ok", 1) in broken["symbols"]
     assert quick_symbols("entry:", ".S") == {"symbols": [], "status": "unsupported"}

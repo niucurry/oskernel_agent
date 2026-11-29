@@ -129,3 +129,100 @@ def test_scheduler_preserves_prior_recall_evidence_when_budget_exhausted_and_han
     }]}}]}}
     page = render_tree_html(tree)
     assert "<ul></ul>" not in page and 'data-claim-id="cid1"' in page
+
+
+def test_abstained_and_unread_claims_do_not_burn_execution_credits(example, tmp_path, monkeypatch):
+    repo, plan, report = example
+    abstained = json.loads(json.dumps(report))
+    abstained["evaluation_claims"][0].update(assessment="insufficient", limitations="缺少输入配置")
+    called = []
+
+    class FakeCases:
+        def available(self, row):
+            return True
+
+        def run(self, row):
+            called.append(row["claim_id"])
+            return {"status": "bounded_observations", "actual": {"calls": 4}}
+
+    task = llm_batch.BatchTask("abstain", "writer", "", tmp_path / "out", tmp_path, "", repo_path=repo)
+    monkeypatch.setenv("AGENT_CLAIM_REVIEW_DIR", str(tmp_path / "reviews"))
+    monkeypatch.setenv("AGENT_VALIDATION_BUDGET", "1")
+    bind_evidence_plan(task, plan, with_assertions=True, scheduled=True)
+    task.execution_cases = FakeCases()
+    task.result_read_audit = receipt(repo)
+    _, review = evidence_scheduler.validate_report(task, abstained)
+    assert not called and review["schedule"]["spent"] == 0
+
+    # When reading coverage is incomplete, reread runs before execution; a failed reread
+    # degrades cleanly instead of crashing the scheduler or executing an ungrounded claim.
+    incomplete = {"run_id": "r0", "stream_status": "complete", "session_ids": ["s0"], "files": []}
+    task2 = llm_batch.BatchTask("incomplete", "writer", "", tmp_path / "out2", tmp_path, "", repo_path=repo,
+                                read_repair_rounds=1)
+    monkeypatch.setenv("AGENT_VALIDATION_BUDGET", "3")
+    bind_evidence_plan(task2, plan, with_assertions=True, scheduled=True)
+    task2.execution_cases = FakeCases()
+    task2.result_read_audit = incomplete
+
+    def failed_reread(t, parsed, timeout, *, scheduled_ranges=None):
+        t.read_evidence = {"status": "unresolved", "repair_rounds": 1, "last_reread_failed": True,
+                           "failed_deliveries": [{"round": 1, "reason": "bad json"}]}
+        return parsed
+
+    monkeypatch.setattr(evidence_scheduler, "verify_source_reads", failed_reread)
+    monkeypatch.setattr(evidence_scheduler, "_review_once", lambda *a, **k: pytest.fail("unread claim should not be reviewed"))
+    parsed2, review2 = evidence_scheduler.validate_report(task2, report)
+    assert parsed2 == report and not called
+    assert [a["action"] for a in review2["schedule"]["actions"]] == ["reread"]
+    assert review2["schedule"]["actions"][0].get("reread_failed") is True
+
+
+def test_claim_first_html_renders_status_pills_schedule_and_evidence_state(example):
+    _, _, report = example
+    claim_id = "cid-drop-1"
+    review = {
+        "status": "completed", "selected_count": 1, "unreviewed": [],
+        "claims": [{"id": claim_id, "text": "retry 总共调用 4 次", "status": "disputed",
+                    "location": "retry.c:2", "requirements": [{"path": "retry.c", "start_line": 1, "end_line": 3}],
+                    "reviews": [{"reason": "复核对边界有分歧", "evidence": [{"ref": "retry.c:2"}]}]}],
+        "schedule": {"limit": 4, "spent": 3,
+                     "actions": [{"action": "retention_probe"}, {"action": "independent_review"},
+                                 {"action": "counterexample_review"}],
+                     "states": {claim_id: {"reading_coverage": "incomplete",
+                                           "context_retention": ["source_dropped"],
+                                           "review_agreement": "disputed",
+                                           "execution_status": "not_run"}},
+                     "executions": {}},
+    }
+    page = render_tree_html({"tree": {"children": [{"name": "重试", "claim_review": review}]}})
+    assert f'data-claim-id="{claim_id}"' in page
+    assert 'data-claim-status="disputed"' in page and 'data-execution-status="not_run"' in page
+    assert 'status-pill status-warn' in page
+    assert "上下文保留异常：source_dropped" in page
+    assert "核验预算已用 3/4" in page
+    assert "retention_probe → independent_review → counterexample_review" in page
+
+
+def test_scheduler_ablation_switches_skip_read_coverage_and_counterexample(example, tmp_path, monkeypatch):
+    repo, plan, report = example
+    roles = []
+
+    def reviewer(repo, rows, directory, role, timeout, **kwargs):
+        roles.append(role)
+        return {"session_ids": [role], "reviews": [
+            {"claim_id": r["id"], "verdict": "supported"} for r in rows]}
+
+    monkeypatch.setenv("AGENT_CLAIM_REVIEW_DIR", str(tmp_path / "reviews"))
+    monkeypatch.setenv("AGENT_VALIDATION_BUDGET", "4")
+    monkeypatch.setattr(evidence_scheduler, "_review_once", reviewer)
+
+    incomplete = {"run_id": "r0", "stream_status": "complete", "session_ids": ["s0"], "files": []}
+    task = llm_batch.BatchTask("ablate", "writer", "", tmp_path / "out", tmp_path, "", repo_path=repo,
+                               read_repair_rounds=2)
+    bind_evidence_plan(task, plan, with_assertions=True, scheduled=True)
+    task.result_read_audit = incomplete
+    _, review = evidence_scheduler.validate_report(
+        task, report, limit=1, enforce_read_coverage=False, enable_counterexample=False)
+    assert roles == ["check"]
+    assert [a["action"] for a in review["schedule"]["actions"]] == ["independent_review"]
+    assert review["claims"][0]["status"] == "supported"

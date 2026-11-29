@@ -948,16 +948,30 @@ _EXEC_STATUS = {"bounded_observations": "取得限定条件下的观测", "count
                 "execution_inconclusive": "执行未解决", "unavailable": "没有匹配的执行用例", "not_run": "未运行"}
 
 
+def _claim_status_class(source_status: str, exec_status: str) -> str:
+    if exec_status == "counterexample_observed" or source_status in {"contradicted", "adjudicated_contradicted"}:
+        return "status-bad"
+    if source_status in {"disputed", "insufficient"} or exec_status == "execution_inconclusive":
+        return "status-warn"
+    if source_status in {"supported", "adjudicated_supported"} or exec_status == "bounded_observations":
+        return "status-ok"
+    return "status-info"
+
+
 def _claim_body(owner, resolver, *, paths=None):
     section = owner.get("evaluation_assertions") or {}
     review = owner.get("claim_review") or {}
+    schedule = review.get("schedule") or {}
+    sched_states = schedule.get("states") or {}
+    sched_execs = schedule.get("executions") or {}
     items = list(section.get("items", []))
     if review.get("status") == "completed":
         claims = [*review.get("claims", []), *review.get("unreviewed", [])]
         for claim in claims:
             if not isinstance(claim, dict) or not claim.get("id") or not claim.get("text"):
                 continue
-            if section.get("items") and (claim.get("execution") or {}).get("status") != "counterexample_observed":
+            execution = claim.get("execution") or sched_execs.get(claim["id"]) or {}
+            if section.get("items") and execution.get("status") != "counterexample_observed":
                 continue
             if any(row["claim_id"] == claim["id"] for row in items):
                 continue
@@ -966,12 +980,15 @@ def _claim_body(owner, resolver, *, paths=None):
                 evidence.append({"ref": claim["location"]})
             items.append({"claim_id": claim["id"], "statement": claim["text"], "status": claim.get("status", "not_reviewed"),
                           "requirements": claim.get("requirements", []),
-                          "execution": claim.get("execution", {}), "evidence": evidence,
+                          "execution": execution, "evidence": evidence,
+                          "evidence_state": sched_states.get(claim["id"]),
                           "limitations": "；".join(r["reason"] for r in claim.get("reviews", []) if r.get("reason"))})
     if not items:
         return "<p>本模块尚无已绑定的评价断言。</p>" if review.get("schedule") else ""
     visible, overflow = [], []
     chars = 0
+    dropped_flags = {"source_dropped", "dropped", "present_not_recalled", "misattributed",
+                     "unmarked_source_dropped", "control_source_dropped"}
     for row in items:
         refs = list(dict.fromkeys(e["ref"] for e in row.get("evidence", [])))
         sources = {_path_without_line(ref) for ref in refs} | {r["path"] for r in row.get("requirements", [])}
@@ -979,17 +996,29 @@ def _claim_body(owner, resolver, *, paths=None):
             continue
         execution = row.get("execution", {})
         status = execution.get("status", row.get("execution_status", "not_run"))
-        label = _SOURCE_STATUS.get(row["status"], "尚未确认")
+        source_status = row["status"]
+        label = _SOURCE_STATUS.get(source_status, "尚未确认")
         if status == "counterexample_observed":
             label = _EXEC_STATUS[status] + "，原断言降级"
+        pill_cls = _claim_status_class(source_status, status)
         conditions = "；".join(filter(None, [row.get("scope"), *row.get("conditions", [])]))
-        lines = [f'<strong>{_esc(label)}</strong> {_esc(row["statement"])}']
+        lines = [f'<span class="status-pill {pill_cls}">{_esc(label)}</span> <strong>{_esc(row["statement"])}</strong>']
         if conditions:
             lines.append("适用范围和条件　" + _esc(conditions))
         if refs:
             lines.append("依据　" + "、".join(_resolve_path_anchor(ref, resolver) for ref in refs))
         if row.get("limitations"):
             lines.append("局限　" + _esc(row["limitations"]))
+        ev_state = row.get("evidence_state") or sched_states.get(row["claim_id"]) or {}
+        if ev_state:
+            state_notes = []
+            if ev_state.get("reading_coverage") and ev_state["reading_coverage"] != "returned":
+                state_notes.append("读取覆盖：" + str(ev_state["reading_coverage"]))
+            retention = set(ev_state.get("context_retention") or [])
+            if dropped_flags.intersection(retention):
+                state_notes.append("上下文保留异常：" + "、".join(sorted(dropped_flags.intersection(retention))))
+            if state_notes:
+                lines.append("证据状态　" + _esc("；".join(state_notes)))
         if status != "not_run" or row.get("validation_need") == "execution":
             lines.append("执行验证：" + _esc(_EXEC_STATUS.get(status, "尚未确认")))
         if "actual" in execution:
@@ -998,7 +1027,8 @@ def _claim_body(owner, resolver, *, paths=None):
             lines.append("执行记录　" + _esc(execution["reason"]))
         cid = _esc(row["claim_id"])
         lines.append(f'<small>断言 <code>{cid}</code></small>')
-        body = f'<li data-claim-id="{cid}">' + "<br>".join(lines) + "</li>"
+        body = (f'<li data-claim-id="{cid}" data-claim-status="{_esc(source_status)}" '
+                f'data-execution-status="{_esc(status)}">' + "<br>".join(lines) + "</li>")
         if not visible or chars + len(row["statement"]) <= 300:
             visible.append(body)
             chars += len(row["statement"])
@@ -1054,7 +1084,9 @@ def _render_all_subsystems(tree_json: dict, resolver) -> str:
         node = section["node"]
         local_issues = section["issues"]
         parent = section["parent"]
-        bound = _claim_body(parent or node, resolver, paths=section["scope"] if parent else None)
+        has_own = bool(node.get("evaluation_assertions") or node.get("claim_review"))
+        bound = (_claim_body(node, resolver) if has_own
+                 else _claim_body(parent or node, resolver, paths=section["scope"] if parent else None))
         if bound:
             local = [_render_issue_row(i, resolver, main=False) for i in local_issues if not i.get("major")]
             details = ('<details><summary>局部问题及独立复核状态</summary><ul>'
@@ -1124,6 +1156,7 @@ def _render_all_subsystems(tree_json: dict, resolver) -> str:
 
 def _render_description_scope(tree_json: dict) -> str:
     rows = []
+    any_measured = False
     for node in (tree_json.get("tree") or {}).get("children") or []:
         scope = node.get("description_scope")
         if not isinstance(scope, dict):
@@ -1133,19 +1166,43 @@ def _render_description_scope(tree_json: dict) -> str:
         )]
         if any(value is not None and (not isinstance(value, int) or value < 0) for value in values):
             continue
-        rows.append(f'<tr><td>{_esc(node.get("name", ""))}</td>'
-                    + "".join(f"<td>{value if value is not None else '未知'}</td>" for value in values) + "</tr>")
+        rc = scope.get("source_read_coverage")
+        if isinstance(rc, dict):
+            any_measured = True
+            def _p(v): return f"{v * 100:.1f}%" if isinstance(v, (int, float)) else "—"
+            cov_cell = (
+                f"实现文件 {rc.get('touched_impl_files', 0)}/{rc.get('total_impl_files', 0)} ({_p(rc.get('impl_file_touch_recall'))})；"
+                f"函数 {rc.get('returned_functions', 0)}/{rc.get('total_functions', 0)} ({_p(rc.get('function_recall'))})；"
+                f"跨文件调用闭包 {rc.get('cross_file_closure_returned', 0)}/{rc.get('cross_file_closure_targets', 0)} ({_p(rc.get('cross_file_closure_recall'))})"
+            )
+        else:
+            cov_cell = "尚未测量"
+        rows.append((
+            f'<tr><td>{_esc(node.get("name", ""))}</td>'
+            + "".join(f"<td>{value if value is not None else '未知'}</td>" for value in values),
+            cov_cell,
+        ))
     if not rows:
         return _render_recall_check(tree_json) + _render_evaluation_assertions(tree_json) + _render_evidence_plan(tree_json) + _render_read_audit(tree_json)
+    cov_note = (
+        "实际源码阅读覆盖已由主机工具回执统计；恢复旧阶段产物时提示文件数量与覆盖保持未知。"
+        if any_measured else
+        "实际源码阅读覆盖尚未测量；恢复旧阶段产物时提示文件数量保持未知。"
+    )
+    cov_th = "<th>主机实测读取查全</th>" if any_measured else ""
+    body_rows = [
+        f"{prefix}<td>{_esc(cov_cell)}</td></tr>" if any_measured else f"{prefix}</tr>"
+        for prefix, cov_cell in rows
+    ]
     return (
         '<div class="text-xs mt-4" data-description-scope="true">'
         '<h3 class="font-bold">源码范围说明</h3>'
         '<p>索引和提示清单只用于定位源码；模块代表文件只表示报告列出的来源。'
         '未列为代表文件不等于功能遗漏，列为代表文件也不证明全文已读或描述正确。'
-        '实际源码阅读覆盖尚未测量；恢复旧阶段产物时提示文件数量保持未知。</p>'
+        f'{cov_note}</p>'
         '<table><thead><tr><th>子系统</th><th>索引文件</th><th>提示文件</th>'
-        '<th>索引内代表文件</th><th>未列代表文件</th></tr></thead><tbody>'
-        + "".join(rows) + '</tbody></table></div>'
+        f'<th>索引内代表文件</th><th>未列代表文件</th>{cov_th}</tr></thead><tbody>'
+        + "".join(body_rows) + '</tbody></table></div>'
         + _render_recall_check(tree_json) + _render_evaluation_assertions(tree_json) + _render_evidence_plan(tree_json) + _render_read_audit(tree_json)
     )
 
@@ -1396,6 +1453,21 @@ def _render_claim_reviews(tree_json: dict) -> str:
         notes.append(f"{name}：选中 {review.get('selected_count', 0)} 条，"
                      f"未复核 {len(review.get('unreviewed') or [])} 条；"
                      + ("已修订一轮。" if (review.get("revision") or {}).get("attempted") else "未触发修订。"))
+        schedule = review.get("schedule")
+        if isinstance(schedule, dict):
+            action_names = [str(a.get("action") or "") for a in schedule.get("actions") or [] if isinstance(a, dict)]
+            action_text = " → ".join(action_names) if action_names else "无"
+            notes.append(f"{name}：核验预算已用 {schedule.get('spent', 0)}/{schedule.get('limit', 0)}；"
+                         f"动作序列：{_esc(action_text)}。")
+            rcov = (schedule.get("repo_coverage") or {}).get("final")
+            if isinstance(rcov, dict):
+                pct = lambda v: "未知" if v is None else f"{v:.1%}"
+                notes.append(
+                    f"{name}：仓库级读取查全——实现文件 {rcov.get('touched_impl_files', 0)}/{rcov.get('total_impl_files', 0)}"
+                    f"（{pct(rcov.get('impl_file_touch_recall'))}）、函数 {rcov.get('returned_functions', 0)}/{rcov.get('total_functions', 0)}"
+                    f"（{pct(rcov.get('function_recall'))}）、跨文件调用闭环 {rcov.get('cross_file_closure_returned', 0)}/{rcov.get('cross_file_closure_targets', 0)}"
+                    f"（{pct(rcov.get('cross_file_closure_recall'))}）。"
+                )
         for old in (review.get("revision") or {}).get("remaining_original_wording") or []:
             notes.append(f"{name}：正文仍包含先前未确认的原表述，需核对其上下文：{_esc(old['text'])}")
         for claim in review.get("claims") or []:

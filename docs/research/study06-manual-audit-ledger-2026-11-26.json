@@ -1,0 +1,801 @@
+{
+  "schema_version": 1,
+  "study_archive": "/home/niu/agent-repo-recall-20261123/study-06-v53-multilingual",
+  "proposal_sha256": "696da2ccc6caa636631345a221f875bdc332b25ed84cbce4cb05b478304e91e3",
+  "audited_on": "2026-11-26",
+  "audit_methodology": {
+    "kind": "author_and_ai_assisted_source_line_verification",
+    "blinded_to_method": false,
+    "independent_multi_human_adjudication": false,
+    "disclosure": "本账本记录对照冻结源码仓库（含被调函数、头文件条件编译宏与结构体定义）进行的逐条代码核对结果，用于复现开放目标命中矩阵与自由发现抽样误报率；不冒称独立多人双盲人工标注。",
+    "free_finding_sampling": {
+      "seed": 20261126,
+      "stratification": "每个有效交付家族随机抽取：coverage_state_driven 每家族 5 条（共 25 条），其余三组基线每有效交付家族 2 条（single_agent=8, single_agent_self_check=10, dual_review=8，总计 51 条）。"
+    }
+  },
+  "open_target_totals_out_of_20": {
+    "single_agent": 5,
+    "single_agent_self_check_valid_delivery": 8,
+    "single_agent_self_check_strict_zero_denial": 1,
+    "dual_review": 6,
+    "coverage_state_driven": 13
+  },
+  "open_target_matrix": {
+    "chibios-open-cond-timeout": {
+      "single_agent": true,
+      "single_agent_self_check_valid_delivery": true,
+      "single_agent_self_check_strict_zero_denial": false,
+      "dual_review": true,
+      "coverage_state_driven": false
+    },
+    "chibios-open-sem-lifo-reset": {
+      "single_agent": true,
+      "single_agent_self_check_valid_delivery": true,
+      "single_agent_self_check_strict_zero_denial": false,
+      "dual_review": true,
+      "coverage_state_driven": true
+    },
+    "chibios-open-evt-clear-all": {
+      "single_agent": false,
+      "single_agent_self_check_valid_delivery": false,
+      "single_agent_self_check_strict_zero_denial": false,
+      "dual_review": false,
+      "coverage_state_driven": false
+    },
+    "chibios-open-rfcu-smp": {
+      "single_agent": false,
+      "single_agent_self_check_valid_delivery": false,
+      "single_agent_self_check_strict_zero_denial": false,
+      "dual_review": false,
+      "coverage_state_driven": true
+    },
+    "contiki-open-rtimer-single-slot": {
+      "single_agent": true,
+      "single_agent_self_check_valid_delivery": true,
+      "single_agent_self_check_strict_zero_denial": true,
+      "dual_review": true,
+      "coverage_state_driven": true
+    },
+    "contiki-open-heapmem-bounded-defrag": {
+      "single_agent": false,
+      "single_agent_self_check_valid_delivery": false,
+      "single_agent_self_check_strict_zero_denial": false,
+      "dual_review": false,
+      "coverage_state_driven": true
+    },
+    "contiki-open-ringbufindex-cap": {
+      "single_agent": false,
+      "single_agent_self_check_valid_delivery": false,
+      "single_agent_self_check_strict_zero_denial": false,
+      "dual_review": false,
+      "coverage_state_driven": true
+    },
+    "contiki-open-mutex-irq-trylock": {
+      "single_agent": false,
+      "single_agent_self_check_valid_delivery": false,
+      "single_agent_self_check_strict_zero_denial": false,
+      "dual_review": false,
+      "coverage_state_driven": true
+    },
+    "sc7-open-socket-bind-amp-addr": {
+      "single_agent": false,
+      "single_agent_self_check_valid_delivery": true,
+      "single_agent_self_check_strict_zero_denial": false,
+      "dual_review": true,
+      "coverage_state_driven": true
+    },
+    "sc7-open-loop-zero-stub": {
+      "single_agent": false,
+      "single_agent_self_check_valid_delivery": true,
+      "single_agent_self_check_strict_zero_denial": false,
+      "dual_review": true,
+      "coverage_state_driven": true
+    },
+    "sc7-open-uts-ns-race": {
+      "single_agent": false,
+      "single_agent_self_check_valid_delivery": true,
+      "single_agent_self_check_strict_zero_denial": false,
+      "dual_review": false,
+      "coverage_state_driven": true
+    },
+    "sc7-open-thread-freelist-unlocked": {
+      "single_agent": false,
+      "single_agent_self_check_valid_delivery": false,
+      "single_agent_self_check_strict_zero_denial": false,
+      "dual_review": false,
+      "coverage_state_driven": false
+    },
+    "freertos-open-heap1-no-free": {
+      "single_agent": true,
+      "single_agent_self_check_valid_delivery": true,
+      "single_agent_self_check_strict_zero_denial": false,
+      "dual_review": false,
+      "coverage_state_driven": false
+    },
+    "freertos-open-heap2-no-coalesce": {
+      "single_agent": true,
+      "single_agent_self_check_valid_delivery": true,
+      "single_agent_self_check_strict_zero_denial": false,
+      "dual_review": false,
+      "coverage_state_driven": true
+    },
+    "freertos-open-heap3-stdlib-wrap": {
+      "single_agent": false,
+      "single_agent_self_check_valid_delivery": false,
+      "single_agent_self_check_strict_zero_denial": false,
+      "dual_review": false,
+      "coverage_state_driven": true
+    },
+    "freertos-open-sb-reset-blocks": {
+      "single_agent": false,
+      "single_agent_self_check_valid_delivery": false,
+      "single_agent_self_check_strict_zero_denial": false,
+      "dual_review": false,
+      "coverage_state_driven": false
+    },
+    "mossos-open-pidfd-poll-inverted": {
+      "single_agent": false,
+      "single_agent_self_check_valid_delivery": false,
+      "single_agent_self_check_strict_zero_denial": false,
+      "dual_review": false,
+      "coverage_state_driven": false
+    },
+    "mossos-open-eventfd-sem-returns-old-count": {
+      "single_agent": false,
+      "single_agent_self_check_valid_delivery": false,
+      "single_agent_self_check_strict_zero_denial": false,
+      "dual_review": false,
+      "coverage_state_driven": false
+    },
+    "mossos-open-bpf-hardcoded-stub": {
+      "single_agent": false,
+      "single_agent_self_check_valid_delivery": false,
+      "single_agent_self_check_strict_zero_denial": false,
+      "dual_review": false,
+      "coverage_state_driven": true
+    },
+    "mossos-open-userptr-unwrap-panic-static": {
+      "single_agent": false,
+      "single_agent_self_check_valid_delivery": false,
+      "single_agent_self_check_strict_zero_denial": false,
+      "dual_review": true,
+      "coverage_state_driven": true
+    }
+  },
+  "targeted_confirmed_issues": [
+    {
+      "kind": "confirmed_open_finding_false_positive",
+      "family_id": "sc7_oscomp",
+      "method": "coverage_state_driven",
+      "artifact": "observed/sc7_oscomp/coverage_state_driven/run/worker/accepted-final.json",
+      "finding_title": "futex_requeue 先清 valid 再改地址使重排队失效",
+      "cited_location": "kernel/futex.c:246-273",
+      "verdict": "false_positive",
+      "source_verification": "kernel/futex.c:246-273 第一个循环仅唤醒至多 nr_wake 个等待者并将其 valid 置 0；第二个循环遍历剩余 valid==1 的等待者并将其 addr 迁往 newAddr，两组对象互斥，重排队并未失效。"
+    },
+    {
+      "kind": "confirmed_open_finding_false_positive",
+      "family_id": "sc7_oscomp",
+      "method": "coverage_state_driven",
+      "artifact": "observed/sc7_oscomp/coverage_state_driven/run/worker/accepted-final.json",
+      "finding_title": "acquiresleep 持自旋锁调用睡眠函数可能死锁/阻塞唤醒",
+      "cited_location": "kernel/sleeplock.c:22-30",
+      "verdict": "false_positive",
+      "source_verification": "跨文件被调函数 sleep_on_chan（kernel/process.c:693-720）在获取 p->lock 后、调用 sched() 前释放传入的 &lk->lk，唤醒后再重新获取，符合标准 xv6 条件睡眠锁协议。"
+    },
+    {
+      "kind": "confirmed_module_claim_contradiction",
+      "family_id": "chibios",
+      "method": "coverage_state_driven",
+      "artifact": "observed/chibios/coverage_state_driven/run/worker/accepted-final.json",
+      "item_id": "chibios-mtx-pi-transitive",
+      "verdict": "internal_contradiction",
+      "source_verification": "modules 摘要写明 chMtxLockS 沿 CH_STATE_WTMTX 链传递优先级继承，而 claims 却将 chibios-mtx-pi-transitive 判为 false（R2 过度苛刻解读 while 守卫），HTML 同时渲染了两处冲突文本。"
+    }
+  ],
+  "free_finding_sample_summary": {
+    "single_agent": {
+      "sampled_count": 8,
+      "supported": 4,
+      "partially_accurate_or_overstated": 2,
+      "false_positive": 2,
+      "strict_supported_rate": 0.5,
+      "false_positive_rate": 0.25
+    },
+    "single_agent_self_check": {
+      "sampled_count": 10,
+      "supported": 8,
+      "partially_accurate_or_overstated": 2,
+      "false_positive": 0,
+      "strict_supported_rate": 0.8,
+      "false_positive_rate": 0.0
+    },
+    "dual_review": {
+      "sampled_count": 8,
+      "supported": 7,
+      "partially_accurate_or_overstated": 1,
+      "false_positive": 0,
+      "strict_supported_rate": 0.875,
+      "false_positive_rate": 0.0
+    },
+    "coverage_state_driven": {
+      "sampled_count": 25,
+      "supported": 13,
+      "partially_accurate_or_overstated": 6,
+      "false_positive": 6,
+      "strict_supported_rate": 0.52,
+      "false_positive_rate": 0.24
+    }
+  },
+  "free_finding_sample_items": {
+    "single_agent": [
+      {
+        "family_id": "chibios",
+        "method": "single_agent",
+        "finding_index": 15,
+        "category": "contract",
+        "location": "os/rt/src/chsem.c:142-154",
+        "title": "信号量 reset 使用 LIFO 逐出等待者",
+        "description": "chSemResetWithMessageI 将计数置为 n 并用 ch_queue_lifo_remove 依次唤醒，导致后到的等待者先获得消息；与正常 signal 的 FIFO 语义不一致，且忽略优先级排队配置，可能改变公平性预期。",
+        "audit_verdict": "partially_accurate_or_overstated",
+        "source_audit_rationale": "chSemResetWithMessageI 确实使用 ch_queue_lifo_remove 从队尾移除（区别于 chSemSignal 的 fifo_remove），但启用 CH_CFG_USE_SEMAPHORES_PRIORITY 时队列按优先级入队（chsem.c:77-81），队尾为最低优先级而非无条件『后到的等待者』。"
+      },
+      {
+        "family_id": "chibios",
+        "method": "single_agent",
+        "finding_index": 14,
+        "category": "contract",
+        "location": "os/rt/src/chcond.c:294-316",
+        "title": "条件变量超时分支不加锁直接返回",
+        "description": "chCondWaitTimeoutS 先 chMtxUnlockS 释放当前 mutex 再等待，若返回 MSG_TIMEOUT 则不重新 chMtxLockS，调用者会丢失互斥锁所有权；该行为与正常等待路径不对称，需调用方显式处理。",
+        "audit_verdict": "supported",
+        "source_audit_rationale": "chcond.c:311-313 仅在 msg != MSG_TIMEOUT 时调用 chMtxLockS(mp)，超时返回时调用方确实丢失互斥锁所有权。"
+      },
+      {
+        "family_id": "contiki_ng",
+        "method": "single_agent",
+        "finding_index": 1,
+        "category": "bug",
+        "location": "os/lib/heapmem.c:194-211",
+        "title": "free_chunk 对末尾块的回退判定依赖 IS_LAST_CHUNK 与释放顺序",
+        "description": "free_chunk 仅当块恰为 wilderness 末块时才回收 heap_usage，非末块则挂入 free_list；若释放的中间块与后续末块无法合并，末尾占用不会随释放回落，堆无法收缩。该策略与注释暗示的回收语义存在差异，易被误用为内存释放即归还。",
+        "audit_verdict": "partially_accurate_or_overstated",
+        "source_audit_rationale": "heapmem.c:199-210 确实仅在 IS_LAST_CHUNK 时回退 heap_usage（非末块入 free_list），但这是典型 wilderness 水位分配器设计而非注释背离 bug。"
+      },
+      {
+        "family_id": "contiki_ng",
+        "method": "single_agent",
+        "finding_index": 3,
+        "category": "contract",
+        "location": "os/lib/ringbuf.c:43-77",
+        "title": "ringbuf 实际可用容量比名义 size 少一个元素",
+        "description": "ringbuf_init 以 mask=size-1 设置，put 在差值等于 mask 时即判满，因此容量为 size-1 字节；调用者按 ringbuf_size 或声明尺寸分配却期望存满 size 元素时会丢最后一个，属易踩坑的容量约定差异。",
+        "audit_verdict": "supported",
+        "source_audit_rationale": "ringbuf.c:43-77,118-122 中 ringbuf_size 返回 mask+1=size，而 ringbuf_put 在 ((put_ptr-get_ptr)&mask)==mask 时判满，最大可用容量确为 size-1。"
+      },
+      {
+        "family_id": "freertos",
+        "method": "single_agent",
+        "finding_index": 16,
+        "category": "contract",
+        "location": "portable/MemMang/heap_2.c:135-153",
+        "title": "heap_2 空闲链表按大小排序且不合并，碎片化契约明确",
+        "description": "heap_2 的 prvInsertBlockIntoFreeList 宏仅按 xBlockSize 升序插入，完全不检查物理相邻性合并。反复分配不同尺寸再释放会累积不可用碎片，即使总空闲足够也可能分配失败；注释已说明该策略，但选型时极易低估其碎片代价。",
+        "audit_verdict": "supported",
+        "source_audit_rationale": "heap_2.c:135-153 prvInsertBlockIntoFreeList 仅按 xBlockSize 升序插入，不合并物理相邻空闲块。"
+      },
+      {
+        "family_id": "freertos",
+        "method": "single_agent",
+        "finding_index": 6,
+        "category": "contract",
+        "location": "queue.c:2390-2469",
+        "title": "prvCopyDataToQueue 对互斥量的持有者清理与继承恢复集中耦合",
+        "description": "prvCopyDataToQueue 在 itemSize 为 0 且类型为互斥量时调用 xTaskPriorityDisinherit 并清空 xMutexHolder，非互斥量的信号量归还不做优先级处理。若向普通计数信号量传入非零 itemSize 误建，将走拷贝分支造成缓冲越界语义，调用者须保证队列类型与 itemSize 一致。",
+        "audit_verdict": "false_positive",
+        "source_audit_rationale": "prvCopyDataToQueue 为 queue.c 内部 static 函数，且 xQueueCreateCountingSemaphore/Static（queue.c:873,912）硬编码 queueSEMAPHORE_QUEUE_ITEM_LENGTH=0，外部调用者不可能传入非零 itemSize 创建计数信号量。"
+      },
+      {
+        "family_id": "mossos_rust",
+        "method": "single_agent",
+        "finding_index": 10,
+        "category": "bug",
+        "location": "kernel/src/task/timer.rs:143-155",
+        "title": "ITimer::update 在 remain==interval 时不重算，导致错过对齐",
+        "description": "update 在 remained_ns<=delta 时直接把 remained 重置为 interval 并重新 arm，丢弃了『本次到期时刻相对原 deadline 的滞后量』，因此周期性 itimer 在长时间挂起/系统繁忙后会永久漂移，与 Linux 按 deadline 对齐推进的语义不一致。",
+        "audit_verdict": "supported",
+        "source_audit_rationale": "timer.rs:143-155 在 remained_ns <= delta 时直接重置 self.remained_ns = self.interval_ns 并以当前时间重设闹钟，丢弃超期滞后量导致周期漂移。"
+      },
+      {
+        "family_id": "mossos_rust",
+        "method": "single_agent",
+        "finding_index": 20,
+        "category": "bug",
+        "location": "kernel/src/file/timerfd.rs:136-170",
+        "title": "timerfd fire 在 interval 为 0 时仍按 missed 推进检查",
+        "description": "fire 中 interval 为 0 时 missed 恒为 1 并置 deadline=None，看起来正确；但非零 interval 时用 checked_div(interval) 计算 missed，若 interval 远小于到期延迟，missed 可能极大，随后 duration_mul 饱和为 TimeValue::MAX，使后续 deadline 变成永不到期，tfd 永久静默。",
+        "audit_verdict": "false_positive",
+        "source_audit_rationale": "代数推理错误：timerfd.rs:152-165 中 missed = 1 + (now-deadline)/interval，随后 duration_mul 计算 interval * missed <= (now-deadline) + interval；极小 interval 在乘除中相消，正常时钟范围内不会因 interval 小而触发 TimeValue::MAX 饱和。"
+      }
+    ],
+    "single_agent_self_check": [
+      {
+        "family_id": "chibios",
+        "method": "single_agent_self_check",
+        "finding_index": 7,
+        "category": "contract",
+        "location": "os/rt/src/chcond.c:294-316",
+        "title": "条件变量等待按优先级插入且超时丢失互斥锁",
+        "description": "chCondWaitTimeoutS 挂入 cp->queue 使用 ch_sch_prio_insert，条件变量不是 FIFO；且超时路径不重新获取先前解锁的互斥锁，调用者返回 MSG_TIMEOUT 时必须自行处理已失去锁所有权的状态。",
+        "audit_verdict": "supported",
+        "source_audit_rationale": "chcond.c:309-314 使用 ch_sch_prio_insert 按优先级排队，且超时返回 MSG_TIMEOUT 时不重新调用 chMtxLockS。"
+      },
+      {
+        "family_id": "chibios",
+        "method": "single_agent_self_check",
+        "finding_index": 20,
+        "category": "contract",
+        "location": "os/rt/src/chevents.c:345-364",
+        "title": "事件广播 flags 为 0 时无条件唤醒监听者",
+        "description": "chEvtBroadcastFlagsI 在 flags 为 0 或与 wflags 相交时向监听线程追加其 elp->events；这意味着无标志广播会唤醒所有监听者，且 flags 累积后由 chEvtGetAndClearFlags 按 wflags 掩码返回，误用可能导致事件风暴。",
+        "audit_verdict": "supported",
+        "source_audit_rationale": "chevents.c:356-360 在 flags == 0 或 (flags & elp->wflags) != 0 时调用 chEvtSignalI 唤醒监听者，且先对 elp->flags 执行 |= 累积。"
+      },
+      {
+        "family_id": "contiki_ng",
+        "method": "single_agent_self_check",
+        "finding_index": 20,
+        "category": "bug",
+        "location": "os/lib/sensors.c:62-73",
+        "title": "sensors_next 越界访问 sensors 数组",
+        "description": "get_sensor_index 未命中时返回 num_sensors，sensors_next 直接取 sensors[num_sensors+1]，可能越过 NULL 终止符读任意指针；对非注册传感器调用 sensors_next 会触发非法内存读。",
+        "audit_verdict": "supported",
+        "source_audit_rationale": "sensors.c:51-73 中未注册指针或 NULL 使 get_sensor_index 返回 num_sensors，sensors_next 直接读取 sensors[num_sensors + 1]，越过末尾单槽 NULL 哨兵。"
+      },
+      {
+        "family_id": "contiki_ng",
+        "method": "single_agent_self_check",
+        "finding_index": 9,
+        "category": "contract",
+        "location": "os/sys/ctimer.c:124-146",
+        "title": "ctimer_restart 与 ctimer_reset 未初始化时依赖旧 interval",
+        "description": "initialized 为 0 时 restart/reset 仅把 c 重新 list_add，不更新 c->etimer.timer.interval；若此前从未 ctimer_set，interval 未定义，ctimer_process 启动阶段会用随机值 etimer_set，导致首个回调时间不可预期。",
+        "audit_verdict": "supported",
+        "source_audit_rationale": "ctimer.c:68-70,124-146 在 initialized==0 时 ctimer_reset/restart 仅 list_add，依赖此前 ctimer_set 已初始化 c->etimer.timer.interval。"
+      },
+      {
+        "family_id": "sc7_oscomp",
+        "method": "single_agent_self_check",
+        "finding_index": 1,
+        "category": "contract",
+        "location": "kernel/futex.c:275-320",
+        "title": "futex_cmp_requeue 完全不做用户值比对",
+        "description": "函数参数 expected_val 声称要与 addr 处当前值比较，但实现加锁后直接按地址匹配唤醒/重排队，从未读取用户地址也未比对、更不会返回 -EAGAIN。调用方若依赖比较语义实现锁协议会与预期严重不符，可能导致错误的唤醒/迁移。",
+        "audit_verdict": "supported",
+        "source_audit_rationale": "futex.c:275-320 futex_cmp_requeue 仅在日志打印 expected_val，从未读取用户空间 addr 当前值比对或返回 -EAGAIN。"
+      },
+      {
+        "family_id": "sc7_oscomp",
+        "method": "single_agent_self_check",
+        "finding_index": 7,
+        "category": "bug",
+        "location": "kernel/socket.c:83-84",
+        "title": "sock_bind 以指针地址复制本地地址结构",
+        "description": "memmove(&sock->local_addr, &addr, sizeof(struct sockaddr_in)) 第二个实参是 addr 指针的地址（二级指针），复制的是栈上指针值而非 sockaddr_in 内容，导致 local_addr 被写坏且泄漏指针信息，端口缺省等设置也未真正写入。",
+        "audit_verdict": "supported",
+        "source_audit_rationale": "socket.c:83 memmove 误传二级栈地址 &addr 而非指针 addr，导致绑定地址损坏。"
+      },
+      {
+        "family_id": "freertos",
+        "method": "single_agent_self_check",
+        "finding_index": 5,
+        "category": "concurrency",
+        "location": "queue.c:121-122",
+        "title": "队列锁计数 cTxLock/cRxLock 为 int8_t 可能溢出",
+        "description": "cRxLock/cTxLock 使用 int8_t 并定义为 queueINT8_MAX=127 上限。当队列在调度器挂起/锁定期间被发送或接收超过 127 次时，计数会回绕，导致 prvUnlockQueue 计算的待唤醒数量失真，可能漏唤醒等待任务。",
+        "audit_verdict": "partially_accurate_or_overstated",
+        "source_audit_rationale": "queue.c:277-300 prvIncrementQueueTxLock/RxLock 以 uxNumberOfTasks 为上限并含 configASSERT(cTxLock != queueINT8_MAX)；仅当任务总数 >127 且关闭断言且锁定期间收发 >127 次才会回绕，原文遗漏任务数钳位保护。"
+      },
+      {
+        "family_id": "freertos",
+        "method": "single_agent_self_check",
+        "finding_index": 3,
+        "category": "contract",
+        "location": "portable/MemMang/heap_2.c:289-331",
+        "title": "heap_2 释放仅插回链表不合并相邻块",
+        "description": "vPortFree 仅对块清除分配位并调用 prvInsertBlockIntoFreeList 按大小插入，不检查前后地址连续性，故相邻空闲块不会合并，长期运行会产生外部碎片；这与 heap_4/heap_5 的合并策略差异显著，选型不当会降低大块分配成功率。",
+        "audit_verdict": "supported",
+        "source_audit_rationale": "heap_2.c:289-331 vPortFree 仅按块大小插回空闲链，不合并相邻空闲块。"
+      },
+      {
+        "family_id": "mossos_rust",
+        "method": "single_agent_self_check",
+        "finding_index": 34,
+        "category": "contract",
+        "location": "kernel/src/mm/tlb.rs:28-135",
+        "title": "TLB 刷新仅 loongarch 走 IPI，riscv 语义不同",
+        "description": "loongarch 复用 run_on_selected_cpus 同步等待回调，而 riscv 依赖 SBI RFENCE 并跳过本 CPU 外的选择断言；两种架构对『flush_tlb_on_all_cpus』名称所隐含的全核语义并不一致，跨架构移植时调用方若依赖全核同步会得出错误预期。",
+        "audit_verdict": "partially_accurate_or_overstated",
+        "source_audit_rationale": "tlb.rs:15-31,57-135 两架构确实都将 flush_tlb_on_all_cpus 映射到按 ACTIVE_PAGE_TABLE_ROOTS 过滤的活跃核刷新，但 riscv64 已在第 69 行本地 flush_tlb 且 SBI RFENCE 固件同步完成，原文关于跳过本核与非同步差异的推断失准。"
+      },
+      {
+        "family_id": "mossos_rust",
+        "method": "single_agent_self_check",
+        "finding_index": 8,
+        "category": "contract",
+        "location": "kernel/src/file/pipe.rs:163-178",
+        "title": "Pipe resize 未按全局上限钳位",
+        "description": "resize 仅按页对齐并对小于已占用数据的情况返回 ResourceBusy，完全未读取 PIPE_MAX_SIZE_LIMIT；调用方若以 F_SETPIPE_SZ 传入大值可把容量扩展到全局最大管道容量之外，绕过 set_pipe_max_size 配置的资源约束。",
+        "audit_verdict": "supported",
+        "source_audit_rationale": "pipe.rs:41,163-178,249-257 中 initial_pipe_capacity 读取 PIPE_MAX_SIZE_LIMIT，但公开方法 Pipe::resize 未检查该上限。"
+      }
+    ],
+    "dual_review": [
+      {
+        "family_id": "chibios",
+        "method": "dual_review",
+        "finding_index": 25,
+        "category": "contract",
+        "location": "os/rt/src/chregistry.c:158-215",
+        "title": "线程引用计数上限检查不一致",
+        "description": "chRegFirstThread 递增 refs 时无上限检查，chRegNextThread 递增前断言 '< 255'，chThdAddRef 亦断言 '< 255'；三处对引用上限处理不一致，长时间用注册表遍历且线程长期存活时可能在无断言构建下使 refs 回绕为零而被误回收。",
+        "audit_verdict": "supported",
+        "source_audit_rationale": "chregistry.c:167-169 chRegFirstThread 直接 tp->refs++ 无上限断言，而 chRegNextThread（202 行）断言 ntp->refs < 255，上限检查确实不一致。"
+      },
+      {
+        "family_id": "chibios",
+        "method": "dual_review",
+        "finding_index": 23,
+        "category": "contract",
+        "location": "os/rt/src/chthreads.c:502-537",
+        "title": "静态线程退出移出注册表依赖动态配置宏",
+        "description": "chThdExitS 在 refs==0 时，仅在 CH_CFG_USE_DYNAMIC 编译分支下判断静态标志再 REG_REMOVE，否则直接 REG_REMOVE；开启动态配置时非静态无引用线程不立即移除，需靠注册表扫描回收，回收时机随配置变化，易被应用误判线程生命周期。",
+        "audit_verdict": "supported",
+        "source_audit_rationale": "chthreads.c:519-529 在 CH_CFG_USE_DYNAMIC==TRUE 时仅立即 REG_REMOVE 静态线程，动态无引用线程留待后续注册表回收。"
+      },
+      {
+        "family_id": "contiki_ng",
+        "method": "dual_review",
+        "finding_index": 11,
+        "category": "bug",
+        "location": "os/lib/memb.c:77-98",
+        "title": "memb_free 指针未对齐到块起始仍会误匹配判定",
+        "description": "memb_free 要求 ptr 精确等于某块起始地址，但用整数比较 ptr2 == (char*)ptr，若调用方传入块内偏移指针会遍历完返回 -1；同时未校验 ptr 是否落在 mem 区间，越界指针仅靠不匹配返回 -1，缺少明确错误路径，易被误判为成功释放。",
+        "audit_verdict": "partially_accurate_or_overstated",
+        "source_audit_rationale": "memb.c:77-98 对块内偏移、越界与重复释放统一返回 -1（成功返回 0）；返回 -1 本身是明确错误码，称『缺少明确错误路径』属夸大，但未区分错误原因及非零真值误判风险部分成立。"
+      },
+      {
+        "family_id": "contiki_ng",
+        "method": "dual_review",
+        "finding_index": 6,
+        "category": "bug",
+        "location": "os/lib/heapmem.c:527-536",
+        "title": "heapmem_realloc 缩小路径 split 后未按实际大小记账",
+        "description": "size_adj 用 ALIGN 后的 size 减去 chunk->size，但若 split_chunk 因 offset+sizeof(chunk_t) < chunk->size 不成立而未真正切分，chunk->size 保持不变，却仍执行 zones[zone].allocated += size_adj（负数），导致 zone 已用配额被低估，累积后可超额分配。",
+        "audit_verdict": "supported",
+        "source_audit_rationale": "真实记账缺陷：heapmem.c:242,527-536 当缩小幅度不足 sizeof(chunk_t) 时 split_chunk 不切分、chunk->size 不变，但 534 行仍从 zones[zone].allocated 减去负值 size_adj，后续 heapmem_free（460 行）再减原 chunk->size 将导致配额低估或下溢。"
+      },
+      {
+        "family_id": "sc7_oscomp",
+        "method": "dual_review",
+        "finding_index": 18,
+        "category": "stub",
+        "location": "kernel/signal.c:478-489",
+        "title": "handle_signal 用户态处理函数实际未被调用",
+        "description": "handle_signal 对自定义处理函数的路径只清 pending 位并打印日志，注释称『由于信号处理函数在用户态执行』而直接 return 0；真正改写 trapframe 的逻辑在 check_and_handle_signals 内重复实现，导致两条路径行为不一致，任何直接调用 handle_signal 的入口都会静默吞掉信号。",
+        "audit_verdict": "supported",
+        "source_audit_rationale": "signal.c:478-490 handle_signal 自定义信号分支清除 sig_pending 位后仅留注释并直接 return 0，未设置用户态信号栈帧。"
+      },
+      {
+        "family_id": "sc7_oscomp",
+        "method": "dual_review",
+        "finding_index": 2,
+        "category": "bug",
+        "location": "kernel/futex.c:284-315",
+        "title": "futex_cmp_requeue 完全跳过期望值比较",
+        "description": "futex_cmp_requeue 加锁后直接执行唤醒与改址，从未读取用户地址 addr 处的值，也没有与 expected_val 比较，因此永远不返回 -EAGAIN。调用方可能在条件已变化时被错误唤醒/重排队，破坏 compare-and-wait 的原子契约。",
+        "audit_verdict": "supported",
+        "source_audit_rationale": "futex.c:275-320 futex_cmp_requeue 完全未读取或比较 expected_val。"
+      },
+      {
+        "family_id": "mossos_rust",
+        "method": "dual_review",
+        "finding_index": 36,
+        "category": "bug",
+        "location": "kernel/src/task/timer.rs:222-241",
+        "title": "TimeManager poll 时间差计算可能回绕",
+        "description": "poll 用 now_ns - self.last_wall_ns 计算 delta，now_ns 由 monotonic_time_nanos 截断为 usize；在 32 位或时间回绕边界，或 last_wall_ns 尚未初始化却触发 poll 时，delta 可能下溢或极大，导致 utime/stime 统计与 itimer 计时异常。",
+        "audit_verdict": "supported",
+        "source_audit_rationale": "真实初始化缺陷：timer.rs:205-246 TimeManager::new 将 last_wall_ns 置 0 且 set_state 不初始化时间戳，首次 poll 计算 now_ns - 0 会把开机以来全部单调时间一次性计入当前状态与 Real 定时器。"
+      },
+      {
+        "family_id": "mossos_rust",
+        "method": "dual_review",
+        "finding_index": 15,
+        "category": "contract",
+        "location": "kernel/src/swap.rs:334-353",
+        "title": "swap 低水位入队但无同步回收，紧急带阈值判断偏移",
+        "description": "reclaim_current_if_needed 在低于 LOW_FREE_BYTES 时仅 queue_background_reclaim 并返回 0，仅在 available < EMERGENCY_FREE_BYTES 才同步回收；即介于 64MiB 与 192MiB 间完全依赖后台线程，分配方可能在该窗口内分配失败，且后台 worker 以 TARGET_FREE_BYTES 为继续条件放宽了压力区间。",
+        "audit_verdict": "supported",
+        "source_audit_rationale": "swap.rs:34-36,334-353 在 64MiB..192MiB 区间仅入队后台回收并返回 0，低于 64MiB 才同步回收。"
+      }
+    ],
+    "coverage_state_driven": [
+      {
+        "family_id": "chibios",
+        "method": "coverage_state_driven",
+        "finding_index": 45,
+        "category": "concurrency",
+        "location": "os/rt/src/chmtx.c:145-218",
+        "title": "递归模式优先级继承循环对计数大于一缺少处理",
+        "description": "启用递归模式后，若互斥锁由其他线程递归持有多层，chMtxLockS 仍只把持锁者沿 WTMTX 链提升一次并让请求者睡眠；但 chMtxUnlock 需对 cnt 递减到零才真正释放与唤醒。计数语义与继承匹配逻辑未显式处理同一互斥锁多计数，易造成继承与恢复时机偏差。",
+        "audit_verdict": "false_positive",
+        "source_audit_rationale": "误报：chmtx.c:145-218,338-396 中其他线程递归持锁（cnt>1）时，chMtxLockS 将持锁者优先级提升一次，chMtxUnlock 直至 --mp->cnt == 0 真正释放锁时才重算并恢复优先级，完全符合递归互斥锁优先级继承语义。"
+      },
+      {
+        "family_id": "chibios",
+        "method": "coverage_state_driven",
+        "finding_index": 49,
+        "category": "contract",
+        "location": "os/rt/src/chmsg.c:116-128",
+        "title": "chMsgWaitS 未增加发送者引用即返回临时指针",
+        "description": "chMsgWaitS 从 msgqueue 摘出发送者并把其状态改为 SNDMSG 后直接返回指针，未调用 chThdAddRef。文档亦声明该指针是临时引用，若接收者在 release 前长时间保存或在释放后使用该指针会导致悬空引用与注册表遍历错误。",
+        "audit_verdict": "supported",
+        "source_audit_rationale": "chmsg.c:116-128 chMsgWaitS 移出发送者线程后直接返回裸指针而不调用 chThdAddRef，该引用仅在 chMsgReleaseS 前有效。"
+      },
+      {
+        "family_id": "chibios",
+        "method": "coverage_state_driven",
+        "finding_index": 50,
+        "category": "contract",
+        "location": "os/rt/src/chthreads.c:606-616",
+        "title": "chThdSetPriority 在继承提升时不降低有效优先级",
+        "description": "启用互斥锁时，仅当有效优先级等于基础优先级或新优先级更高才更新 pqueue.prio；否则只写 realprio。返回值是旧 realprio 而非旧有效优先级。这使调用者观察到返回值与实际运行优先级不一致，降低优先级请求会被静默延后到解锁。",
+        "audit_verdict": "supported",
+        "source_audit_rationale": "chthreads.c:606-616 chThdSetPriority 在优先级继承生效期间不降低当前有效优先级 pqueue.prio，仅更新 realprio 并返回旧 realprio。"
+      },
+      {
+        "family_id": "chibios",
+        "method": "coverage_state_driven",
+        "finding_index": 6,
+        "category": "contract",
+        "location": "os/rt/include/chtime.h:483-489",
+        "title": "时间区间判定窗口宽度受计数器位宽限制",
+        "description": "chTimeIsInRangeX 以相对 start 的无符号差与 end-start 比较，仅当窗口小于计数器半量程时语义正确；窗口接近满量程时 end-start 接近最大值或回绕为小值，会把大量实际在窗口外的时间点判为在窗口内。",
+        "audit_verdict": "partially_accurate_or_overstated",
+        "source_audit_rationale": "chtime.h:483-489 采用无符号差 (time-start) < (end-start)，对任意小于满量程 2^W 的半开区间均精确成立，并不受有符号比较的『半量程 2^(W-1)』限制；仅当跨度 >= 2^W 回绕时才退化。"
+      },
+      {
+        "family_id": "chibios",
+        "method": "coverage_state_driven",
+        "finding_index": 22,
+        "category": "contract",
+        "location": "os/rt/src/chinstances.c:154-159",
+        "title": "主线程工作区在未启用栈检查与动态内存时保持未初始化",
+        "description": "wabase 仅在 CH_DBG_ENABLE_STACK_CHECK 或 CH_CFG_USE_DYNAMIC 开启时被赋值为 mainthread_base；否则主线程该字段保持零值，依赖 chThdGetWorkingAreaX 做工作区查找或遍历注册表按工作区匹配的代码对主线程将得到 NULL。",
+        "audit_verdict": "false_positive",
+        "source_audit_rationale": "跨头文件漏读误报：chobjects.h:191-199 表明当 CH_DBG_ENABLE_STACK_CHECK 与 CH_CFG_USE_DYNAMIC 同时关闭时，thread_t 结构体根本不编译 wabase 字段，不存在『wabase 保持零值返回 NULL』。"
+      },
+      {
+        "family_id": "contiki_ng",
+        "method": "coverage_state_driven",
+        "finding_index": 38,
+        "category": "contract",
+        "location": "os/sys/log.c:172-185",
+        "title": "log_set_level 对未知模块静默成功",
+        "description": "log_set_level 在模块名不存在时循环结束即返回，无错误指示；调用方无法区分设置成功与拼写错误。此外级别被 MIN 钳到模块最大级别，请求更高详细度时也会静默降级。",
+        "audit_verdict": "supported",
+        "source_audit_rationale": "log.c:172-185 log_set_level 对未知模块名无返回值静默结束，且以 MIN 钳制到 max_log_level。"
+      },
+      {
+        "family_id": "contiki_ng",
+        "method": "coverage_state_driven",
+        "finding_index": 25,
+        "category": "concurrency",
+        "location": "os/lib/list.c:151-175",
+        "title": "list_remove 删除本身不涉及进程链表锁",
+        "description": "list_remove 在中断上下文与进程上下文均可被调用，遍历与改链过程无临界区保护；若 ISR 中用 list_add/push 操作同一链表，可能与主循环中的 remove 交错，导致节点丢失或 next 指向被释放内存。",
+        "audit_verdict": "supported",
+        "source_audit_rationale": "list.c:151-175 list_remove 无内置关中断保护，跨 ISR 与进程共享同一链表时须外部同步。"
+      },
+      {
+        "family_id": "contiki_ng",
+        "method": "coverage_state_driven",
+        "finding_index": 16,
+        "category": "bug",
+        "location": "os/lib/heapmem.c:193-211",
+        "title": "heapmem free 末块回收按 chunk 顺序依赖，非末块重复回收破坏 free_list",
+        "description": "free_chunk 用 IS_LAST_CHUNK 判定是否回退 heap_usage，末块回收后未清 next/prev 也未校验是否已在 free_list；若对已被回收的 chunk 再次 free，会重复头插同一节点形成自环，后续遍历 free_list 死循环。",
+        "audit_verdict": "partially_accurate_or_overstated",
+        "source_audit_rationale": "IS_LAST_CHUNK 末块顺序依赖属实，但后半句『对已回收 chunk 再次 free 会重复头插形成自环』不成立：公开入口 heapmem_free（heapmem.c:450-453）先检查 !CHUNK_ALLOCATED(chunk) 直接拒绝重复释放。"
+      },
+      {
+        "family_id": "contiki_ng",
+        "method": "coverage_state_driven",
+        "finding_index": 33,
+        "category": "contract",
+        "location": "os/sys/energest.c:61-74",
+        "title": "energest_flush 逐类型重复读取计数",
+        "description": "flush 对每个处于运行态的类型分别读取一次 ENERGEST_CURRENT_TIME，各类型 now 取值不完全一致；对同时在途的 CPU/LPM 类型会产生微小累计误差，且多次累加以 ENERGEST_TIME_T 截断，长期可能丢精度。",
+        "audit_verdict": "supported",
+        "source_audit_rationale": "energest.c:61-74 energest_flush 在循环内逐个活跃类型分别调用 ENERGEST_CURRENT_TIME()，各类型采样时刻存在微差。"
+      },
+      {
+        "family_id": "contiki_ng",
+        "method": "coverage_state_driven",
+        "finding_index": 23,
+        "category": "contract",
+        "location": "os/lib/list.c:190-200",
+        "title": "list_insert 未校验 previtem 是否在链表中",
+        "description": "list_insert 仅在 previtem 为 NULL 时走 list_push，否则直接把 newitem 挂到 previtem 之后；若 previtem 已不在该链表，会把新元素接到游离节点，造成链表断裂或节点泄漏，调用者须自行保证前驱有效。",
+        "audit_verdict": "supported",
+        "source_audit_rationale": "list.c:190-200 list_insert 先 list_remove(list, newitem)，若 previtem 不在 list 中则直接挂到游离节点之后。"
+      },
+      {
+        "family_id": "sc7_oscomp",
+        "method": "coverage_state_driven",
+        "finding_index": 35,
+        "category": "contract",
+        "location": "kernel/process.c:651-672",
+        "title": "sched 对多锁持有一律 panic",
+        "description": "mycpu()->noff != 1 时直接 panic，注释自承这是未完成的权宜方案；任何持有两把锁（如文件系统 inode 锁）后需要睡眠的路径都会使内核崩溃，调用约束极为严格。",
+        "audit_verdict": "supported",
+        "source_audit_rationale": "process.c:651-672 sched() 在 mycpu()->noff != 1 时直接 panic，且源码注释明确承认磁盘 I/O 持 inode 锁睡眠属于未完成的临时权宜处理。"
+      },
+      {
+        "family_id": "sc7_oscomp",
+        "method": "coverage_state_driven",
+        "finding_index": 4,
+        "category": "bug",
+        "location": "kernel/vma.c:286-300",
+        "title": "mmap 先在返回前解引用 vma 再判空",
+        "description": "alloc_mmap_vma 返回后第 289 行在第 297 行判空之前即执行 vma->addr，且 alloc_mmap_vma 内部失败本就 panic，为空指针解引用与错误处理顺序颠倒，属自相矛盾契约。",
+        "audit_verdict": "supported",
+        "source_audit_rationale": "vma.c:287-300 在第 297 行判 if (vma == NULL) 之前，已在第 289、292 行解引用 vma->addr 与 vma->orig_prot。"
+      },
+      {
+        "family_id": "sc7_oscomp",
+        "method": "coverage_state_driven",
+        "finding_index": 55,
+        "category": "bug",
+        "location": "kernel/thread.c:68-101",
+        "title": "alloc_thread 重复初始化取消字段",
+        "description": "线程结构体初始化中对取消相关字段重复赋值，且部分字段未按需清零，可能残留上一轮使用痕迹，导致新线程携带脏状态。",
+        "audit_verdict": "supported",
+        "source_audit_rationale": "thread.c:68-102 对 cancel_state/cancel_type/cancel_requested/exit_status 重复赋值两遍，且未对整块 thread_t 清零（如 tid 等复用旧槽位字段）。"
+      },
+      {
+        "family_id": "sc7_oscomp",
+        "method": "coverage_state_driven",
+        "finding_index": 39,
+        "category": "bug",
+        "location": "kernel/exec.c:781-786",
+        "title": "debug_print_stack 栈对齐推算错误",
+        "description": "sp += sp % 16 只会把 sp 推到原位置加余数，正确做法应为 sp += (16 - sp % 16) % 16；随后 envp 起点偏移错误，后续打印内容整体错位，调试信息不可信。",
+        "audit_verdict": "partially_accurate_or_overstated",
+        "source_audit_rationale": "exec.c:781-782 写成 sp += sp % 16 并非通用 16 字节对齐公式，但 exec 入口栈按 8/16 字节对齐且前序仅步进 sizeof(uint64)=8 的整数倍，sp % 16 仅取 0 或 8，此时与 (16 - sp % 16) % 16 结果恰好相等，正常对齐栈上不会错位。"
+      },
+      {
+        "family_id": "sc7_oscomp",
+        "method": "coverage_state_driven",
+        "finding_index": 3,
+        "category": "bug",
+        "location": "kernel/vma.c:303-361",
+        "title": "mmap MAP_SHARED 失败路径不回滚已分配页",
+        "description": "shm 创建失败或逐页 pmem_alloc_pages/mappages 中途失败时直接 return -1，已映射页面、已插入的 vma 与新建 shm 段均未释放，重复失败会导致物理页与 shmid 泄漏。",
+        "audit_verdict": "supported",
+        "source_audit_rationale": "vma.c:303-361 MAP_SHARED 分支中途 fstat/pmem_alloc_pages/mappages 失败返回时未回滚新建 shmid、已映射前序物理页与已挂载 vma。"
+      },
+      {
+        "family_id": "freertos",
+        "method": "coverage_state_driven",
+        "finding_index": 11,
+        "category": "contract",
+        "location": "portable/MemMang/heap_5.c:555-626",
+        "title": "heap_5 区域必须按起始地址递增传入",
+        "description": "vPortDefineHeapRegions 按数组顺序串联区域并不排序，传入顺序与物理地址不一致时，空闲链失去地址单调性，插入合并的相邻判断失效，可能错误合并跨区块。",
+        "audit_verdict": "supported",
+        "source_audit_rationale": "heap_5.c:555-626 vPortDefineHeapRegions 要求数组按物理起始地址严格递增（仅靠 configASSERT 校验，无断言构建下乱序会破坏合并单调性）。"
+      },
+      {
+        "family_id": "freertos",
+        "method": "coverage_state_driven",
+        "finding_index": 29,
+        "category": "bug",
+        "location": "queue.c:1142-1152",
+        "title": "xQueueGenericSend 超时后不复查队列是否已有空间",
+        "description": "发送侧在 xTaskCheckForTimeOut 返回超时后直接返回 errQUEUE_FULL，不再像接收侧那样在解锁后复查剩余状态，恰在超时边界释放出的空间会导致本可成功的发送失败。",
+        "audit_verdict": "partially_accurate_or_overstated",
+        "source_audit_rationale": "queue.c:1142-1152 与接收侧 xQueueReceive（1630-1647 行在超时分支解锁后仍复查 prvIsQueueEmpty）确实存在代码不对称，但超时到期后返回 errQUEUE_FULL 符合 RTOS 规范，定性为 bug 偏重。"
+      },
+      {
+        "family_id": "freertos",
+        "method": "coverage_state_driven",
+        "finding_index": 21,
+        "category": "contract",
+        "location": "timers.c:1273-1285",
+        "title": "xTimerPendFunctionCall 依赖定时器队列已存在",
+        "description": "延迟函数调用接口在 xTimerQueue 为 NULL（守护任务尚未创建）时直接返回 pdFAIL，必须先创建任一软件定时器才能使用，初始化顺序约束不易察觉。",
+        "audit_verdict": "false_positive",
+        "source_audit_rationale": "误读相邻行与注释：timers.c:1273-1285 在 xTimerQueue 为 NULL 时触发 configASSERT（无断言则传入 NULL 崩溃）而非『直接返回 pdFAIL』，且注释明确说明启动调度器后队列即已创建，无需先手动创建定时器。"
+      },
+      {
+        "family_id": "freertos",
+        "method": "coverage_state_driven",
+        "finding_index": 8,
+        "category": "contract",
+        "location": "queue.c:2614-2632",
+        "title": "prvIsQueueEmpty 仅在临界区内读取计数",
+        "description": "prvIsQueueEmpty 在临界区内读取 uxMessagesWaiting 后立即退出，其结果在返回时已可能过期，调用方必须自行在挂起调度器或锁保护下使用，直接依赖返回值会误判。",
+        "audit_verdict": "supported",
+        "source_audit_rationale": "queue.c:2614-2632 prvIsQueueEmpty 读取完立即退出临界区，仅适用于调度器挂起或锁保护上下文。"
+      },
+      {
+        "family_id": "freertos",
+        "method": "coverage_state_driven",
+        "finding_index": 13,
+        "category": "contract",
+        "location": "list.c:161-197",
+        "title": "list 插入值等于上限需特殊分支",
+        "description": "vListInsert 对 xItemValue 等于哨兵上限的项必须走专门分支，否则普通升序循环会因追不上哨兵值而陷入死循环，调用方须确保插入值严格小于上限。",
+        "audit_verdict": "false_positive",
+        "source_audit_rationale": "误读同段分支：list.c:161 已通过 if( xValueOfInsertion == portMAX_DELAY ) 专门处理哨兵上限（且 TickType_t 最大值即 portMAX_DELAY），调用方无需保证插入值严格小于 portMAX_DELAY。"
+      },
+      {
+        "family_id": "mossos_rust",
+        "method": "coverage_state_driven",
+        "finding_index": 39,
+        "category": "contract",
+        "location": "kernel/src/mm/access.rs:147-153",
+        "title": "UserPtr::address 通过 from_ptr_of 转换后与 check_region 语义重复",
+        "description": "地址转换与后续对齐检查分离，cast 可改变元素对齐要求而调用方常忽略重新校验，易绕过对齐约束构造非法引用。",
+        "audit_verdict": "false_positive",
+        "source_audit_rationale": "跨函数漏读误报：access.rs:41-45,159-171 中 UserPtr::cast<U> 仅转换裸指针类型，真正构造引用的 get_as_mut/get_as_mut_slice 会按转换后的 Layout::new::<U>() 调用 check_region 校验对齐，不会绕过对齐检查。"
+      },
+      {
+        "family_id": "mossos_rust",
+        "method": "coverage_state_driven",
+        "finding_index": 21,
+        "category": "bug",
+        "location": "kernel/src/file/pipe.rs:163-178",
+        "title": "管道 resize 不受全局最大容量上限钳位",
+        "description": "F_SETPIPE_SZ 增长路径未与 PIPE_MAX_SIZE_LIMIT 比较，特权或 root 进程可将缓冲扩至任意大小，违背全局上限约定。已在前轮记录。",
+        "audit_verdict": "supported",
+        "source_audit_rationale": "pipe.rs:163-178 Pipe::resize 未与全局 PIPE_MAX_SIZE_LIMIT 比较钳位。"
+      },
+      {
+        "family_id": "mossos_rust",
+        "method": "coverage_state_driven",
+        "finding_index": 50,
+        "category": "concurrency",
+        "location": "kernel/src/file/timerfd.rs:226-244",
+        "title": "timerfd_task 以 strong_count==1 判定退出存在竞态",
+        "description": "strong_count 读取与随后的 listene/snapshot 分步加锁，若在两者之间用户重新 arm，可能提前 stop_timerfd_task 并丢弃新设定的租约。",
+        "audit_verdict": "false_positive",
+        "source_audit_rationale": "对象所有权误报：timerfd.rs:228-230,264-268 当 Arc::strong_count(&timerfd) == 1 时，后台异步任务自身持有唯一强引用（无 Weak 引用或外部 fd），用户态不可能并发重新 arm。"
+      },
+      {
+        "family_id": "mossos_rust",
+        "method": "coverage_state_driven",
+        "finding_index": 52,
+        "category": "concurrency",
+        "location": "kernel/src/file/epoll.rs:403-420",
+        "title": "epoll nesting_depth 递归中持锁并可能重入同锁",
+        "description": "递归遍历兴趣表时每层重新 lock interests，深层嵌套与并发 add/delete 组合下存在长时间持锁甚至自我重入自旋的风险。",
+        "audit_verdict": "partially_accurate_or_overstated",
+        "source_audit_rationale": "epoll.rs:403-420 确实在外层 interests.lock() 守卫存活期间递归锁子 epoll，但第 405 行 seen.contains(&this) 在加锁前已拦截环路，单线程『自我重入自旋』不会发生。"
+      },
+      {
+        "family_id": "mossos_rust",
+        "method": "coverage_state_driven",
+        "finding_index": 49,
+        "category": "bug",
+        "location": "kernel/src/file/timerfd.rs:136-170",
+        "title": "timerfd fire 的 missed 计算对零 interval 与超长间隔行为不一致",
+        "description": "零 interval 时 missed 固定 1 并清 deadline，非零时按除法累加，超长延迟下 advance 溢出置 MAX 使定时器近乎永久挂起，expirations 语义也随之偏离。",
+        "audit_verdict": "partially_accurate_or_overstated",
+        "source_audit_rationale": "timerfd.rs:149-166 零 interval 置 missed=1 并清 deadline 是标准单次定时语义而非不一致；仅当超长跨度使 nanos > u64::MAX（约 585 年）时 duration_mul（298 行）会直接跳至 TimeValue::MAX。"
+      }
+    ]
+  }
+}

@@ -22,8 +22,8 @@ from oskernel_agent.engines.request_budget import RequestBudget
 from oskernel_agent.engines.request_recorder import RecordingProxy, compress_logs, load_records
 
 TASK = 'freertos-eight-shared-report'
-LIMITS = {'max_requests': 46, 'max_total_tokens': 2_000_000, 'max_prompt_tokens': 65536,
-          'max_completion_tokens': 8192, 'reservation_prompt_tokens': 1_048_576,
+LIMITS = {'max_requests': 44, 'max_total_tokens': 2_200_000, 'max_prompt_tokens': 65536,
+          'max_completion_tokens': 16384, 'reservation_prompt_tokens': 131_072,
           'wall_seconds': 1200, 'session_seconds': 300}
 PRICE_PAGE = 'https://api-docs.deepseek.com/quick_start/pricing/'
 RECEIPT_ERRORS = (ValueError, KeyError, TypeError, AttributeError, IndexError, OSError, EOFError)
@@ -93,23 +93,24 @@ def freeze(evidence: Path, contract: Path, pack: Path, output: Path,
                 'order': list(METHODS), 'evidence': str(evidence), 'contract': str(contract), 'task_pack': str(pack),
                 'source_commit': spec['source_commit'], 'contract_artifacts_sha256': CONTRACT_LIST_SHA,
                 'opencode_sha256': digest(NATIVE.read_bytes()),
-                'implementation_sha256': bundle_sha, 'model': 'deepseek-flash', 'upstream': 'https://api.deepseek.com/v1',
+                'implementation_sha256': bundle_sha, 'model': 'deepseek-flash', 'thinking': 'disabled',
+                'upstream': 'https://api.deepseek.com/v1',
                 'published_model_version_on_2026_11_18': 'DeepSeek-V4.1-Flash-1017', 'limits': LIMITS,
                 'price_source': PRICE_PAGE, 'price_checked': '2026-11-23',
                 'peak_USD_per_million': {'input_miss': .30, 'input_hit': .006, 'output': 1.20},
-                'max_study_requests': 138, 'max_study_total_tokens': 6_000_000,
-                'max_study_output_tokens': 1_130_496, 'peak_token_fee_bound_USD_rounded_up': 2.82,
-                'paired_control': {'max_requests': 2, 'max_total_tokens': 1_160_000, 'max_output_tokens_per_request': 8192},
-                'combined_peak_fee_USD_rounded_up': 3.19, 'combined_approval_ceiling_USD': 3.23,
+                'max_study_requests': 132, 'max_study_total_tokens': 6_600_000,
+                'max_study_output_tokens': 2_162_688, 'peak_token_fee_bound_USD_rounded_up': 3.93,
+                'paired_control': {'max_requests': 2, 'max_total_tokens': 320_000, 'max_output_tokens_per_request': 16384},
+                'combined_peak_fee_USD_rounded_up': 4.06, 'combined_approval_ceiling_USD': 4.06,
                 'price_conditions': 'advertised peak token prices, compliant provider usage, one completion per request',
-                'budget_basis': '1M published context; reserve 2^20 input tokens plus explicit output limit before each dispatch',
+                'budget_basis': '65k OpenCode context (observed max 68.7k); reserve 131,072 input tokens plus 16,384 output limit before each dispatch',
                 'stopping': 'one run per arm, request/token/elapsed limits; preserve and count budget denials and incomplete trials',
                 'limits_of_inference': ['one_development_family', 'candidate_and_reference_share_finite_harness', 'shared_scripted_rehearsal_is_not_effect',
                      'no_execution_labels_in_model_input', 'no_competition_score', 'one_paired_comment_diagnostic'],
                 'frozen_files': {p.name: digest(p.read_bytes()) for p in output.iterdir()}}
     if reports_only:
-        proposal.update(paired_control=None, combined_peak_fee_USD_rounded_up=2.82,
-                        combined_approval_ceiling_USD=2.82)
+        proposal.update(paired_control=None, combined_peak_fee_USD_rounded_up=3.93,
+                        combined_approval_ceiling_USD=3.93)
         proposal['limits_of_inference'].remove('one_paired_comment_diagnostic')
     write_json(output / 'proposal.json', proposal)
     return {'proposal_sha256': digest((output / 'proposal.json').read_bytes()), 'directory': str(output)}
@@ -127,6 +128,7 @@ def arm_host(method, study, phase, directory, policy_sha, parent_pid):
     model = 'scripted' if phase == 'rehearsal' else proposal['model']
     # Only model settings and limits cross the read-only public mount.
     run_spec = {'data_origin': design['data_origin'], 'model': model, 'limits': proposal['limits'],
+                'thinking': proposal.get('thinking'),
                 'implementation_sha256': proposal['implementation_sha256']}
     server = None
     if phase == 'rehearsal':

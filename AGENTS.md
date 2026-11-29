@@ -1,5 +1,14 @@
 # Agent notes
 
+## Experiment acceptance and reuse (user preference, 2026-11-26)
+
+- 实验和代码不要求绝对完美。验收标准是：基本功能完整，没有已知且明显影响结果的错误；不要追求无限加固、全指标领先或一次补齐顶刊所需的全部证据。
+- 优先复用已有源码快照、原始请求/回答、读取回执和有效结果。优先离线修正评分、统计和报告；只有修复实际影响模型执行轨迹或已有结果不可用时，才考虑必要的补跑。
+- 冻结归档保持不变。原始分数、纠错后的重评分、修复后的补跑必须分别标注；不要修改旧哈希、伪装模型回答或静默混合不同版本的结果。
+- 对读取覆盖范围有限、模型偶发误判、单次重复、少量未复核发现等限制，能如实披露且不破坏本次比较时，不作为无限扩展任务或全量重跑的理由。
+- 停止条件：本次修复相关测试通过，必要的免费端到端演练通过，已知重大问题已修复或被明确隔离，复用/补跑来源可追溯。达到后交付，不继续扩展非必要功能。
+- 本研究线的交接提示词：`docs/research/experiment-handoff-prompt-2026-11-26.txt`。先核对当前目录状态，交接中的结果不是对后续变更的免测保证。
+
 ## Tests
 
 - Unit tests: `python -m pytest tests/test_recall_probe.py tests/test_read_canary.py tests/test_read_coverage.py tests/test_read_audit.py tests/test_llm_batch.py -q`

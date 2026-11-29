@@ -67,7 +67,7 @@ def subject_mounts(args: list[str], directory: Path) -> tuple[list[str], Path | 
 def project(events: list, cli: list, session: str, previous_ids: set[str], transcript: list) -> list:
     if any(row['sessionID'] != session for row in cli):
         raise ValueError('CLI event belongs to a different session')
-    user_messages, assistants, parts = set(), {}, {}
+    user_messages, assistants, parts, user_parts = set(), {}, {}, {}
     idle = -1
     for index, event in enumerate(events):
         kind = event['type']
@@ -88,14 +88,18 @@ def project(events: list, cli: list, session: str, previous_ids: set[str], trans
             idle = index
         elif kind == 'message.part.updated':
             part = data['part']
-            if part['sessionID'] != session or part['type'] not in EVENTS:
+            if part['sessionID'] != session:
+                continue
+            if part['messageID'] in user_messages or part.get('type') == 'compaction' or part.get('synthetic') is True:
+                user_parts.setdefault(part['messageID'], {})[part['id']] = part
+            if part['type'] not in EVENTS:
                 continue
             if part['type'] == 'tool' and part['state']['status'] not in ('completed', 'error'):
                 continue
             if part['type'] in ('text', 'reasoning') and not part.get('time', {}).get('end'):
                 continue
             parts[part['id']] = (index, part)
-    if (len(user_messages) != 1 or not assistants or
+    if (not user_messages or not assistants or
             any(a.get('parentID') not in user_messages or a.get('error') or not a.get('time', {}).get('completed')
                 for a in assistants.values())):
         raise ValueError('Unbound or unfinished assistant messages')
@@ -103,6 +107,43 @@ def project(events: list, cli: list, session: str, previous_ids: set[str], trans
     if (not previous_ids <= after_ids or after_ids - previous_ids != user_messages | set(assistants)
             or any(m['info']['sessionID'] != session for m in transcript)):
         raise ValueError('Session transcript delta does not match the new user and assistant messages')
+    if len(user_messages) != 1:
+        # OpenCode auto-compaction injects paired synthetic user messages inside a single run:
+        # (1) a compaction trigger with parts=[{type:"compaction", auto:True}] answered only by
+        #     mode="compaction" summary=True assistant message(s), followed by
+        # (2) a synthetic continuation prompt with parts=[{type:"text", synthetic:True}].
+        # Exactly one primary user message must remain; any forged or unpaired user turn fails closed.
+        transcript_by_id = {m['info']['id']: m for m in transcript}
+        new_order = [m['info']['id'] for m in transcript if m['info']['id'] not in previous_ids]
+        primary_users, compaction_users, continuation_users = [], set(), set()
+        compaction_summaries_seen = 0
+        for mid in new_order:
+            if mid in assistants:
+                a = assistants[mid]
+                if a.get('parentID') in compaction_users and a.get('mode') == 'compaction' and a.get('summary') is True:
+                    compaction_summaries_seen += 1
+                continue
+            if mid not in user_messages:
+                continue
+            t_parts = transcript_by_id[mid].get('parts') or []
+            e_parts = list((user_parts.get(mid) or {}).values())
+            live_matches_stored = (
+                bool(t_parts)
+                and {p['id']: p for p in e_parts} == {p['id']: p for p in t_parts}
+            )
+            if live_matches_stored and all(p.get('type') == 'compaction' and p.get('auto') is True for p in t_parts):
+                children = [a for a in assistants.values() if a.get('parentID') == mid]
+                if not children or any(a.get('mode') != 'compaction' or a.get('summary') is not True for a in children):
+                    raise ValueError('Unbound or unfinished assistant messages')
+                compaction_users.add(mid)
+            elif (live_matches_stored
+                  and compaction_summaries_seen > len(continuation_users)
+                  and all(p.get('type') == 'text' and p.get('synthetic') is True for p in t_parts)):
+                continuation_users.add(mid)
+            else:
+                primary_users.append(mid)
+        if len(primary_users) != 1 or not compaction_users:
+            raise ValueError('Unbound or unfinished assistant messages')
     selected = [(i, p) for i, p in sorted(parts.values(), key=lambda v: v[0]) if p['messageID'] in assistants]
     projected = [{'type': EVENTS[p['type']], 'sessionID': session, 'part': p} for _, p in selected]
     part_by_id = {p['id']: p for _, p in selected}
@@ -205,8 +246,15 @@ def observe(args: list[str], directory: Path) -> int:
         transcript = api('GET', messages_path)
         (directory / 'transcript.json').write_text(json.dumps(transcript, ensure_ascii=False))
         projected = project(events.copy(), lines, session, previous_ids, transcript)
+        compaction_cycles = sum(
+            1 for m in transcript
+            if m['info']['id'] not in previous_ids
+            and m['info']['role'] == 'user'
+            and any(p.get('type') == 'compaction' and p.get('auto') is True for p in (m.get('parts') or []))
+        )
         result.update(status='matched', session_id=session, cli_events=len(lines), witnessed_events=len(projected),
                       witnessed_tool_events=sum(r['type'] == 'tool_use' for r in projected),
+                      compaction_cycles=compaction_cycles,
                       final_reason=[r['part']['reason'] for r in projected if r['type'] == 'step_finish'][-1])
         sys.stdout.buffer.write(b''.join(json.dumps(r, ensure_ascii=False).encode() + b'\n' for r in projected))
         return 0
