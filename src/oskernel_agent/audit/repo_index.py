@@ -1,20 +1,22 @@
-"""Frozen Whole-Repository Index & Obligation-Driven Cross-Scope Evidence Resolver (GapVerify).
+"""Frozen Whole-Repository Index & Cross-Scope Proof-Obligation Resolver (GapVerify).
 
-Addresses the Scope-Verification Paradox diagnosed in Exp 4 P0:
-  - Stage 0 bounds the *discovery manifest* to guarantee 100% deterministic in-scope line exposure.
-  - Stage 2 *verification* of an S1/M1 claim cannot stay trapped inside the discovery manifest:
-    missing-check S1 claims depend on whole-repo callers, leak/delegation S1 claims depend on
-    whole-repo callees, stub/FIXME claims depend on sibling impl/trait methods, and M1 claims
-    depend on cross-file implementers/consumers and subsystem Tier-0 baselines.
+Resolves cross-file verification obligations and whole-repository absence proofs for
+Stage-2 adjudication while Stage-0/1 keeps discovery contexts tightly bounded:
+  - Missing-check and contract-violation claims require whole-repo callers, sibling
+    impl/trait methods, and two-hop paired callee definitions;
+  - Above-baseline merit (M1) claims require cross-file implementers, struct-field
+    consumers, entry reachability checks, and subsystem Tier-0 baseline anchors;
+  - Universal-absence claims (e.g., zero removals from a global table or zero `impl Drop`)
+    require deterministic whole-repo census certificates over 100% of indexed source files.
 
-Design guarantees (per PC audit):
-  1. Indexes ONLY the pinned frozen kernel checkout (`repo_root`) with strict extension allowlist,
-     symlink escape prevention, and deterministic SHA-256 tree fingerprint. Never accesses gold
-     catalogs, prior outputs, or workspace files outside `repo_root`.
-  2. Provides TWO strictly token-budget-matched whole-repo retrieval modes over the exact same
-     frozen checkout index so the obligation mechanism can be falsified head-to-head:
+Design guarantees:
+  1. Indexes ONLY the pinned frozen kernel checkout (`repo_root`, including first-party
+     `[patch.crates-io]` local crates declared in `Cargo.toml`) with strict extension
+     allowlist, symlink escape prevention, and deterministic SHA-256 tree fingerprint.
+  2. Provides TWO strictly token-budget-matched whole-repo retrieval modes over the exact
+     same frozen checkout index for controlled evaluation:
        - `build_generic_whole_repo_slice`: generic lexical/IDF whole-repo symbol search control.
-       - `build_obligation_gap_slice`: structured S1/M1 Proof-Obligation Gap Resolver.
+       - `build_obligation_gap_slice`: structured S1/S2/S3/M1 Proof-Obligation & Census Resolver.
   3. All rules are strictly generic C/Rust language patterns — zero repo/file/symbol hardcoding.
 """
 from __future__ import annotations
@@ -1237,7 +1239,7 @@ def build_obligation_gap_slice(
                     "status": "resolved_cross_scope",
                 })
 
-    # Obligation Certificate (GapVerify v3): Whole-Repo Absence & Reference Census Certificate!
+    # Obligation Certificate: Whole-Repo Absence & Reference Census Certificate!
     span_lines_all = repo_index.files.get(rel, [])[max(0, lo - 1) : hi] if rel in repo_index.files else []
     census_notes, remaining, extra_cert_spans = _build_whole_repo_census_and_registration_slices(
         sbundle, repo_index, candidate, rel, lo, hi, "\n".join(span_lines_all), remaining

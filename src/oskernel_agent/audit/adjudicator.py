@@ -1,31 +1,28 @@
 """Stage-2 Independent Host-Sliced Self-Consistency Adjudicator.
 
-Implements Sashiko-inspired decoupled verification + Wang et al. (ICLR 2023)
-Self-Consistency voting with strict provenance & anti-anchoring guardrails:
+Implements decoupled item-isolated verification with strict provenance, specification
+falsification, and anti-anchoring guardrails:
   1. **Information Firewall**: Hides Stage-1 `harvester_confidence` (`confident` vs
      `uncertain`), `source_kind` (LLM vs static plugin), and any prior votes from
-     the adjudicator! Only the factual claim, location, objective `doubt_note`,
-     host-supplied source slices (from `slicer.py` v2), and pinned `.md` guides
-     are passed.
-  2. **Symmetrical Code-Proof Gate**:
-     - `supported` requires >= 1 verified `evidence_span` strictly inside host slices;
-       otherwise automatically demoted to `insufficient`.
+     the adjudicator. Only the factual claim, location, objective `doubt_note`,
+     host-supplied source slices + whole-repo census certificates, and pinned `.md`
+     guides are passed.
+  2. **Symmetrical Code-Proof Gate & Two-Step Specification Falsification**:
+     - `supported` requires >= 1 verified `evidence_span` strictly inside host slices
+       plus ownership/responsibility/De Morgan & Linux/POSIX contract checks; otherwise
+       refuted or automatically demoted to `insufficient`.
      - `contradicted` requires >= 1 verified `counterevidence_span` (or `evidence_span`)
        strictly inside host slices; otherwise automatically demoted to `insufficient`.
-  3. **K-Vote Self-Consistency & Consensus Routing**:
-     - Runs K independent votes (default K=3) over identical prefix-cached prompts
-       at controlled `temperature` (e.g. 0.35), so votes 2..K hit prompt cache!
-     - Prespecified Vote #1 yields an exact, unbiased, paired `K=1` ablation with
-       zero extra API calls.
-     - Computes BOTH:
-         * `majority` policy (`>= ceil(2K/3)` or strict majority -> confirmed/refuted, else needs_human_review)
-         * `strict_consensus` policy (`K/K` unanimous -> confirmed/refuted; any 2–1 split or
-           missing decisive evidence -> `needs_human_review` with exact vote tally)
-         * `adaptive_early_stop` offline simulation (stop after K=2 if votes 1 & 2 agree
-           and grounded; invoke vote 3 only on disagreement!).
+  3. **1-Hop Missing-Symbol Rescue & Selective-K2 Self-Consistency Routing**:
+     - If Vote #1 returns `insufficient` citing a specific in-repo `missing_symbol`, the
+       host augments the slice on demand from `FrozenRepoIndex` and re-runs Vote #1.
+     - Under `selective_k2`, grounded `contradicted` or unrescuable `insufficient` stops
+       after Vote #1, while `supported` requires >= 2 agreeing votes (early-stopping at
+       K=2 on agreement and invoking Vote #3 only on disagreement).
+     - Also evaluates `majority`, `strict_consensus`, `adaptive_k2_early_stop`, and
+       `k1_first` policies side-by-side over the same vote trace.
   4. **Legacy Compatibility Mode**:
-     - Also supports `legacy_finding_mode=True` for direct apples-to-apples re-evaluation
-       on `dev-12` and `FreeRTOS queue.c holdout-8`.
+     - Supports `legacy_finding_mode=True` for direct benchmarking on archived datasets.
 """
 from __future__ import annotations
 

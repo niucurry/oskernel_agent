@@ -1,10 +1,10 @@
-# 面向操作系统内核评审的多视角关系制图、覆盖闭合与跨范围自一致审计框架研究报告（Phase 1–5 完整实证稿）
+# 面向操作系统内核评审的多视角关系制图、覆盖闭合与跨范围自一致审计系统架构与实证报告
 
-**日期**：2026-12-02（初稿 2026-11-29，Phase 4–5 仓库级多视角 `v2.1→v3.4` 小到大闭环验证）  
-**分支与代码基线**：`agent` (`feat/description-audit-experiments`, base `d1963ce`)  
-**核心实现模块**：`agent/src/oskernel_agent/audit/`（纯 Python 标准库实现；`HostCartographer v3.4` 整函数基础分片+跨文件关系叠加视图、全仓孤儿容器/缺席普查证书、`[patch.crates-io]` 本地补丁 crate 自动索引、非坍缩分派函数规范归并、二步代码与 Linux/POSIX 规范证伪门禁、`Selective-K2` 非对称早停、原子级 `DollarBudget` 与公平强基线单智能体 `run_strong_single_agent`；16/16 单元测试全通过）  
-**真实 API 实验总账**：`experiments/s1_m1_stability_20261129/results_summary/`（仓库内轻量级汇总与盲评包归档；本地完整阶段产物位于外部目录 `../benchmarks/results/s1-m1-stability-20261129/`；统一采用 `deepseek-flash` 非思考模式，五阶段合计 **6,687 次有效 HTTP 200 计费响应** + 9 次历史余额耗尽 HTTP 402，累计输入 72.41M tokens、输出 2.60M tokens、标准化峰值公式总计费 **\$7.295242 USD** = Phase 1–3 \$3.228952 + Phase 4 \$0.766764 + Phase 5 \$3.299526）  
-**独立模型审查与盲态源码审计**：研究全流程经过五轮 Codex（`gpt-6.2-sol` 与 `gpt-6.2-astra`）架构共设计与核账复审；Phase 3 的 P0（97 项）与 Exp 6B（23 项）经跨厂商 `gpt-6.2-astra` 盲审；Phase 4–5 在运行前封存 **MossOS 25 项仓库级缺陷根因基准（`23/25` 跨文件）**，并在解盲密钥物理隔离工作区之外的条件下完成 **Exp 7（83 项）+ Gate S-2 SC7 C 宏内核（113 项）+ Large-Scale L-1 MossOS 三臂增量（41 项）+ Large-Scale L-2 SC7 14 文件增量（95 项）合计 332 项** 逐行源码盲审与唯一根因归并，同步导出全部人工双盲复核包（HTML/CSV）。
+**日期**：2026-12-02  
+**分支与代码基线**：`agent` (`feat/description-audit-experiments`)  
+**核心实现模块**：`agent/src/oskernel_agent/audit/`（纯 Python 标准库实现，包含全仓静态索引 `FrozenRepoIndex`、`HostCartographer` 双层多视角发现单元构建器、非坍缩规范根因归并、`GapVerify` 跨范围证明义务解析与全仓完备普查证明、信息防火墙与两步规范证伪门禁、`Selective-K2` 非对称早停裁决、原子级 `DollarBudget` 预算控制及公平强基线单智能体 `run_strong_single_agent`；16/16 单元测试全通过）  
+**真实 API 实验总账**：`experiments/s1_m1_stability_20261129/results_summary/`（仓库内轻量级汇总与盲评包归档；本地完整阶段产物位于外部目录 `../benchmarks/results/s1-m1-stability-20261129/`；统一采用 `deepseek-flash` 非思考模式，合计 **6,687 次有效 HTTP 200 计费响应** + 9 次历史余额耗尽 HTTP 402，累计输入 72.41M tokens、输出 2.60M tokens、标准化峰值公式总计费 **\$7.295242 USD**）  
+**独立模型审查与盲态源码审计**：全套评测经过多轮独立架构与核账复审；Exp 4 全输出（97 项）与 Exp 6B（23 项）经跨厂商 `gpt-6.2-astra` 盲审；仓库级多子系统评估在运行前封存 **MossOS 25 项根因基准（`23/25` 跨文件）**，并在解盲密钥物理隔离工作区之外的条件下完成 **Exp 7（83 项）+ Gate S-2 SC7 C 宏内核（113 项）+ Large-Scale L-1 MossOS 三臂增量（41 项）+ Large-Scale L-2 SC7 14 文件增量（95 项）合计 332 项** 逐行源码盲审与唯一根因归并，同步导出全部人工双盲复核包（HTML/CSV）。
 
 ---
 
@@ -34,59 +34,73 @@
 
 ---
 
-## 一、研究动机与核心问题演变
+## 一、核心业务问题与系统设计目标
 
-本工作围绕导师提出的三大改进方向（确定性看全、重构 `S1`/`M1` 缺陷与优点集 + 插件化 `S2`/`S3`、以及解决多轮输出不稳定）经历了五阶段迭代深化：
-- **Phase 1（基础框架与固定池/端到端诊断）**：构建确定性覆盖分片、Sashiko 风格三份冻结 `.md` 指南、Reserved-Quota Slicer v2 与两阶段 `SC3` 引擎，完成 Exp 1–3；
-- **Phase 2（无混淆消融与同深度配对 `Dual-SC`）**：经 `gpt-6.2-astra` 事前审查，构建严格无混淆 Exp 2b、Slicer v2.1 历史上下文回放、同深度配对 Exp 4（`Direct-M3` vs `Dual-SC`）、2×2 交叉控制与 GCC 16.2.1 原生 SARIF Exp 5；
-- **Phase 3（PC 盲审驱动的 P0 全输出审计与 P1 `GapVerify` 架构革新）**：针对 PC 复审指出的两大关键矛盾——“Exp 4 缺乏全输出精度标签”与“阶段二全量重复投票既贵又降 Jaccard”——执行零成本 P0 全输出盲态源码审计与无残差分解，定位**范围–验证悖论**，进而设计并实证验证 **`GapVerify`（证据缺口驱动的跨范围解析 + 强制 M1 基线锚点 + 在线 `Adaptive-K2` 早停 + `DollarBudget` 硬预算熔断）**，并与公平同预算**自由探索单智能体**展开子系统迁移配对实测；
-- **Phase 4（面向仓库级全面漏洞发现的战略升级：`HostCartographer` 多视角发现单元 + 二跳 `GapVerify v2.1`）**：反思 Exp 6B 在 889 行 3 文件微切片上仅以 `6 vs 5` 小幅领先单智能体的根本原因——（1）水平连续切块（`sharding.py`）将跨文件 `Syscall → VFS → Pseudofs → TTY` 纵向契约、同级 Trait 实现对比与获取/释放生命周期对偶拆散（纵向共现率仅 `8.7%`），使阶段一无法首次提出局部看似正常的跨层缺陷；（2）无人工低预算枷锁的单会话强基线（`StrongSingleAgent`）在多文件子系统上虽能读完 >94% 代码行，但随历史上下文膨胀至 `101.9k tokens` 出现严重的**长上下文注意力稀释与过早满足（Premature Satisficing）**，仅挑出表层 `S1` 空桩而漏掉绝大部分 `S2`/`S3` 跨层安全与逻辑漏洞。融合 2025–2026 仓库级审计前沿（`RepoAudit` ICML'25、`IRIS` ICLR'25、`BugAuditor` USENIX Security'26、`SpecAuditor` IEEE S&P'26、`Sashiko` 2026）与 `gpt-6.2-astra` 架构共设计，将跨文件关系证据前移至阶段一（`HostCartographer`）并升级二跳跨阶段证据继承（`GapVerify v2.1`）；
-- **Phase 5（小范围门禁驱动的 `Multi-View v3.1→v3.4` 定向进化与跨语言三臂正面验证）**：严格落实“每次改进先小范围验证确证显著优于强单智能体与水平分片后，再推进大规模验证”的科研准则，通过 `Gate S-1`（14 难例）与 `Gate S-2`（`SC7` 6 文件 C 宏内核未见子系统 4 轮迭代）逐步攻克“残差奶酪孔洞碎片化”、“xv6 两行 C 函数头漏索引”、“巨型分派函数内候选误坍缩”、“全仓零释放不可证”与“阶段二票数开销偏高”五大深层问题，在 C（`SC7`）与 Rust（`MossOS` 18 文件 `5,792` 行）双语言三臂受控对比中均确立了对 `StrongSingleAgent` 与同验证器 `Horizontal Flat` 的显著双重领先。
+面向操作系统内核作品评审的自动化代码审计面临三项相互耦合的根本挑战：
+
+1. **多文件内核仓库的“阅读完备性”与“跨层关联性”矛盾**：自由探索式单智能体即便允许充分轮次读完几乎全部代码，也会随单会话上下文膨胀至十万级 Token 出现严重的注意力稀释与过早满足，遗漏大量深层缺陷；而简单的按单文件切块虽能压低上下文长度并保证行覆盖，却把跨文件的调用链、同级接口实现和获取/释放生命周期强行拆散，导致局部看似正常的跨层缺陷无法被首次发现。
+2. **评审业务聚焦与客观基线标定需求**：传统漏洞扫描主要面向局部内存/并发 bug（`S2`/`S3`），但内核作品评审同样高度关注大粒度功能缺口、空桩伪实现与评测特判捷径（`S1`），同时需要对照客观教学基线（如 xv6/rCore）向评委识别真正超越起步基线的工程亮点（`M1`），避免把常规基础功能或半成品误判为创新。
+3. **局部核验中的“范围–验证悖论”与“全仓不存在性”证明难题**：发现阶段必须控制每次投喂的代码范围以维持短上下文高敏感度，但核验阶段若被同样限制在局部文件内，就既无法核对仓内调用方的前置检查（产生误报），也无法证实跨文件消费者实现（漏判亮点）；对于“全局表从未释放条目”“结构体全仓缺少 `Drop` 清理”等全称缺席型缺陷，任何局部代码片段更无法自证“切片之外也不存在释放逻辑”。
+
+针对上述三项挑战，本系统采用**“宿主确定性静态制图与全仓取证 + 大模型短上下文多视角发现与隔离自一致裁决”**的分工架构，将全仓索引、跨文件关系拼装、全仓存在/缺席普查和引用行号校验全部交给零成本、100% 确定性的宿主程序完成，让大模型专注于短上下文内的语义发现与证据核验。
 
 ---
 
-## 二、系统架构与方法设计
+## 二、端到端系统架构与全流程机制设计
 
-### 2.1 `Multi-View + GapVerify v2.1` 整体流水线架构
+### 2.1 整体流水线架构（按执行顺序）
 
 ```mermaid
 flowchart LR
-    Repo["Frozen Kernel Checkout (Pinned SHA-256 Tree)"] --> Idx["Whole-Repo Lightweight Index (repo_index.py)"]
-    Idx --> Cart["Stage 0: HostCartographer Multi-View Units (Vertical + Peer Matrix + Lifecycle + 100% Residual)"]
-    Guides["Pinned Sashiko .md Guides (taxonomy / baseline / false_positive)"] --> S1LLM
+    Repo["冻结内核源码树 (SHA-256 锁定)"] --> Idx["前置基座: 全仓静态索引 FrozenRepoIndex (repo_index.py)"]
+    Guides["冻结零剧透领域指南 guides/*.md"] --> S1LLM
     Guides --> S2
 
-    Cart --> S1LLM["Stage 1B: Multi-View Recall-First Harvester (M=1 Structural Overlap, S1/S2/S3 + M1)"]
-    Repo --> S1Plg["Stage 1A: Deterministic Plugins (Built-in S1 + S2/S3 SARIF)"]
-    S1LLM --> Merge["Cross-View Canonical Root-Cause Deduplication (schema.py)"]
+    Idx --> Cart["Stage 0: HostCartographer 双层多视角单元\n(100% 整函数基础分片 + 纵向/同级/生命周期叠加层)"]
+    Cart --> S1LLM["Stage 1B: 召回优先疑点暂存采集 Harvester (T=0.0, S1-S3 + M1)"]
+    Repo --> S1Plg["Stage 1A: 确定性规则与 SARIF 插件 (plugins.py)"]
+
+    S1LLM --> Merge["规范根因归并 Canonical Merge\n(非坍缩分派函数保护 + Medoid 中心表述, schema.py)"]
     S1Plg --> Merge
 
-    Merge --> Gap["Stage 1.5: GapVerify v2.1 Resolver (Stage-1 Spans + 2-Hop Paired/Entry + Global/Trait Consumers)"]
+    Merge --> Gap["Stage 1.5: GapVerify 跨范围证明义务解析\n(保底配额切片 + 二跳调用/配对释放/基线锚点 + 宿主全仓普查证明)"]
     Idx --> Gap
-    Gap --> S2["Stage 2: Item-Isolated Adjudicator (Firewall + SHA-256 Span Gate + Live Adaptive-K2)"]
-    S2 --> Delivery["Delivery Report (Confirmed S1-S3 / Confirmed M1 / Split-Vote Triage)"]
+
+    Gap --> S2["Stage 2: 隔离独立裁决 Adjudicator\n(信息防火墙 + 两步规范证伪 + 缺符号一跳补片 + Selective-K2 非对称早停)"]
+    S2 --> Delivery["Stage 3: 四态分流交付报告\n(确认缺陷 / 确认亮点 / 分歧待人工复核 / 可折叠已反驳轨迹)"]
 ```
 
-### 2.2 关键技术贡献模块
+### 2.2 按流程顺序的核心技术模块
 
-1. **阶段零：确定性清单覆盖闭合分片**（[symbol_fallback.py](../../src/oskernel_agent/audit/symbol_fallback.py)、[sharding.py](../../src/oskernel_agent/audit/sharding.py)）：纯标准库 C/Rust 符号与调用图分片，提供选定清单内 100% 文件与代码行暴露的 SHA-256 账本（明确界定：保证宿主侧代码暴露闭合，不等同于模型深层语义理解或全仓发现）。
-2. **`S1`/`M1` 主检体系、插件化 `S2`/`S3` 与 Sashiko 冻结 `.md` 指南**（[taxonomy_guide.md](../../src/oskernel_agent/audit/guides/taxonomy_guide.md)、[baseline_knowledge.md](../../src/oskernel_agent/audit/guides/baseline_knowledge.md)、[false_positive_guide.md](../../src/oskernel_agent/audit/guides/false_positive_guide.md)、[plugins.py](../../src/oskernel_agent/audit/plugins.py)）：聚焦可观测行为缺口（`S1-A/B/C/D`）与结构化三元组优点（`M1-A/B/C/D`），支持原生 GCC 16.2.1 SARIF 2.1.0 导入与跨源去重。
-3. **Reserved-Quota 切片器 v2.1 与 `GapVerify` 跨范围义务解析器**（[slicer.py](../../src/oskernel_agent/audit/slicer.py)、[repo_index.py](../../src/oskernel_agent/audit/repo_index.py)）：
-   - **纯标准库全仓冻结索引（`FrozenRepoIndex`）**：严格限定在已锁定 SHA-256 的内核源码树内（禁止读取外部目录/符号链接逃逸/测试真值），0.38–2.85 秒构建全仓定义、调用方、Rust `impl`/trait、C/Rust 结构体字段引用（兼容 `ptr -> field` 空白语法）与 `#[cfg]`/`#[path]` 接线索引；
-   - **结构化证明义务解析（`build_obligation_gap_slice`）**：针对 S1 依次解析 *Caller-Precondition Gap*（全仓调用方前置校验）、*Sibling-Contract Gap*（同类型兄弟方法与 trait 契约）与 *Callee-Delegation Gap*（跨文件被调定义）；针对 M1 解析 *Cross-File Realization*（跨文件被调实现）、*Cross-File Field-Consumer*（结构体成员跨文件消费者，如 `tx_mutex_owned_previous` → `tx_mutex_put.c`）与 *Host Anti-Stub + Subsystem Tier-0 Baseline Anchor*（严格从 `baseline_knowledge.md` 动态提取，并显式保留 `no_applicable_baseline_in_guide` 退出口，防止强行杜撰基线）；
-   - **同等 Token 预算通用检索对照器（`build_generic_whole_repo_slice`）**：使用完全相同的底切片、额外行数预算（160 行）、基线锚点与校验器，仅将“义务驱动检索”替换为“全仓词法 IDF 检索”，以实现可证伪的架构消融。
-4. **在线 `Adaptive-K2` 早停与原子级 `DollarBudget` 硬预算门禁**（[adjudicator.py](../../src/oskernel_agent/audit/adjudicator.py)、[free_agent.py](../../src/oskernel_agent/audit/free_agent.py)）：
-   - **在线 `Adaptive-K2`**：对单项隔离复核依次派发预定第 1、2 票（`T=0.35`），若两票均有效通过源码引用门禁且裁决完全一致（含 `supported`/`contradicted`/`insufficient` 三种裁决），立即早停不再派发第 3 票，数学上严格等价三票多数派，并在数据结构中明确区分 `early_stopped_k2=True` 与 `execution_incomplete=True`；
-   - **原子级 `DollarBudget`**：派发前按官方峰值冷缓存单价（Flash \$0.30/1M in、\$1.20/1M out）预扣最坏负债，超限即熔断，超时未决保留预扣，杜绝超支与残缺静默降门槛。
-5. **Phase 4 仓库级多视角关系制图器（`HostCartographer`，[cartographer.py](../../src/oskernel_agent/audit/cartographer.py)）与二跳 `GapVerify v2.1`**：
-   - **四视图确定性发现单元（`build_multi_view_units`，零 LLM 制图成本）**：基于 `FrozenRepoIndex` 自动抽取并打包四类互补审计视图：`vertical_contract`（跨层系统调用→转发→后端调用链）、`peer_matrix`（受 `BugAuditor` 启发的同级 Trait/Ops 守卫/锁/错误码/空桩对比矩阵）、`lifecycle_coupling`（跨文件获取/释放对偶与共享字段耦合）与 `residual_coverage`（残差补齐保证 **100.00% 清单行暴露闭合**，18 文件切片行冗余仅 **`1.346×`**）；
-   - **二跳义务解析与跨阶段证据继承（`GapVerify v2.1`，[repo_index.py](../../src/oskernel_agent/audit/repo_index.py)）**：新增 `stage1_corroborating_spans`（无损继承阶段一跨文件佐证区间）、`s1_paired_2hop_callee`（配对释放二跳追入底层实现）、`s123_global_and_trait_consumers`（全局旁路表消费方与 Trait 包装分派调用方）及 `m1_entry_reachability_2hop`（系统调用入口与白名单辅助函数二跳可达性校验）；
-   - **无低预算枷锁的强单智能体基线（`run_strong_single_agent`，[free_agent.py](../../src/oskernel_agent/audit/free_agent.py)）**：最多 35–42 轮自然完结、共享 `query_relations` 关系查询接口、增量草稿箱与提交前未读覆盖及反证自查门禁。
-6. **Phase 5 `Multi-View v3.4` 整函数双层叠加、全仓缺席普查证明与 `Selective-K2` 非对称门禁**：
-   - **整函数基础层 + 跨文件关系叠加层（`clean_base_shards` Overlay，[cartographer.py](../../src/oskernel_agent/audit/cartographer.py)）**：保留 100% 完整的整函数水平基础分片负责单文件局部深挖（消除 `v2.1/v3.1` 中关系切片掏空局部代码导致的“瑞士奶酪”残差碎片化），在其上正交叠加 `vertical_contract`、`peer_matrix`（含 C 语言 `_read/_write/_open/_close/_ioctl/_stat` 同后缀操作族对比）与 `lifecycle_coupling`（含单边无释放全局孤儿表 `orphan_resources` 与持锁跨用户态页错误风险 `atomic_hazards`），并固定 Stage-1 `temperature=0.0` 确保 `Multi-View = Base ∪ Overlay` 对单文件基础发现具备严格下界保证；
-   - **`[patch.crates-io]` 本地补丁 crate 自动索引与两行 C 函数头解析（[repo_index.py](../../src/oskernel_agent/audit/repo_index.py)）**：自动纳入根 `Cargo.toml` 声明的一方本地补丁 crate（如 `vendor/axfs`、`vendor/starry-process`、`vendor/starry-signal`），同时支持 xv6/BSD/GNU 两行返回类型 C 函数定义解析（修复 `pipe.c` 等零函数漏检）；
-   - **宿主全仓完备缺席普查证明（Whole-Repo Absence & Reference Census Certificate，[repo_index.py](../../src/oskernel_agent/audit/repo_index.py)、[slicer.py](../../src/oskernel_agent/audit/slicer.py)）**：对“无 `Drop`/无 `remove` 释放”、“未发送 `SIGTTIN`/`SIGWINCH`”等全称缺席型主张，由宿主遍历 100% 索引源码生成确定性零命中/全引用普查证明及外层 `enclosing=impl ...` 归属标签，根除局部切片无法自证“全仓不存在”导致的 `insufficient` 误杀，并支持 `missing_symbol` 一跳按需补片；
-   - **非坍缩巨型分派函数规范归并（[schema.py](../../src/oskernel_agent/audit/schema.py)）与 `Selective-K2` 非对称早停（[adjudicator.py](../../src/oskernel_agent/audit/adjudicator.py)）**：禁止将 `fileread`/`handle_syscall` 等巨型分派函数内无行重叠的不同分支缺陷或跨行同子类 `S3` 缺陷错误合并；阶段二引入二步代码事实与 Linux/POSIX 规范前提（含德摩根条件取反核验）证伪门禁，且当第 1 票已给出有源码锚定依据的 `contradicted` 或不可补片 `insufficient` 时直接单票早停，仅对 `supported` 严格要求 `≥2` 票共识确认，节省 **>50%** 阶段二 API 调用。
+1. **前置基座：全仓确定性静态索引与零剧透冻结指南**（[repo_index.py](../../src/oskernel_agent/audit/repo_index.py)、[guides_loader.py](../../src/oskernel_agent/audit/guides_loader.py)、[taxonomy_guide.md](../../src/oskernel_agent/audit/guides/taxonomy_guide.md)、[baseline_knowledge.md](../../src/oskernel_agent/audit/guides/baseline_knowledge.md)、[false_positive_guide.md](../../src/oskernel_agent/audit/guides/false_positive_guide.md)）：
+   - **`FrozenRepoIndex` 全仓只读索引**：严格限定在已锁定 SHA-256 的目标内核源码树内（禁止符号链接逃逸和任何仓外访问），在 0.4–2.8 秒内完成 C/Rust 全部函数定义（兼容单行与两行返回类型 C 函数头）、调用方、Rust `impl`/Trait、结构体字段引用及 `#[cfg]`/`#[path]` 条件编译接线索引，并自动解析根 `Cargo.toml` 中 `[patch.crates-io]` 声明的一方本地补丁 crate（如 `vendor/axfs` 等）纳入索引。
+   - **Sashiko 风格三份冻结 `.md` 指南**：分别规范缺陷/亮点分类标准（`S1-A/B/C/D`、`M1-A/B/C/D`、`S2`/`S3`）、各赛道 Tier-0 教学基线及常见误报模式，严格不含任何仓库名、文件名或题目剧透，经 SHA-256 指纹固化。
+
+2. **阶段 0：双层无损多视角关系制图（`HostCartographer`）**（[cartographer.py](../../src/oskernel_agent/audit/cartographer.py)、[symbol_fallback.py](../../src/oskernel_agent/audit/symbol_fallback.py)、[sharding.py](../../src/oskernel_agent/audit/sharding.py)）：
+   - **整函数基础层（`clean_base_shards`）**：按完整函数边界打包全部目标清单代码，提供 100.0% 清单文件与代码行的确定性连续暴露账本，确保单文件局部逻辑能够完整审查、不被切碎。
+   - **三类零 LLM 成本跨文件关系叠加层**：在基础层之上正交叠加三类跨文件审计单元，使单次上下文始终保持在 ~15k tokens 以内且跨文件关键关系同框共现：
+     - **`vertical_contract`（纵向契约链）**：将外部入口（如系统调用 `sys_*`）→ 中间转发/分派层 → 底层后端实现同框交付，专门暴露参数/标志位丢失、错误码失配与后端空桩；
+     - **`peer_matrix`（同级实现对比矩阵）**：将同一 Rust Trait 或同后缀 C 操作族（`_read/_write/_open/_close/_ioctl/_stat` 等）的兄弟实现并排摆放，并由宿主预先汇总各成员的守卫数量、锁操作、错误码与空桩特征差异表；
+     - **`lifecycle_coupling`（生命周期对偶与专项高危单元）**：将跨文件资源获取与释放/`Drop` 路径配对同框，并自动注入宿主扫描出的“单边零释放全局孤儿容器（`orphan_resources`）”与“持自旋锁跨用户态拷贝风险（`atomic_hazards`）”。
+
+3. **阶段 1 与归并：双通道高召回采集与非坍缩规范根因去重**（[plugins.py](../../src/oskernel_agent/audit/plugins.py)、[harvester.py](../../src/oskernel_agent/audit/harvester.py)、[schema.py](../../src/oskernel_agent/audit/schema.py)）：
+   - **Stage 1A 确定性规则与 SARIF 插件**：内置评测路径硬编码检测（`S1-A`）、静态空桩检测（`S1-B/C`）与可选 `S2`/`S3` 规则，并支持标准 SARIF 2.1.0 接口导入外部静态分析器（如 GCC 16 `-fanalyzer`）产物。
+   - **Stage 1B 召回优先疑点暂存采集**：在每个多视角单元上以固定 `temperature=0.0` 执行召回优先扫描，模型可将跨文件待核实前提客观记入 `doubt_note` 并附上跨文件佐证行号区间，避免在信息未齐时过早放弃真实线索。
+   - **非坍缩规范根因归并**：按行区间重叠度与文本相似度跨视角、跨来源去重；严格要求缺陷合并存在真实行重叠或紧邻高度相似，禁止将大型分派函数（如 `fileread`/`handle_syscall`）内互不重叠的不同分支缺陷误合并，而文件级合并仅限架构整体优点（`M1`）；多轮模式下取语义中心表述（Medoid）抑制单次偶发措辞漂移。
+
+4. **阶段 1.5：跨范围证明义务解析与宿主全仓普查证明（`GapVerify`）**（[slicer.py](../../src/oskernel_agent/audit/slicer.py)、[repo_index.py](../../src/oskernel_agent/audit/repo_index.py)）：
+   - **保底配额底切片（Reserved-Quota Slicer）**：分别为目标函数、头文件宏定义（含混合大小写错误码宏）、跨文件被调函数与同文件配对函数预留独立行数配额，防止大文件中无关代码挤占关键上下文。
+   - **定向二跳证明义务解析（`build_obligation_gap_slice`）**：无损继承阶段一跨文件佐证区间，并按候选类别从 `FrozenRepoIndex` 精准拉取全仓调用方前置校验、同类型兄弟方法、配对释放的二跳底层实现、全局表/Trait 包装消费方、跨文件结构体字段消费者、入口白名单二跳可达性以及宿主静态反空桩检查与 Tier-0 基线对照锚点（配套提供同等行数预算的词法检索对照器 `build_generic_whole_repo_slice` 用于消融验证）。
+   - **宿主全仓完备缺席与引用普查证明（Whole-Repo Absence & Reference Census Certificate）**：针对“全局表从未移除”“某结构体全仓无 `Drop`”“某信号全仓未发送”等全称缺席型主张，由宿主遍历 100% 全仓索引生成确定性零命中/全引用普查证明及外层 `enclosing=impl ...` 归属标签，彻底消除局部切片无法自证“全仓不存在”造成的误杀。
+
+5. **阶段 2：信息防火墙、两步规范证伪与 `Selective-K2` 非对称早停裁决**（[adjudicator.py](../../src/oskernel_agent/audit/adjudicator.py)、[free_agent.py](../../src/oskernel_agent/audit/free_agent.py)）：
+   - **信息防火墙与对称源码举证门禁**：单项隔离（`batch_size=1`）裁决；对裁决员完全隐藏阶段一置信度、来源类型（LLM 还是插件）与前序投票；`supported` 与 `contradicted` 均必须提供宿主切片内经校验的精确行号区间，否则自动降级为 `insufficient`。
+   - **两步防误报规范证伪门禁**：裁决支持前强制完成两步核验——（a）核对 `enclosing=impl ...` 类型归属、函数职责边界与复杂条件分支的德摩根逻辑等价性；（b）严格区分“丢弃参数的真哑桩”与符合 Linux/POSIX 标准语义的正常行为。
+   - **缺符号一跳按需补片（`missing_symbol` Rescue）**：当第 1 票因切片外某个具体仓内符号而判 `insufficient` 并指明 `missing_symbol` 时，宿主自动从全仓索引追加该符号定义/引用（≤90 行）或全仓零命中证明后重投第 1 票。
+   - **`Selective-K2` 非对称早停与原子级 `DollarBudget`**：当第 1 票已给出有源码锚定依据的 `contradicted` 或补片后仍 `insufficient` 时立即单票早停，仅对进入正式报告的 `supported` 严格要求 `≥2` 票共识（两票一致即停，分歧时投第 3 票），节省 >50% 复核调用；每次请求前按原子级 `DollarBudget` 预扣最坏费用，超限即熔断并显式区分早停与执行未完成。
+
+6. **阶段 3：四态分流交付与评委报告渲染**（[report.py](../../src/oskernel_agent/audit/report.py)、[pipeline.py](../../src/oskernel_agent/audit/pipeline.py)）：
+   - 将所有候选按裁决结果严格分流渲染为结构化 `delivery.json` 与可交互评委 `report.html`：包括**100% 源码暴露覆盖账本**、**已确认缺陷区**（主检 `S1-A/B/C/D` 与辅助 `S2`/`S3`）、**已确认超基线优点区**（`M1` 明确列出能力与所超越基线）、**分歧与仓外依赖待人工复核队列（`needs_human_review`）**以及**可折叠已反驳审计轨迹（`refuted`，附反证行号）**。
 
 ---
 

@@ -9,12 +9,12 @@
 - 停止条件：本次修复相关测试通过，必要的免费端到端演练通过，已知重大问题已修复或被明确隔离，复用/补跑来源可追溯。达到后交付，不继续扩展非必要功能。
 - 研究成果与总索引：`docs/research/README.md`（主成果报告：`docs/research/s1-m1-dual-self-consistency-2026-11-29.md`）。
 
-## Workspace layout (organized 2026-12-07)
+## Workspace layout
 
 - `agent/` — Main repository (`src/oskernel_agent/`, `tests/`, `docs/research/`, `experiments/s1_m1_stability_20261129/`).
 - `../benchmarks/kernels/` — 6 frozen C/Rust OS kernel source trees (`sc7`, `mossos`, `freertos`, `contiki_ng`, `chibios`, `threadx`; keep `mossos/vendor/` intact for `[patch.crates-io]` indexing).
 - `../benchmarks/fixtures/` — Lightweight regression fixtures (`dev-proto-host-sliced-review-20261127`, `dev-proto-branch-holdout-freertos-20261127`).
-- `../benchmarks/results/s1-m1-stability-20261129/` — Cleaned Phase 1–5 formal summaries, stage results, ledgers, blind-audit packets, and judge HTML reports.
+- `../benchmarks/results/s1-m1-stability-20261129/` — Formal benchmark summaries, stage results, ledgers, blind-audit packets, and judge HTML reports.
 - `../env_config/` — Python `venv-pip-freeze.txt`, `versions.txt`, and OpenCode config snapshots.
 
 ## Tests

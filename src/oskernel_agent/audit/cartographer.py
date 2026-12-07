@@ -1,24 +1,26 @@
 """Host Static Cartographer: Typed Relational Graph & Multi-View Discovery Unit Builder.
 
-Implements zero-LLM-cost structural cartography over a frozen C/Rust kernel checkout to
-move cross-file evidence into Stage-1 *candidate discovery* (solving horizontal shard
-splitting where entrypoints, VFS/ops dispatchers, and backend implementations land in
-separate contexts).
+Implements zero-LLM-cost structural cartography over a frozen C/Rust kernel checkout so
+Stage-1 candidate discovery receives both intact whole-function coverage and cross-file
+relational context in bounded short prompts.
 
-Constructs four complementary, 100%-coverage-guaranteed discovery unit types:
-  1. `vertical_contract`: External entrypoint / syscall -> intermediate dispatcher /
-     forwarding -> concrete backend implementation(s), co-delivered in one prompt.
-  2. `peer_matrix` (BugAuditor-inspired): Side-by-side comparison of sibling `impl Trait`
-     methods or C ops-table / subsystem peer handlers, paired with a host-synthesized
-     structural signature matrix highlighting guard/return/error divergences.
-  3. `lifecycle_coupling`: Resource/state acquisition, registration, or lock paired with
-     its release, `Drop`, close, or error-unwind path linked by shared owner type or field.
-  4. `residual_coverage`: Packs all remaining manifest lines by whole function/declaration
-     (splitting oversized functions cleanly with outer signature context) so the union of
-     outbound slices achieves 100.0% deterministic manifest line coverage.
+Constructs a two-layer, 100%-coverage-guaranteed discovery unit suite:
+  - Base Layer (`clean_base_shards`): Intact whole-function horizontal shards providing
+    100.0% deterministic manifest line exposure for thorough single-file inspection
+    (with an optional `residual_coverage` packing mode when base shards are omitted).
+  - Relational Overlay Layer (zero LLM cost):
+      1. `vertical_contract`: External entrypoint / syscall -> intermediate dispatcher /
+         forwarding -> concrete backend implementation(s), co-delivered in one prompt.
+      2. `peer_matrix`: Side-by-side comparison of sibling `impl Trait` methods or C
+         subsystem operation handlers, paired with a host-synthesized structural matrix
+         highlighting guard/lock/return/error/stub divergences.
+      3. `lifecycle_coupling`: Resource/state acquisition, registration, or lock paired
+         with its release, `Drop`, close, or error-unwind path linked by shared owner type
+         or field, plus one-sided zero-release global containers and lock-across-user-copy
+         hazards.
 
-Also exposes `query_relations(...)` so the Strong Single-Agent baseline can query the
-exact same free relational index on demand.
+Also exposes `query_relations(...)` so a single-agent baseline can query the exact same
+free relational index on demand.
 """
 from __future__ import annotations
 
@@ -654,9 +656,9 @@ class HostCartographer:
                 lc_added += 1
 
         # 4. Base/Residual Coverage Layer:
-        # When `clean_base_shards` is provided (Multi-View v3.2), preserve 100% intact whole-function
-        # base shards (eliminating Swiss-cheese hole fragmentation and multi-file crowding) while
-        # tagging the relational units above as focused cross-file overlays!
+        # When `clean_base_shards` is provided, keep 100% intact whole-function base shards
+        # for thorough single-file inspection while tagging the relational units above as
+        # focused cross-file overlays.
         if clean_base_shards is not None:
             overlay_prefix = (
                 "【跨文件关系叠加专项指令：单文件常规局部问题已由基础全函数分片独立负责；"
