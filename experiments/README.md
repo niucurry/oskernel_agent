@@ -1,26 +1,31 @@
-# 实验脚本与验证结果归档
+# 实验脚本目录
 
-本目录汇总围绕 OS 代码描述系统与可核验评价闭环开展的核心实验脚本、配置清单与验证结果摘要（已排除私有凭据、虚拟环境、大体积运行缓存及过时/偏离主线的元复算脚本）：
+本目录保留当前主线研究——**面向操作系统内核评审的多视角关系制图、覆盖闭合与跨范围自一致审计（Phase 1–5）**的完整实验驱动、基准清单与离线复核脚本（早期 2026-10 至 2026-11 的 14 个阶段性验证脚本目录已清理，其有效结论已浓缩保存于 [docs/research/README.md](../docs/research/README.md) 与 [early-experiments-synthesis-2026-10-to-11.md](../docs/research/early-experiments-synthesis-2026-10-to-11.md)）。
 
-## 一、核心机制验收与离线探针
+## `s1_m1_stability_20261129/` 脚本清单
 
-- `description_research/`：描述系统前期机理实验与生产基线诊断（接口注册取证、职责预算、名称先验污染控制、RepoDoc 提取器核对、代数解释预检、生产基线探测、真实 OpenCode/MCP 运行时诊断、系统提示传递对照）。
-- `read_audit_validation_20261011/`：第一步源码读取记录、自动补读与 Canary 访问审计验证产物（参见 [read-audit-2026-10-11.md](../docs/research/read-audit-2026-10-11.md)）。
-- `claim_review_validation_20261012/`：第二步关键结论独立复核与有限修订验证产物（参见 [claim-review-2026-10-12.md](../docs/research/claim-review-2026-10-12.md)）。
-- `evidence_plan_validation_20261013/`：评价项必要证据清单与漏读自动补齐对照实验产物（参见 [evidence-plan-2026-10-13.md](../docs/research/evidence-plan-2026-10-13.md)）。
-- `assertions_validation_20261013/`：按评价项生成带范围事实断言、来源核对与注入错误计数修订实验产物（参见 [evaluation-assertions-2026-10-13.md](../docs/research/evaluation-assertions-2026-10-13.md)）。
-- `recall_probe_20261029/`：报告后源码上下文保留与多模型无工具召回探针实验脚本、各运行评测结果及汇总分析（参见 [recall-paired-2026-11-19.md](../docs/research/recall-paired-2026-11-19.md)、[recall-length-2026-11-20.md](../docs/research/recall-length-2026-11-20.md)）。
-- `recall_integration_20261101/`：生产 SUBSYS/VERDICT 报告后保留与召回核对集成验收配置与脚本（参见 [recall-check-2026-11-01.md](../docs/research/recall-check-2026-11-01.md)）。
+| 文件 | 用途 |
+|---|---|
+| [catalog.py](s1_m1_stability_20261129/catalog.py) | 6 个真实 C/Rust 内核（SC7、MossOS、FreeRTOS、Contiki-NG、ChibiOS、ThreadX）路径映射与事前登记基准清单（指向 `../benchmarks/kernels/`） |
+| [run_experiments.py](s1_m1_stability_20261129/run_experiments.py) | Phase 1 实验驱动（Exp 1 历史 20 项切片器回归、Exp 2 30 项跨核固定池、Exp 3 端到端多轮稳定性） |
+| [run_phase2_experiments.py](s1_m1_stability_20261129/run_phase2_experiments.py) | Phase 2 无混淆消融驱动（Exp 2b `.md` 指南消融、Exp 4 配对同深度与 2×2 交叉控制、Slicer v2.1 回放、Exp 5 SARIF/内置插件门禁） |
+| [p0_blind_audit.py](s1_m1_stability_20261129/p0_blind_audit.py) | Phase 3 P0 盲评包生成（HTML/CSV/JSON）与解盲计分工具 |
+| [p0_exact_occurrence_audit.py](s1_m1_stability_20261129/p0_exact_occurrence_audit.py) | Phase 3 P0 零费用精确发生级离线重算与双匹配器敏感性审计（零重构残差） |
+| [offline_reanalysis.py](s1_m1_stability_20261129/offline_reanalysis.py) | Exp 1–3 零费用离线统计重算脚本 |
+| [run_phase3_gapverify.py](s1_m1_stability_20261129/run_phase3_gapverify.py) | Phase 3 `GapVerify` + 在线 `Adaptive-K2` 实测驱动（Exp 6A、Diag7 因果回放与 Exp 6B MossOS 子系统迁移） |
+| [run_phase4_multiview_pilot.py](s1_m1_stability_20261129/run_phase4_multiview_pilot.py) | Phase 4 仓库级多视角制图先导实验（Exp 7：MossOS 18 文件 5,792 行 `StrongSingleAgent` vs `Multi-View v2`） |
+| [run_phase5_v3_experiments.py](s1_m1_stability_20261129/run_phase5_v3_experiments.py) | Phase 5 `Multi-View v3.1→v3.4` 小到大双语闭环三臂验证驱动（`Gate S-1/S-2` + `Large-Scale L-1` MossOS + `Large-Scale L-2` SC7 14 文件） |
+| [results_summary/](s1_m1_stability_20261129/results_summary/) | 仓库内归档的 Phase 1–5 核心汇总 JSON、财务总账、人工盲评包（HTML/CSV）、评委报告与 `dev12` 账本（42 个文件，共约 1.92 MB，不含大体积内核源码与原始请求流） |
 
-## 二、隔离执行与跨内核家族基线
+## 零 API 费用自检
 
-- `execution_validation_20261114/`：SC7 固定睡眠锁场景的隔离执行、版本冻结与短路边界反例复现（参见 [execution-validation-2026-11-14.md](../docs/research/execution-validation-2026-11-14.md)、[execution-integration-2026-11-14.md](../docs/research/execution-integration-2026-11-14.md)）。
-- `claim_execution_20261116/`：SC7 同一历史报告全部 6 条普通结论的 12 个条件化执行场景及未验证范围（参见 [claim-execution-2026-11-16.md](../docs/research/claim-execution-2026-11-16.md)）。
-- `freertos_posix_20261117/`：FreeRTOS V11.1.0 原生 POSIX 端口开发验证、三组 Canary 编译等价性对照与 GCC `-E` 编译视图索引原型（参见 [freertos-execution-2026-11-17.md](../docs/research/freertos-execution-2026-11-17.md)）。
-- `freertos_pilot_20261117/`：FreeRTOS 8 题开发先导、公开输入、三臂冻结运行器与本地 OpenCode 演练（参见 [freertos-report-2026-11-18.md](../docs/research/freertos-report-2026-11-18.md)）。
-- `threadx_execution_20261119/`：Eclipse ThreadX v6.4.1 Linux/GNU 移植的 8 项前瞻性有限断言执行与双人盲审包导出（参见 [threadx-execution-2026-11-19.md](../docs/research/threadx-execution-2026-11-19.md)）。
-- `contiki_native_20261120/`：Contiki-NG v4.9 候选留出家族的 8 项事前登记断言执行与同预算源码覆盖对比（参见 [contiki-execution-2026-11-20.md](../docs/research/contiki-execution-2026-11-20.md)）。
+```bash
+# 运行 S1/M1 多视角审计子系统全部 16 项纯标准库单测（含 FreeRTOS 回归夹具）
+PYTHONPATH=src python3 -m unittest tests/test_s1_m1_audit.py -v
 
-## 三、最新推进计划
+# 运行零费用离线重算验证（读取 ../benchmarks/results/s1-m1-stability-20261129/）
+PYTHONPATH=src:experiments/s1_m1_stability_20261129 python3 experiments/s1_m1_stability_20261129/offline_reanalysis.py
+PYTHONPATH=src:experiments/s1_m1_stability_20261129 python3 experiments/s1_m1_stability_20261129/p0_exact_occurrence_audit.py
+```
 
-后续架构演进与核心实证矩阵以 [action-plan-and-prompt-2026-11-23.md](../docs/research/action-plan-and-prompt-2026-11-23.md) 为准。
+详细研究报告与全实验汇总见 [docs/research/s1-m1-dual-self-consistency-2026-11-29.md](../docs/research/s1-m1-dual-self-consistency-2026-11-29.md)。

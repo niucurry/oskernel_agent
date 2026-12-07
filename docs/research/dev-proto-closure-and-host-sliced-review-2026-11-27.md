@@ -1,6 +1,6 @@
 # 开发原型封版与宿主切片复核实验记录（2026-11-27）
 
-> **归档与口径声明**：全部冻结归档目录均保持只读未改、原 SHA-256 哈希与冻结成绩不变。本文严格区分：
+> **归档与口径声明**：全部冻结归档目录在实验与复核阶段均保持只读未改、原 SHA-256 哈希与冻结成绩不变（仓库整理时已清理 3.9 GB 的历史 Study-07b/dev-proto 原始运行归档，保留了两条宿主切片回归夹具于 `benchmarks/fixtures/`）。本文严格区分：
 > 1. **已封版开发基线**：补盲精简增量输出 + 连续范围合并 + 阶段请求预算上限 + 搜索命中与实读分离调度修正；
 > 2. **固定 12 条归档发现宿主切片批量复核诊断**（开发标签均为运行前对照冻结源码核定，非多人双盲专家裁决）；
 > 3. **开放发现复核分支结果状态接入与零费用回放**；
@@ -19,7 +19,7 @@
 | `dev-proto-closure-capped-20261127` | `775fe0514e2ac300f4fb98dd43e66a6b47df08a3e2f78b5d908acf3f4657e807` | `mossos_rust`（加每轮 `max_requests=9`, `reserve=2`） | `6/6` | **`0/4`** *(开放目标读取 2/4)* | \$0.05104 *(vs \$0.05248)* | 下游 32 *(+9=41/60)*；三轮实际 5/4/4，`wrapup_injected=0`, `hard_blocked=0` | 上限机制通过单测但在本次运行未触发；暴露『仅通过 search 命中 1–2 行的文件被计为已探索，导致被逐出第 2 轮补盲队列』。 |
 | **`dev-proto-closure-searchfix-20261127`（已封版基线）** | `224fb94673f92715197d41e94a95f8ac46814a2ba3794ae82238df1275e7ca1b` | `mossos_rust`（修复仅 search 文件仍作盲区，减除已实读区间） | **`6/6`** | **`1/4`** *(开放目标读取 3/4；函数 86.2% / 行 83.47%)* | **\$0.04392** *(-16.3% vs \$0.05248)*；**合算 \$0.05955** *(-12.6% vs \$0.06810)* | 下游 32 *(+9=41/60)*；三轮实际 5/4/4，`wrapup_injected=0`, `hard_blocked=0` | 全流程峰值上下文从 41,964 降至 **35,276 (-15.9%)**（仅下游峰值 31,240, -25.6%）。 |
 
-**归因边界与诚实披露（摘自 [analysis-searchfix-review-20261127](file:///home/niu/agent-repo-recall-20261123/analysis-searchfix-review-20261127/review.json)）**：
+**归因边界与诚实披露（摘自历史复核文件 `analysis-searchfix-review-20261127/review.json`，原始大体积归档已清理）**：
 - 该开发样本上两项主评分与 Study-07b 持平（命题 6/6、自动开放命中 1/4），下游与合算费用下降，但**未证明整体开放发现精度持平**（被工具复核错误放行的 `timer.rs` 两条发现属模型误判，另 `Socket::nonblocking` 仅见 `.unwrap()` 不足以证明后端错误可达、`File::read` 标题与 `read.is_ok()` 矛盾）。
 - 本次实测未触发 `wrapup_injected`、`hard_blocked` 或 `search_only_or_sparse_files` 降级分支（均为 0），节省是对整版运行轨迹的观测，不能因果归因于单个未触发守卫。
 - **工程封版决定**：冻结当前补盲调度、delta 输出与预算约束版本，不再继续微调补盲策略。
@@ -28,7 +28,7 @@
 
 ## 二、固定 12 条归档发现的宿主切片批量复核诊断（`host_sliced_review.py`）
 
-为在不修改原工具复核和冻结归档的前提下验证「宿主静态提取封装函数 + 调用方/被调方/同文件同伴/宏与仓外依赖提示 + 无工具批量复核」对降低开放发现误报放行的效果，从 5 个家族冻结归档抽取 **12 条多语言样本**（8 C + 4 Rust，5 `supported` / 5 `contradicted` / 2 `insufficient`），于运行前对照冻结源码逐条核定开发标签（[adjudication_ledger.json](file:///home/niu/agent-repo-recall-20261123/dev-proto-host-sliced-review-20261127/gold/adjudication_ledger.json)）。
+为在不修改原工具复核和冻结归档的前提下验证「宿主静态提取封装函数 + 调用方/被调方/同文件同伴/宏与仓外依赖提示 + 无工具批量复核」对降低开放发现误报放行的效果，从 5 个家族冻结归档抽取 **12 条多语言样本**（8 C + 4 Rust，5 `supported` / 5 `contradicted` / 2 `insufficient`），于运行前对照冻结源码逐条核定开发标签（[adjudication_ledger.json](../../experiments/s1_m1_stability_20261129/results_summary/dev12_adjudication_ledger.json)）。
 
 - 冻结目录：`dev-proto-host-sliced-review-20261127`（`proposal_sha256=fdc65ffaff6302fafa672ca5d1208c78d36d72b0fd164495a427dd3ed91029dd`，`implementation_sha256=c7ce6310313f9ea79870e2643c9ef957dc2a6a6e4aa449e982139935a4a9261d`）
 - 执行条件：`deepseek-flash`（`thinking: disabled`），4 个批次（每批 3 条），无工具调用；严格记录 `evidence_source="host_supplied_source_slices"` 与 `tool_read_audit=null`，引用通过独立 `check_host_slice_span` 校验（29/29 有效，0 报错、0 降级）。
