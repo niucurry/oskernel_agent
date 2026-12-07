@@ -1,0 +1,73 @@
+{
+  "experiment": "exp5_sarif_interface_and_authentic_builtin_gate",
+  "synthetic_sarif_interface_verified": true,
+  "synthetic_imported_classes": {
+    "k-sc7-sock-s2": "S2",
+    "k-sc7-futex-s3": "S3"
+  },
+  "cross_source_dedup_verified_sources": 2,
+  "plugin_collection_counts_sc7": {
+    "builtin_s2_s3_static": 1,
+    "synthetic_c_fixture_tool": 2
+  },
+  "gcc_16_native_sarif_imported_count": 3,
+  "gcc_16_native_sarif_samples": [
+    {
+      "location": "kernel/socket.c:70-70",
+      "rule": "-Wunused-parameter",
+      "title": "[GNU C23/-Wunused-parameter] 未使用的参数‘addrlen’"
+    },
+    {
+      "location": "kernel/slab_common.c:121-121",
+      "rule": "-Wunused-parameter",
+      "title": "[GNU C23/-Wunused-parameter] 未使用的参数‘object_size’"
+    },
+    {
+      "location": "kernel/string.c:205-205",
+      "rule": "-Wunused-parameter",
+      "title": "[GNU C23/-Wunused-parameter] 未使用的参数‘_’"
+    }
+  ],
+  "authentic_builtin_s2s3_gate_results": [
+    {
+      "item_id": "bi-01",
+      "family": "sc7",
+      "location": "kernel/socket.c:70-86",
+      "title": "memcpy/memmove 疑似对指针形参再次取地址",
+      "vote_counts": {
+        "supported": 3,
+        "contradicted": 0,
+        "insufficient": 0
+      },
+      "majority": "supported",
+      "reason": "sock_bind 的形参 addr 类型为 struct sockaddr_in *（指针），但第 83 行调用 memmove 时传入的是 &addr（即指针变量自身的栈地址），而非 addr 本身。memmove 实现（kernel/string.c:64-89）按字节从 "
+    },
+    {
+      "item_id": "bi-02",
+      "family": "mossos",
+      "location": "kernel/src/mm/access.rs:164-171",
+      "title": "用户态长度直接传入 Layout::array(...).unwrap() 存在内核 panic 风险",
+      "vote_counts": {
+        "supported": 0,
+        "contradicted": 0,
+        "insufficient": 3
+      },
+      "majority": "insufficient",
+      "reason": "切片仅显示 get_as_mut_slice 对 len 直接调用 Layout::array::<T>(len).unwrap()，但无法确认 len 是否可由用户态任意控制到溢出 Layout 的程度：唯一可见调用方 bpf.rs:56-59 传入的是 data.len()（"
+    },
+    {
+      "item_id": "bi-03",
+      "family": "mossos",
+      "location": "kernel/src/mm/access.rs:226-233",
+      "title": "用户态长度直接传入 Layout::array(...).unwrap() 存在内核 panic 风险",
+      "vote_counts": {
+        "supported": 0,
+        "contradicted": 0,
+        "insufficient": 3
+      },
+      "majority": "insufficient",
+      "reason": "切片仅显示 get_as_slice 内 Layout::array::<T>(len).unwrap()，但无法确认 len 是否可由用户态任意控制到溢出 Layout 的程度：调用方 bpf.rs 中 len 来自 self.key_size/value_size（u32 字"
+    }
+  ],
+  "total_usd": 0.004956
+}

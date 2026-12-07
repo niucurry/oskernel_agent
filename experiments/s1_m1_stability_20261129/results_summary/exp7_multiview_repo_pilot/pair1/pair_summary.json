@@ -1,0 +1,131 @@
+{
+  "pair": 1,
+  "arm_order": [
+    "strong_single_agent",
+    "multiview_v2"
+  ],
+  "manifest_files_count": 18,
+  "manifest_total_lines": 5792,
+  "arms": {
+    "strong_single_agent": {
+      "arm": "strong_single_agent_with_index",
+      "submitted_cleanly": true,
+      "truncated_by_safety_fuse": false,
+      "stop_reason": "submitted_report",
+      "turns_executed": 24,
+      "coverage": {
+        "manifest_lines_total": 5792,
+        "manifest_lines_delivered": 5479,
+        "manifest_line_coverage": 0.946,
+        "manifest_files_touched": 18,
+        "manifest_files_total": 18,
+        "per_manifest_file_delivered": {
+          "kernel/src/syscall/mod.rs": 802,
+          "kernel/src/syscall/fs/ctl.rs": 1317,
+          "kernel/src/file/mod.rs": 399,
+          "kernel/src/file/fs.rs": 500,
+          "kernel/src/pseudofs/mod.rs": 127,
+          "kernel/src/pseudofs/device.rs": 169,
+          "kernel/src/pseudofs/dir.rs": 200,
+          "kernel/src/pseudofs/fs.rs": 175,
+          "kernel/src/pseudofs/dev/mod.rs": 369,
+          "kernel/src/pseudofs/dev/tty/mod.rs": 245,
+          "kernel/src/pseudofs/dev/tty/ntty.rs": 60,
+          "kernel/src/pseudofs/dev/tty/ptm.rs": 43,
+          "kernel/src/pseudofs/dev/tty/pts.rs": 51,
+          "kernel/src/pseudofs/dev/tty/pty.rs": 86,
+          "kernel/src/pseudofs/dev/tty/terminal/job.rs": 98,
+          "kernel/src/pseudofs/dev/tty/terminal/ldisc.rs": 598,
+          "kernel/src/pseudofs/dev/tty/terminal/mod.rs": 47,
+          "kernel/src/pseudofs/dev/tty/terminal/termios.rs": 193
+        },
+        "per_manifest_file_total": {
+          "kernel/src/syscall/mod.rs": 902,
+          "kernel/src/syscall/fs/ctl.rs": 1467,
+          "kernel/src/file/mod.rs": 452,
+          "kernel/src/file/fs.rs": 500,
+          "kernel/src/pseudofs/mod.rs": 127,
+          "kernel/src/pseudofs/device.rs": 169,
+          "kernel/src/pseudofs/dir.rs": 210,
+          "kernel/src/pseudofs/fs.rs": 175,
+          "kernel/src/pseudofs/dev/mod.rs": 369,
+          "kernel/src/pseudofs/dev/tty/mod.rs": 245,
+          "kernel/src/pseudofs/dev/tty/ntty.rs": 60,
+          "kernel/src/pseudofs/dev/tty/ptm.rs": 43,
+          "kernel/src/pseudofs/dev/tty/pts.rs": 51,
+          "kernel/src/pseudofs/dev/tty/pty.rs": 86,
+          "kernel/src/pseudofs/dev/tty/terminal/job.rs": 98,
+          "kernel/src/pseudofs/dev/tty/terminal/ldisc.rs": 598,
+          "kernel/src/pseudofs/dev/tty/terminal/mod.rs": 47,
+          "kernel/src/pseudofs/dev/tty/terminal/termios.rs": 193
+        },
+        "external_verification_files_read": [
+          "kernel/src/pseudofs/file.rs",
+          "kernel/src/syscall/fs/io.rs"
+        ],
+        "external_verification_lines_delivered": 201
+      },
+      "emitted_total": 18,
+      "emitted_defects_s1s2s3": 13,
+      "emitted_merits_m1": 5,
+      "egress": {
+        "requests": 24,
+        "known_usage_requests": 24,
+        "unknown_usage_requests": 0,
+        "prompt_cache_hit_tokens": 1497088,
+        "prompt_cache_miss_tokens": 90727,
+        "prompt_tokens_total": 1587815,
+        "completion_tokens_total": 12546,
+        "total_tokens": 1600361,
+        "peak_prompt_tokens": 101903,
+        "usd": 0.051256
+      },
+      "peak_formula_usd": 0.051256,
+      "wall_seconds": 409.25,
+      "cny_before": 2.55,
+      "cny_after": 2.43,
+      "actual_billed_cny": 0.12
+    },
+    "multiview_v2": {
+      "arm": "multiview_v2",
+      "all_stage1_completed": true,
+      "all_stage2_completed": true,
+      "discovery_units_count": 18,
+      "stage1_merged_pool_count": 158,
+      "early_stopped_k2_items": 135,
+      "saved_votes_k2": 135,
+      "emitted_total": 44,
+      "emitted_defects_s1s2s3": 37,
+      "emitted_merits_m1": 7,
+      "stage1_egress": {
+        "requests": 18,
+        "known_usage_requests": 18,
+        "unknown_usage_requests": 0,
+        "prompt_cache_hit_tokens": 59392,
+        "prompt_cache_miss_tokens": 141287,
+        "prompt_tokens_total": 200679,
+        "completion_tokens_total": 39071,
+        "total_tokens": 239750,
+        "peak_prompt_tokens": 15802,
+        "usd": 0.089628
+      },
+      "stage2_egress": {
+        "requests": 339,
+        "known_usage_requests": 339,
+        "unknown_usage_requests": 0,
+        "prompt_cache_hit_tokens": 2404716,
+        "prompt_cache_miss_tokens": 764954,
+        "prompt_tokens_total": 3169670,
+        "completion_tokens_total": 77297,
+        "total_tokens": 3246967,
+        "peak_prompt_tokens": 12609,
+        "usd": 0.336671
+      },
+      "peak_formula_usd": 0.426299,
+      "wall_seconds": 1010.98,
+      "cny_before": 1.43,
+      "cny_after": 0.2,
+      "actual_billed_cny": 1.23
+    }
+  }
+}

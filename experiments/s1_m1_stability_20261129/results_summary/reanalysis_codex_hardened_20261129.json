@@ -1,0 +1,1416 @@
+{
+  "schema": "codex_hardened_offline_reanalysis_v1",
+  "exp1_freertos_adaptive_k_per_trial": [
+    2.5,
+    2.25,
+    2.375
+  ],
+  "exp1_freertos_adaptive_k_3trial_mean": 2.375,
+  "exp3_hardened": {
+    "sc7_all5_complete": {
+      "label": "SC7 (5/5 complete runs)",
+      "family": "sc7",
+      "rep_indices": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "stage2_vote_count_histogram": {
+        "3": 154
+      },
+      "stage2_incomplete_items": 0,
+      "direct_m1": {
+        "runs": 5,
+        "s1_pooled_recall": {
+          "hits": 20,
+          "total": 20,
+          "rate": 1.0
+        },
+        "m1_pooled_recall": {
+          "hits": 4,
+          "total": 10,
+          "rate": 0.4
+        },
+        "hard_negative_total_triggers": 0,
+        "hard_negative_mean_per_run": 0.0,
+        "mean_s1_emitted": 12.8,
+        "mean_m1_emitted": 2.4,
+        "jaccard_s1": 0.911,
+        "jaccard_s1_empty_empty": 0,
+        "jaccard_m1": 0.4,
+        "jaccard_all": 0.7959
+      },
+      "stage1_m1_pool": {
+        "runs": 5,
+        "s1_pooled_recall": {
+          "hits": 20,
+          "total": 20,
+          "rate": 1.0
+        },
+        "m1_pooled_recall": {
+          "hits": 8,
+          "total": 10,
+          "rate": 0.8
+        },
+        "hard_negative_total_triggers": 0,
+        "hard_negative_mean_per_run": 0.0,
+        "mean_s1_emitted": 23.2,
+        "mean_m1_emitted": 7.6,
+        "jaccard_s1": 0.6889,
+        "jaccard_s1_empty_empty": 0,
+        "jaccard_m1": 0.5977,
+        "jaccard_all": 0.6636
+      },
+      "twostage_k1_paired": {
+        "runs": 5,
+        "s1_pooled_recall": {
+          "hits": 20,
+          "total": 20,
+          "rate": 1.0
+        },
+        "m1_pooled_recall": {
+          "hits": 3,
+          "total": 10,
+          "rate": 0.3
+        },
+        "hard_negative_total_triggers": 0,
+        "hard_negative_mean_per_run": 0.0,
+        "mean_s1_emitted": 16.2,
+        "mean_m1_emitted": 4.0,
+        "jaccard_s1": 0.6528,
+        "jaccard_s1_empty_empty": 0,
+        "jaccard_m1": 0.3228,
+        "jaccard_all": 0.5675
+      },
+      "twostage_sc3_majority": {
+        "runs": 5,
+        "s1_pooled_recall": {
+          "hits": 20,
+          "total": 20,
+          "rate": 1.0
+        },
+        "m1_pooled_recall": {
+          "hits": 3,
+          "total": 10,
+          "rate": 0.3
+        },
+        "hard_negative_total_triggers": 0,
+        "hard_negative_mean_per_run": 0.0,
+        "mean_s1_emitted": 15.6,
+        "mean_m1_emitted": 3.8,
+        "jaccard_s1": 0.6696,
+        "jaccard_s1_empty_empty": 0,
+        "jaccard_m1": 0.3391,
+        "jaccard_all": 0.5849,
+        "mean_human_review_items": 6.4
+      },
+      "twostage_sc3_strict": {
+        "runs": 5,
+        "s1_pooled_recall": {
+          "hits": 20,
+          "total": 20,
+          "rate": 1.0
+        },
+        "m1_pooled_recall": {
+          "hits": 3,
+          "total": 10,
+          "rate": 0.3
+        },
+        "hard_negative_total_triggers": 0,
+        "hard_negative_mean_per_run": 0.0,
+        "mean_s1_emitted": 15.0,
+        "mean_m1_emitted": 3.6,
+        "jaccard_s1": 0.6955,
+        "jaccard_s1_empty_empty": 0,
+        "jaccard_m1": 0.3625,
+        "jaccard_all": 0.6136,
+        "mean_human_review_items": 8.0
+      },
+      "conditional_cross_run_agreement_on_shared": {
+        "pairs": 10,
+        "mean_shared_candidates": 24.5,
+        "k1_mean": 0.7773,
+        "sc3_majority_mean": 0.7864,
+        "delta_pp": 0.92
+      },
+      "offline_m2_comparisons": {
+        "direct_m2_intersection": {
+          "disjoint_pairs_count": 15,
+          "s1_pooled_recall": {
+            "hits": 40,
+            "total": 40,
+            "rate": 1.0
+          },
+          "m1_pooled_recall": {
+            "hits": 6,
+            "total": 20,
+            "rate": 0.3
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 12.2,
+          "mean_m1_emitted": 1.2,
+          "jaccard_all_spread": {
+            "n": 15,
+            "mean": 0.7867,
+            "min": 0.7333,
+            "median": 0.8,
+            "max": 0.8667
+          },
+          "jaccard_s1_spread": {
+            "n": 15,
+            "mean": 0.8769,
+            "min": 0.8462,
+            "median": 0.8462,
+            "max": 0.9231
+          },
+          "jaccard_m1_spread": {
+            "n": 15,
+            "mean": 0.2,
+            "min": 0.0,
+            "median": 0.0,
+            "max": 1.0
+          },
+          "loro_all_jaccard_means": [
+            0.7333,
+            0.8667,
+            0.7333,
+            0.8,
+            0.8
+          ]
+        },
+        "direct_m2_union": {
+          "disjoint_pairs_count": 15,
+          "s1_pooled_recall": {
+            "hits": 40,
+            "total": 40,
+            "rate": 1.0
+          },
+          "m1_pooled_recall": {
+            "hits": 10,
+            "total": 20,
+            "rate": 0.5
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 13.3,
+          "mean_m1_emitted": 3.6,
+          "jaccard_all_spread": {
+            "n": 15,
+            "mean": 0.7844,
+            "min": 0.7,
+            "median": 0.75,
+            "max": 0.9375
+          },
+          "jaccard_s1_spread": {
+            "n": 15,
+            "mean": 0.9282,
+            "min": 0.8571,
+            "median": 0.9286,
+            "max": 1.0
+          },
+          "jaccard_m1_spread": {
+            "n": 15,
+            "mean": 0.4667,
+            "min": 0.3333,
+            "median": 0.3333,
+            "max": 1.0
+          },
+          "loro_all_jaccard_means": [
+            0.9167,
+            0.7719,
+            0.7333,
+            0.75,
+            0.75
+          ]
+        },
+        "offline_m2_s1_intersect_only_k3": {
+          "disjoint_pairs_count": 15,
+          "s1_pooled_recall": {
+            "hits": 40,
+            "total": 40,
+            "rate": 1.0
+          },
+          "m1_pooled_recall": {
+            "hits": 1,
+            "total": 20,
+            "rate": 0.05
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 13.9,
+          "mean_m1_emitted": 2.2,
+          "jaccard_all_spread": {
+            "n": 15,
+            "mean": 0.6281,
+            "min": 0.5238,
+            "median": 0.6111,
+            "max": 0.8333
+          },
+          "jaccard_s1_spread": {
+            "n": 15,
+            "mean": 0.6955,
+            "min": 0.5882,
+            "median": 0.6667,
+            "max": 0.9375
+          },
+          "jaccard_m1_spread": {
+            "n": 15,
+            "mean": 0.3244,
+            "min": 0.2,
+            "median": 0.25,
+            "max": 0.5
+          },
+          "loro_all_jaccard_means": [
+            0.5616,
+            0.7667,
+            0.603,
+            0.596,
+            0.6132
+          ]
+        },
+        "offline_m2_s1_intersect_pooled_k6": {
+          "disjoint_pairs_count": 15,
+          "s1_pooled_recall": {
+            "hits": 40,
+            "total": 40,
+            "rate": 1.0
+          },
+          "m1_pooled_recall": {
+            "hits": 1,
+            "total": 20,
+            "rate": 0.05
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 13.4,
+          "mean_m1_emitted": 2.0,
+          "jaccard_all_spread": {
+            "n": 15,
+            "mean": 0.6779,
+            "min": 0.5714,
+            "median": 0.6667,
+            "max": 0.8824
+          },
+          "jaccard_s1_spread": {
+            "n": 15,
+            "mean": 0.7417,
+            "min": 0.625,
+            "median": 0.7143,
+            "max": 0.9333
+          },
+          "jaccard_m1_spread": {
+            "n": 15,
+            "mean": 0.4133,
+            "min": 0.2,
+            "median": 0.3333,
+            "max": 1.0
+          },
+          "loro_all_jaccard_means": [
+            0.6284,
+            0.8204,
+            0.6612,
+            0.594,
+            0.6853
+          ]
+        },
+        "offline_m2_asym_s1union_pooled_k6": {
+          "disjoint_pairs_count": 15,
+          "s1_pooled_recall": {
+            "hits": 40,
+            "total": 40,
+            "rate": 1.0
+          },
+          "m1_pooled_recall": {
+            "hits": 1,
+            "total": 20,
+            "rate": 0.05
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 16.2,
+          "mean_m1_emitted": 2.0,
+          "jaccard_all_spread": {
+            "n": 15,
+            "mean": 0.6645,
+            "min": 0.52,
+            "median": 0.6522,
+            "max": 0.8095
+          },
+          "jaccard_s1_spread": {
+            "n": 15,
+            "mean": 0.7126,
+            "min": 0.6,
+            "median": 0.7222,
+            "max": 0.8421
+          },
+          "jaccard_m1_spread": {
+            "n": 15,
+            "mean": 0.4133,
+            "min": 0.2,
+            "median": 0.3333,
+            "max": 1.0
+          },
+          "loro_all_jaccard_means": [
+            0.6035,
+            0.7191,
+            0.6367,
+            0.6246,
+            0.7384
+          ]
+        }
+      },
+      "sc7_disputed_spinlock_excluded_m1_sensitivity": {
+        "direct_m1": {
+          "hits": 0,
+          "total": 5,
+          "rate": 0.0
+        },
+        "stage1_m1": {
+          "hits": 3,
+          "total": 5,
+          "rate": 0.6
+        },
+        "twostage_sc3_majority": {
+          "hits": 2,
+          "total": 5,
+          "rate": 0.4
+        },
+        "direct_m2_intersection": {
+          "hits": 0,
+          "total": 10,
+          "rate": 0.0
+        },
+        "offline_m2_s1_intersect_pooled_k6": {
+          "hits": 1,
+          "total": 10,
+          "rate": 0.1
+        }
+      }
+    },
+    "mossos_complete4": {
+      "label": "MossOS (Reps 1-4 complete, zero HTTP 402)",
+      "family": "mossos",
+      "rep_indices": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "stage2_vote_count_histogram": {
+        "3": 150
+      },
+      "stage2_incomplete_items": 0,
+      "direct_m1": {
+        "runs": 4,
+        "s1_pooled_recall": {
+          "hits": 8,
+          "total": 12,
+          "rate": 0.6667
+        },
+        "m1_pooled_recall": {
+          "hits": 16,
+          "total": 16,
+          "rate": 1.0
+        },
+        "hard_negative_total_triggers": 0,
+        "hard_negative_mean_per_run": 0.0,
+        "mean_s1_emitted": 5.0,
+        "mean_m1_emitted": 15.75,
+        "jaccard_s1": 0.5734,
+        "jaccard_s1_empty_empty": 0,
+        "jaccard_m1": 0.6312,
+        "jaccard_all": 0.6084
+      },
+      "stage1_m1_pool": {
+        "runs": 4,
+        "s1_pooled_recall": {
+          "hits": 12,
+          "total": 12,
+          "rate": 1.0
+        },
+        "m1_pooled_recall": {
+          "hits": 15,
+          "total": 16,
+          "rate": 0.9375
+        },
+        "hard_negative_total_triggers": 5,
+        "hard_negative_mean_per_run": 1.25,
+        "mean_s1_emitted": 14.5,
+        "mean_m1_emitted": 23.0,
+        "jaccard_s1": 0.5334,
+        "jaccard_s1_empty_empty": 0,
+        "jaccard_m1": 0.6649,
+        "jaccard_all": 0.6079
+      },
+      "twostage_k1_paired": {
+        "runs": 4,
+        "s1_pooled_recall": {
+          "hits": 10,
+          "total": 12,
+          "rate": 0.8333
+        },
+        "m1_pooled_recall": {
+          "hits": 15,
+          "total": 16,
+          "rate": 0.9375
+        },
+        "hard_negative_total_triggers": 0,
+        "hard_negative_mean_per_run": 0.0,
+        "mean_s1_emitted": 7.25,
+        "mean_m1_emitted": 18.25,
+        "jaccard_s1": 0.5052,
+        "jaccard_s1_empty_empty": 0,
+        "jaccard_m1": 0.6723,
+        "jaccard_all": 0.6193
+      },
+      "twostage_sc3_majority": {
+        "runs": 4,
+        "s1_pooled_recall": {
+          "hits": 10,
+          "total": 12,
+          "rate": 0.8333
+        },
+        "m1_pooled_recall": {
+          "hits": 15,
+          "total": 16,
+          "rate": 0.9375
+        },
+        "hard_negative_total_triggers": 0,
+        "hard_negative_mean_per_run": 0.0,
+        "mean_s1_emitted": 7.25,
+        "mean_m1_emitted": 18.25,
+        "jaccard_s1": 0.5052,
+        "jaccard_s1_empty_empty": 0,
+        "jaccard_m1": 0.6617,
+        "jaccard_all": 0.6123,
+        "mean_human_review_items": 5.5
+      },
+      "twostage_sc3_strict": {
+        "runs": 4,
+        "s1_pooled_recall": {
+          "hits": 10,
+          "total": 12,
+          "rate": 0.8333
+        },
+        "m1_pooled_recall": {
+          "hits": 15,
+          "total": 16,
+          "rate": 0.9375
+        },
+        "hard_negative_total_triggers": 0,
+        "hard_negative_mean_per_run": 0.0,
+        "mean_s1_emitted": 7.0,
+        "mean_m1_emitted": 16.75,
+        "jaccard_s1": 0.5333,
+        "jaccard_s1_empty_empty": 0,
+        "jaccard_m1": 0.6094,
+        "jaccard_all": 0.5833,
+        "mean_human_review_items": 8.0
+      },
+      "conditional_cross_run_agreement_on_shared": {
+        "pairs": 6,
+        "mean_shared_candidates": 28.33,
+        "k1_mean": 0.8546,
+        "sc3_majority_mean": 0.8824,
+        "delta_pp": 2.78
+      },
+      "offline_m2_comparisons": {
+        "direct_m2_intersection": {
+          "disjoint_pairs_count": 3,
+          "s1_pooled_recall": {
+            "hits": 12,
+            "total": 18,
+            "rate": 0.6667
+          },
+          "m1_pooled_recall": {
+            "hits": 24,
+            "total": 24,
+            "rate": 1.0
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 3.5,
+          "mean_m1_emitted": 12.17,
+          "jaccard_all_spread": {
+            "n": 3,
+            "mean": 0.5668,
+            "min": 0.55,
+            "median": 0.5714,
+            "max": 0.5789
+          },
+          "jaccard_s1_spread": {
+            "n": 3,
+            "mean": 0.4,
+            "min": 0.4,
+            "median": 0.4,
+            "max": 0.4
+          },
+          "jaccard_m1_spread": {
+            "n": 3,
+            "mean": 0.6226,
+            "min": 0.6,
+            "median": 0.625,
+            "max": 0.6429
+          },
+          "loro_all_jaccard_means": []
+        },
+        "direct_m2_union": {
+          "disjoint_pairs_count": 3,
+          "s1_pooled_recall": {
+            "hits": 12,
+            "total": 18,
+            "rate": 0.6667
+          },
+          "m1_pooled_recall": {
+            "hits": 24,
+            "total": 24,
+            "rate": 1.0
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 6.17,
+          "mean_m1_emitted": 18.5,
+          "jaccard_all_spread": {
+            "n": 3,
+            "mean": 0.6635,
+            "min": 0.6452,
+            "median": 0.6667,
+            "max": 0.6786
+          },
+          "jaccard_s1_spread": {
+            "n": 3,
+            "mean": 0.6845,
+            "min": 0.625,
+            "median": 0.7143,
+            "max": 0.7143
+          },
+          "jaccard_m1_spread": {
+            "n": 3,
+            "mean": 0.657,
+            "min": 0.6522,
+            "median": 0.6522,
+            "max": 0.6667
+          },
+          "loro_all_jaccard_means": []
+        },
+        "offline_m2_s1_intersect_only_k3": {
+          "disjoint_pairs_count": 3,
+          "s1_pooled_recall": {
+            "hits": 13,
+            "total": 18,
+            "rate": 0.7222
+          },
+          "m1_pooled_recall": {
+            "hits": 21,
+            "total": 24,
+            "rate": 0.875
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 5.33,
+          "mean_m1_emitted": 15.33,
+          "jaccard_all_spread": {
+            "n": 3,
+            "mean": 0.6108,
+            "min": 0.5769,
+            "median": 0.6154,
+            "max": 0.64
+          },
+          "jaccard_s1_spread": {
+            "n": 3,
+            "mean": 0.6032,
+            "min": 0.5714,
+            "median": 0.5714,
+            "max": 0.6667
+          },
+          "jaccard_m1_spread": {
+            "n": 3,
+            "mean": 0.6161,
+            "min": 0.55,
+            "median": 0.6316,
+            "max": 0.6667
+          },
+          "loro_all_jaccard_means": []
+        },
+        "offline_m2_s1_intersect_pooled_k6": {
+          "disjoint_pairs_count": 3,
+          "s1_pooled_recall": {
+            "hits": 13,
+            "total": 18,
+            "rate": 0.7222
+          },
+          "m1_pooled_recall": {
+            "hits": 21,
+            "total": 24,
+            "rate": 0.875
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 4.83,
+          "mean_m1_emitted": 14.83,
+          "jaccard_all_spread": {
+            "n": 3,
+            "mean": 0.6624,
+            "min": 0.625,
+            "median": 0.6667,
+            "max": 0.6957
+          },
+          "jaccard_s1_spread": {
+            "n": 3,
+            "mean": 0.7111,
+            "min": 0.6667,
+            "median": 0.6667,
+            "max": 0.8
+          },
+          "jaccard_m1_spread": {
+            "n": 3,
+            "mean": 0.6505,
+            "min": 0.5789,
+            "median": 0.6667,
+            "max": 0.7059
+          },
+          "loro_all_jaccard_means": []
+        },
+        "offline_m2_asym_s1union_pooled_k6": {
+          "disjoint_pairs_count": 3,
+          "s1_pooled_recall": {
+            "hits": 15,
+            "total": 18,
+            "rate": 0.8333
+          },
+          "m1_pooled_recall": {
+            "hits": 21,
+            "total": 24,
+            "rate": 0.875
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 8.0,
+          "mean_m1_emitted": 14.83,
+          "jaccard_all_spread": {
+            "n": 3,
+            "mean": 0.5773,
+            "min": 0.5161,
+            "median": 0.5862,
+            "max": 0.6296
+          },
+          "jaccard_s1_spread": {
+            "n": 3,
+            "mean": 0.4571,
+            "min": 0.4167,
+            "median": 0.4545,
+            "max": 0.5
+          },
+          "jaccard_m1_spread": {
+            "n": 3,
+            "mean": 0.6505,
+            "min": 0.5789,
+            "median": 0.6667,
+            "max": 0.7059
+          },
+          "loro_all_jaccard_means": []
+        }
+      },
+      "sc7_disputed_spinlock_excluded_m1_sensitivity": null
+    },
+    "mossos_all5_with_rep5_outage": {
+      "label": "MossOS (All 5 attempted; Rep 5 had 7 HTTP 402)",
+      "family": "mossos",
+      "rep_indices": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "stage2_vote_count_histogram": {
+        "0": 7,
+        "2": 4,
+        "3": 182
+      },
+      "stage2_incomplete_items": 11,
+      "direct_m1": {
+        "runs": 5,
+        "s1_pooled_recall": {
+          "hits": 10,
+          "total": 15,
+          "rate": 0.6667
+        },
+        "m1_pooled_recall": {
+          "hits": 20,
+          "total": 20,
+          "rate": 1.0
+        },
+        "hard_negative_total_triggers": 0,
+        "hard_negative_mean_per_run": 0.0,
+        "mean_s1_emitted": 5.2,
+        "mean_m1_emitted": 16.2,
+        "jaccard_s1": 0.625,
+        "jaccard_s1_empty_empty": 0,
+        "jaccard_m1": 0.6157,
+        "jaccard_all": 0.6116
+      },
+      "stage1_m1_pool": {
+        "runs": 5,
+        "s1_pooled_recall": {
+          "hits": 15,
+          "total": 15,
+          "rate": 1.0
+        },
+        "m1_pooled_recall": {
+          "hits": 19,
+          "total": 20,
+          "rate": 0.95
+        },
+        "hard_negative_total_triggers": 6,
+        "hard_negative_mean_per_run": 1.2,
+        "mean_s1_emitted": 15.0,
+        "mean_m1_emitted": 23.6,
+        "jaccard_s1": 0.523,
+        "jaccard_s1_empty_empty": 0,
+        "jaccard_m1": 0.6772,
+        "jaccard_all": 0.61
+      },
+      "twostage_k1_paired": {
+        "runs": 5,
+        "s1_pooled_recall": {
+          "hits": 13,
+          "total": 15,
+          "rate": 0.8667
+        },
+        "m1_pooled_recall": {
+          "hits": 17,
+          "total": 20,
+          "rate": 0.85
+        },
+        "hard_negative_total_triggers": 0,
+        "hard_negative_mean_per_run": 0.0,
+        "mean_s1_emitted": 7.4,
+        "mean_m1_emitted": 17.2,
+        "jaccard_s1": 0.486,
+        "jaccard_s1_empty_empty": 0,
+        "jaccard_m1": 0.6134,
+        "jaccard_all": 0.5716
+      },
+      "twostage_sc3_majority": {
+        "runs": 5,
+        "s1_pooled_recall": {
+          "hits": 13,
+          "total": 15,
+          "rate": 0.8667
+        },
+        "m1_pooled_recall": {
+          "hits": 17,
+          "total": 20,
+          "rate": 0.85
+        },
+        "hard_negative_total_triggers": 0,
+        "hard_negative_mean_per_run": 0.0,
+        "mean_s1_emitted": 7.4,
+        "mean_m1_emitted": 17.2,
+        "jaccard_s1": 0.486,
+        "jaccard_s1_empty_empty": 0,
+        "jaccard_m1": 0.6075,
+        "jaccard_all": 0.5679,
+        "mean_human_review_items": 6.8
+      },
+      "twostage_sc3_strict": {
+        "runs": 5,
+        "s1_pooled_recall": {
+          "hits": 13,
+          "total": 15,
+          "rate": 0.8667
+        },
+        "m1_pooled_recall": {
+          "hits": 17,
+          "total": 20,
+          "rate": 0.85
+        },
+        "hard_negative_total_triggers": 0,
+        "hard_negative_mean_per_run": 0.0,
+        "mean_s1_emitted": 7.2,
+        "mean_m1_emitted": 15.6,
+        "jaccard_s1": 0.5073,
+        "jaccard_s1_empty_empty": 0,
+        "jaccard_m1": 0.5351,
+        "jaccard_all": 0.5254,
+        "mean_human_review_items": 9.6
+      },
+      "conditional_cross_run_agreement_on_shared": {
+        "pairs": 10,
+        "mean_shared_candidates": 29.2,
+        "k1_mean": 0.7927,
+        "sc3_majority_mean": 0.8188,
+        "delta_pp": 2.61
+      },
+      "offline_m2_comparisons": {
+        "direct_m2_intersection": {
+          "disjoint_pairs_count": 15,
+          "s1_pooled_recall": {
+            "hits": 20,
+            "total": 30,
+            "rate": 0.6667
+          },
+          "m1_pooled_recall": {
+            "hits": 40,
+            "total": 40,
+            "rate": 1.0
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 3.9,
+          "mean_m1_emitted": 12.3,
+          "jaccard_all_spread": {
+            "n": 15,
+            "mean": 0.5653,
+            "min": 0.4545,
+            "median": 0.55,
+            "max": 0.7895
+          },
+          "jaccard_s1_spread": {
+            "n": 15,
+            "mean": 0.5044,
+            "min": 0.3333,
+            "median": 0.4,
+            "max": 0.8
+          },
+          "jaccard_m1_spread": {
+            "n": 15,
+            "mean": 0.5884,
+            "min": 0.4706,
+            "median": 0.5625,
+            "max": 0.7857
+          },
+          "loro_all_jaccard_means": [
+            0.5,
+            0.7161,
+            0.5667,
+            0.4769,
+            0.5668
+          ]
+        },
+        "direct_m2_union": {
+          "disjoint_pairs_count": 15,
+          "s1_pooled_recall": {
+            "hits": 20,
+            "total": 30,
+            "rate": 0.6667
+          },
+          "m1_pooled_recall": {
+            "hits": 40,
+            "total": 40,
+            "rate": 1.0
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 6.3,
+          "mean_m1_emitted": 19.5,
+          "jaccard_all_spread": {
+            "n": 15,
+            "mean": 0.6861,
+            "min": 0.6129,
+            "median": 0.6897,
+            "max": 0.7188
+          },
+          "jaccard_s1_spread": {
+            "n": 15,
+            "mean": 0.7532,
+            "min": 0.625,
+            "median": 0.7143,
+            "max": 0.8571
+          },
+          "jaccard_m1_spread": {
+            "n": 15,
+            "mean": 0.6662,
+            "min": 0.5833,
+            "median": 0.6667,
+            "max": 0.72
+          },
+          "loro_all_jaccard_means": [
+            0.6915,
+            0.6742,
+            0.7014,
+            0.6998,
+            0.6635
+          ]
+        },
+        "offline_m2_s1_intersect_only_k3": {
+          "disjoint_pairs_count": 15,
+          "s1_pooled_recall": {
+            "hits": 23,
+            "total": 30,
+            "rate": 0.7667
+          },
+          "m1_pooled_recall": {
+            "hits": 36,
+            "total": 40,
+            "rate": 0.9
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 5.6,
+          "mean_m1_emitted": 15.7,
+          "jaccard_all_spread": {
+            "n": 15,
+            "mean": 0.6358,
+            "min": 0.5714,
+            "median": 0.64,
+            "max": 0.7083
+          },
+          "jaccard_s1_spread": {
+            "n": 15,
+            "mean": 0.6337,
+            "min": 0.5,
+            "median": 0.625,
+            "max": 0.8571
+          },
+          "jaccard_m1_spread": {
+            "n": 15,
+            "mean": 0.6373,
+            "min": 0.55,
+            "median": 0.6316,
+            "max": 0.7368
+          },
+          "loro_all_jaccard_means": [
+            0.6754,
+            0.6435,
+            0.6346,
+            0.6147,
+            0.6108
+          ]
+        },
+        "offline_m2_s1_intersect_pooled_k6": {
+          "disjoint_pairs_count": 15,
+          "s1_pooled_recall": {
+            "hits": 23,
+            "total": 30,
+            "rate": 0.7667
+          },
+          "m1_pooled_recall": {
+            "hits": 28,
+            "total": 40,
+            "rate": 0.7
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 4.9,
+          "mean_m1_emitted": 13.3,
+          "jaccard_all_spread": {
+            "n": 15,
+            "mean": 0.5059,
+            "min": 0.4231,
+            "median": 0.4783,
+            "max": 0.6957
+          },
+          "jaccard_s1_spread": {
+            "n": 15,
+            "mean": 0.5375,
+            "min": 0.4286,
+            "median": 0.5,
+            "max": 0.8
+          },
+          "jaccard_m1_spread": {
+            "n": 15,
+            "mean": 0.4958,
+            "min": 0.3684,
+            "median": 0.4706,
+            "max": 0.7059
+          },
+          "loro_all_jaccard_means": [
+            0.4594,
+            0.4616,
+            0.4728,
+            0.4734,
+            0.6624
+          ]
+        },
+        "offline_m2_asym_s1union_pooled_k6": {
+          "disjoint_pairs_count": 15,
+          "s1_pooled_recall": {
+            "hits": 26,
+            "total": 30,
+            "rate": 0.8667
+          },
+          "m1_pooled_recall": {
+            "hits": 28,
+            "total": 40,
+            "rate": 0.7
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 8.1,
+          "mean_m1_emitted": 13.3,
+          "jaccard_all_spread": {
+            "n": 15,
+            "mean": 0.4479,
+            "min": 0.375,
+            "median": 0.4194,
+            "max": 0.6296
+          },
+          "jaccard_s1_spread": {
+            "n": 15,
+            "mean": 0.3781,
+            "min": 0.2857,
+            "median": 0.3636,
+            "max": 0.5
+          },
+          "jaccard_m1_spread": {
+            "n": 15,
+            "mean": 0.4958,
+            "min": 0.3684,
+            "median": 0.4706,
+            "max": 0.7059
+          },
+          "loro_all_jaccard_means": [
+            0.416,
+            0.4234,
+            0.4022,
+            0.4207,
+            0.5773
+          ]
+        }
+      },
+      "sc7_disputed_spinlock_excluded_m1_sensitivity": null
+    },
+    "threadx_all5_complete": {
+      "label": "ThreadX (5/5 complete runs)",
+      "family": "threadx",
+      "rep_indices": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "stage2_vote_count_histogram": {
+        "3": 32
+      },
+      "stage2_incomplete_items": 0,
+      "direct_m1": {
+        "runs": 5,
+        "s1_pooled_recall": {
+          "hits": 0,
+          "total": 0,
+          "rate": null
+        },
+        "m1_pooled_recall": {
+          "hits": 11,
+          "total": 15,
+          "rate": 0.7333
+        },
+        "hard_negative_total_triggers": 0,
+        "hard_negative_mean_per_run": 0.0,
+        "mean_s1_emitted": 0.0,
+        "mean_m1_emitted": 4.6,
+        "jaccard_s1": null,
+        "jaccard_s1_empty_empty": 10,
+        "jaccard_m1": 0.6895,
+        "jaccard_all": 0.6895
+      },
+      "stage1_m1_pool": {
+        "runs": 5,
+        "s1_pooled_recall": {
+          "hits": 0,
+          "total": 0,
+          "rate": null
+        },
+        "m1_pooled_recall": {
+          "hits": 10,
+          "total": 15,
+          "rate": 0.6667
+        },
+        "hard_negative_total_triggers": 0,
+        "hard_negative_mean_per_run": 0.0,
+        "mean_s1_emitted": 0.0,
+        "mean_m1_emitted": 6.4,
+        "jaccard_s1": null,
+        "jaccard_s1_empty_empty": 10,
+        "jaccard_m1": 0.4736,
+        "jaccard_all": 0.4736
+      },
+      "twostage_k1_paired": {
+        "runs": 5,
+        "s1_pooled_recall": {
+          "hits": 0,
+          "total": 0,
+          "rate": null
+        },
+        "m1_pooled_recall": {
+          "hits": 10,
+          "total": 15,
+          "rate": 0.6667
+        },
+        "hard_negative_total_triggers": 0,
+        "hard_negative_mean_per_run": 0.0,
+        "mean_s1_emitted": 0.0,
+        "mean_m1_emitted": 4.4,
+        "jaccard_s1": null,
+        "jaccard_s1_empty_empty": 10,
+        "jaccard_m1": 0.4641,
+        "jaccard_all": 0.4641
+      },
+      "twostage_sc3_majority": {
+        "runs": 5,
+        "s1_pooled_recall": {
+          "hits": 0,
+          "total": 0,
+          "rate": null
+        },
+        "m1_pooled_recall": {
+          "hits": 10,
+          "total": 15,
+          "rate": 0.6667
+        },
+        "hard_negative_total_triggers": 0,
+        "hard_negative_mean_per_run": 0.0,
+        "mean_s1_emitted": 0.0,
+        "mean_m1_emitted": 4.4,
+        "jaccard_s1": null,
+        "jaccard_s1_empty_empty": 10,
+        "jaccard_m1": 0.4641,
+        "jaccard_all": 0.4641,
+        "mean_human_review_items": 0.6
+      },
+      "twostage_sc3_strict": {
+        "runs": 5,
+        "s1_pooled_recall": {
+          "hits": 0,
+          "total": 0,
+          "rate": null
+        },
+        "m1_pooled_recall": {
+          "hits": 10,
+          "total": 15,
+          "rate": 0.6667
+        },
+        "hard_negative_total_triggers": 0,
+        "hard_negative_mean_per_run": 0.0,
+        "mean_s1_emitted": 0.0,
+        "mean_m1_emitted": 4.0,
+        "jaccard_s1": null,
+        "jaccard_s1_empty_empty": 10,
+        "jaccard_m1": 0.4598,
+        "jaccard_all": 0.4598,
+        "mean_human_review_items": 1.4
+      },
+      "conditional_cross_run_agreement_on_shared": {
+        "pairs": 10,
+        "mean_shared_candidates": 4.1,
+        "k1_mean": 0.7507,
+        "sc3_majority_mean": 0.7507,
+        "delta_pp": 0.0
+      },
+      "offline_m2_comparisons": {
+        "direct_m2_intersection": {
+          "disjoint_pairs_count": 15,
+          "s1_pooled_recall": {
+            "hits": 0,
+            "total": 0,
+            "rate": null
+          },
+          "m1_pooled_recall": {
+            "hits": 20,
+            "total": 30,
+            "rate": 0.6667
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 0.0,
+          "mean_m1_emitted": 3.7,
+          "jaccard_all_spread": {
+            "n": 15,
+            "mean": 0.7667,
+            "min": 0.6,
+            "median": 0.75,
+            "max": 1.0
+          },
+          "jaccard_s1_spread": {
+            "n": 0,
+            "mean": null,
+            "min": null,
+            "median": null,
+            "max": null
+          },
+          "jaccard_m1_spread": {
+            "n": 15,
+            "mean": 0.7667,
+            "min": 0.6,
+            "median": 0.75,
+            "max": 1.0
+          },
+          "loro_all_jaccard_means": [
+            0.7,
+            0.9333,
+            0.75,
+            0.75,
+            0.7
+          ]
+        },
+        "direct_m2_union": {
+          "disjoint_pairs_count": 15,
+          "s1_pooled_recall": {
+            "hits": 0,
+            "total": 0,
+            "rate": null
+          },
+          "m1_pooled_recall": {
+            "hits": 24,
+            "total": 30,
+            "rate": 0.8
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 0.0,
+          "mean_m1_emitted": 5.5,
+          "jaccard_all_spread": {
+            "n": 15,
+            "mean": 0.6698,
+            "min": 0.5714,
+            "median": 0.6667,
+            "max": 0.8333
+          },
+          "jaccard_s1_spread": {
+            "n": 0,
+            "mean": null,
+            "min": null,
+            "median": null,
+            "max": null
+          },
+          "jaccard_m1_spread": {
+            "n": 15,
+            "mean": 0.6698,
+            "min": 0.5714,
+            "median": 0.6667,
+            "max": 0.8333
+          },
+          "loro_all_jaccard_means": [
+            0.6667,
+            0.7778,
+            0.6667,
+            0.5714,
+            0.6667
+          ]
+        },
+        "offline_m2_s1_intersect_only_k3": {
+          "disjoint_pairs_count": 15,
+          "s1_pooled_recall": {
+            "hits": 0,
+            "total": 0,
+            "rate": null
+          },
+          "m1_pooled_recall": {
+            "hits": 20,
+            "total": 30,
+            "rate": 0.6667
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 0.0,
+          "mean_m1_emitted": 3.1,
+          "jaccard_all_spread": {
+            "n": 15,
+            "mean": 0.5456,
+            "min": 0.4,
+            "median": 0.5,
+            "max": 1.0
+          },
+          "jaccard_s1_spread": {
+            "n": 0,
+            "mean": null,
+            "min": null,
+            "median": null,
+            "max": null
+          },
+          "jaccard_m1_spread": {
+            "n": 15,
+            "mean": 0.5456,
+            "min": 0.4,
+            "median": 0.5,
+            "max": 1.0
+          },
+          "loro_all_jaccard_means": [
+            0.5556,
+            0.6667,
+            0.55,
+            0.4,
+            0.5556
+          ]
+        },
+        "offline_m2_s1_intersect_pooled_k6": {
+          "disjoint_pairs_count": 15,
+          "s1_pooled_recall": {
+            "hits": 0,
+            "total": 0,
+            "rate": null
+          },
+          "m1_pooled_recall": {
+            "hits": 20,
+            "total": 30,
+            "rate": 0.6667
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 0.0,
+          "mean_m1_emitted": 2.9,
+          "jaccard_all_spread": {
+            "n": 15,
+            "mean": 0.6144,
+            "min": 0.4,
+            "median": 0.5,
+            "max": 1.0
+          },
+          "jaccard_s1_spread": {
+            "n": 0,
+            "mean": null,
+            "min": null,
+            "median": null,
+            "max": null
+          },
+          "jaccard_m1_spread": {
+            "n": 15,
+            "mean": 0.6144,
+            "min": 0.4,
+            "median": 0.5,
+            "max": 1.0
+          },
+          "loro_all_jaccard_means": [
+            0.4667,
+            0.8056,
+            0.5778,
+            0.5,
+            0.7222
+          ]
+        },
+        "offline_m2_asym_s1union_pooled_k6": {
+          "disjoint_pairs_count": 15,
+          "s1_pooled_recall": {
+            "hits": 0,
+            "total": 0,
+            "rate": null
+          },
+          "m1_pooled_recall": {
+            "hits": 20,
+            "total": 30,
+            "rate": 0.6667
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 0.0,
+          "mean_m1_emitted": 2.9,
+          "jaccard_all_spread": {
+            "n": 15,
+            "mean": 0.6144,
+            "min": 0.4,
+            "median": 0.5,
+            "max": 1.0
+          },
+          "jaccard_s1_spread": {
+            "n": 0,
+            "mean": null,
+            "min": null,
+            "median": null,
+            "max": null
+          },
+          "jaccard_m1_spread": {
+            "n": 15,
+            "mean": 0.6144,
+            "min": 0.4,
+            "median": 0.5,
+            "max": 1.0
+          },
+          "loro_all_jaccard_means": [
+            0.4667,
+            0.8056,
+            0.5778,
+            0.5,
+            0.7222
+          ]
+        }
+      },
+      "sc7_disputed_spinlock_excluded_m1_sensitivity": null
+    }
+  }
+}

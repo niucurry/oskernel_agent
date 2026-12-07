@@ -1,0 +1,199 @@
+{
+  "experiment": "exp4_crossed_2x2_wording_x_batching_control",
+  "family": "mossos",
+  "panel_size": 8,
+  "trials": 3,
+  "aborted_on_billing_error": false,
+  "cell_stats": {
+    "pass1_b4": {
+      "stability": {
+        "trials": 3,
+        "items": 8,
+        "pairwise_exact_agreement": 0.9167,
+        "unanimous_item_rate": 0.875,
+        "flip_rate": 0.125,
+        "fleiss_kappa": 0.8389,
+        "missing_verdict_cells": 0
+      },
+      "per_trial_verdicts": [
+        {
+          "pnl-01": "supported",
+          "pnl-02": "supported",
+          "pnl-03": "contradicted",
+          "pnl-04": "contradicted",
+          "pnl-05": "supported",
+          "pnl-06": "contradicted",
+          "pnl-07": "supported",
+          "pnl-08": "supported"
+        },
+        {
+          "pnl-01": "supported",
+          "pnl-02": "supported",
+          "pnl-03": "contradicted",
+          "pnl-04": "contradicted",
+          "pnl-05": "supported",
+          "pnl-06": "contradicted",
+          "pnl-07": "supported",
+          "pnl-08": "supported"
+        },
+        {
+          "pnl-01": "supported",
+          "pnl-02": "supported",
+          "pnl-03": "contradicted",
+          "pnl-04": "contradicted",
+          "pnl-05": "supported",
+          "pnl-06": "contradicted",
+          "pnl-07": "supported",
+          "pnl-08": "insufficient"
+        }
+      ]
+    },
+    "pass1_b1": {
+      "stability": {
+        "trials": 3,
+        "items": 8,
+        "pairwise_exact_agreement": 0.9167,
+        "unanimous_item_rate": 0.875,
+        "flip_rate": 0.125,
+        "fleiss_kappa": 0.7983,
+        "missing_verdict_cells": 0
+      },
+      "per_trial_verdicts": [
+        {
+          "pnl-01": "supported",
+          "pnl-02": "supported",
+          "pnl-03": "contradicted",
+          "pnl-04": "contradicted",
+          "pnl-05": "supported",
+          "pnl-06": "supported",
+          "pnl-07": "supported",
+          "pnl-08": "supported"
+        },
+        {
+          "pnl-01": "supported",
+          "pnl-02": "supported",
+          "pnl-03": "contradicted",
+          "pnl-04": "contradicted",
+          "pnl-05": "supported",
+          "pnl-06": "contradicted",
+          "pnl-07": "supported",
+          "pnl-08": "supported"
+        },
+        {
+          "pnl-01": "supported",
+          "pnl-02": "supported",
+          "pnl-03": "contradicted",
+          "pnl-04": "contradicted",
+          "pnl-05": "supported",
+          "pnl-06": "supported",
+          "pnl-07": "supported",
+          "pnl-08": "supported"
+        }
+      ]
+    },
+    "medoid_b4": {
+      "stability": {
+        "trials": 3,
+        "items": 8,
+        "pairwise_exact_agreement": 0.8333,
+        "unanimous_item_rate": 0.75,
+        "flip_rate": 0.25,
+        "fleiss_kappa": 0.6444,
+        "missing_verdict_cells": 0
+      },
+      "per_trial_verdicts": [
+        {
+          "pnl-01": "supported",
+          "pnl-02": "supported",
+          "pnl-03": "contradicted",
+          "pnl-04": "contradicted",
+          "pnl-05": "supported",
+          "pnl-06": "contradicted",
+          "pnl-07": "supported",
+          "pnl-08": "supported"
+        },
+        {
+          "pnl-01": "supported",
+          "pnl-02": "supported",
+          "pnl-03": "contradicted",
+          "pnl-04": "contradicted",
+          "pnl-05": "supported",
+          "pnl-06": "supported",
+          "pnl-07": "supported",
+          "pnl-08": "insufficient"
+        },
+        {
+          "pnl-01": "supported",
+          "pnl-02": "supported",
+          "pnl-03": "contradicted",
+          "pnl-04": "contradicted",
+          "pnl-05": "supported",
+          "pnl-06": "supported",
+          "pnl-07": "supported",
+          "pnl-08": "supported"
+        }
+      ]
+    },
+    "medoid_b1": {
+      "stability": {
+        "trials": 3,
+        "items": 8,
+        "pairwise_exact_agreement": 0.9167,
+        "unanimous_item_rate": 0.875,
+        "flip_rate": 0.125,
+        "fleiss_kappa": 0.8286,
+        "missing_verdict_cells": 0
+      },
+      "per_trial_verdicts": [
+        {
+          "pnl-01": "supported",
+          "pnl-02": "supported",
+          "pnl-03": "contradicted",
+          "pnl-04": "contradicted",
+          "pnl-05": "supported",
+          "pnl-06": "supported",
+          "pnl-07": "supported",
+          "pnl-08": "insufficient"
+        },
+        {
+          "pnl-01": "supported",
+          "pnl-02": "supported",
+          "pnl-03": "contradicted",
+          "pnl-04": "contradicted",
+          "pnl-05": "supported",
+          "pnl-06": "supported",
+          "pnl-07": "supported",
+          "pnl-08": "insufficient"
+        },
+        {
+          "pnl-01": "supported",
+          "pnl-02": "supported",
+          "pnl-03": "contradicted",
+          "pnl-04": "contradicted",
+          "pnl-05": "supported",
+          "pnl-06": "supported",
+          "pnl-07": "supported",
+          "pnl-08": "supported"
+        }
+      ]
+    }
+  },
+  "cross_cell_trial1_shifts": {
+    "pass1_b4_vs_pass1_b1_trial1_diff_count": 1,
+    "pass1_b4_vs_pass1_b1_trial1_diff_ids": [
+      "pnl-06"
+    ],
+    "medoid_b4_vs_medoid_b1_trial1_diff_count": 2,
+    "medoid_b4_vs_medoid_b1_trial1_diff_ids": [
+      "pnl-06",
+      "pnl-08"
+    ],
+    "pass1_b1_vs_medoid_b1_trial1_diff_count": 1,
+    "pass1_b1_vs_medoid_b1_trial1_diff_ids": [
+      "pnl-08"
+    ],
+    "pass1_b4_vs_medoid_b4_trial1_diff_count": 0,
+    "pass1_b4_vs_medoid_b4_trial1_diff_ids": []
+  },
+  "total_usd": 0.139796
+}

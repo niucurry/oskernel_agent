@@ -1,0 +1,1578 @@
+<!doctype html><html lang='zh'><head><meta charset='utf-8'><title>Phase 5 Large-Scale L-1 (MossOS 18 Files, 5,792 LOC) Delta Blind Source Audit Packet</title><style>body{font-family:sans-serif;max-width:1080px;margin:24px auto;padding:0 16px;background:#f8fafc;color:#0f172a}.card{background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:16px;margin-bottom:16px}pre{background:#0f172a;color:#e2e8f0;padding:12px;border-radius:6px;overflow-x:auto;font-size:12px}</style></head><body><h1>Phase 5 Large-Scale L-1 (MossOS 18 Files, 5,792 LOC) Delta Blind Source Audit Packet (N=41)</h1><div class='card'><h3>l1-001 [S3/S3] <code>kernel/src/pseudofs/dev/mod.rs:289-293</code></h3><p><b>dev-log 节点注册为 Socket 类型且内容恒空</b></p><p>feature=dev-log 时 /dev/log 以 NodeType::Socket 注册，内容闭包恒返回 Ok(b&quot;&quot;)，未接入 bind_dev_log 的实际日志缓冲；读取 /dev/log 永远为空，与 syslog 语义背离。</p><pre> 277 |         &quot;ptmx&quot;,
+ 278 |         Device::new(
+ 279 |             fs.clone(),
+ 280 |             NodeType::CharacterDevice,
+ 281 |             DeviceId::new(5, 2),
+ 282 |             Arc::new(tty::Ptmx(fs.clone())),
+ 283 |         ),
+ 284 |     );
+ 285 |     root.add(
+ 286 |         &quot;pts&quot;,
+ 287 |         SimpleDir::new_maker(fs.clone(), Arc::new(tty::PtsDir)),
+ 288 |     );
+ 289 |     #[cfg(feature = &quot;dev-log&quot;)]
+ 290 |     root.add(
+ 291 |         &quot;log&quot;,
+ 292 |         crate::pseudofs::SimpleFile::new(fs.clone(), NodeType::Socket, || Ok(b&quot;&quot;)),
+ 293 |     );
+ 294 | 
+ 295 |     #[cfg(feature = &quot;memtrack&quot;)]
+ 296 |     root.add(
+ 297 |         &quot;memtrack&quot;,
+ 298 |         Device::new(
+ 299 |             fs.clone(),
+ 300 |             NodeType::CharacterDevice,
+ 301 |             DeviceId::new(114, 514),
+ 302 |             Arc::new(memtrack::MemTrack),
+ 303 |         ),
+ 304 |     );
+ 305 | </pre></div>
+<div class='card'><h3>l1-002 [S3/S3] <code>kernel/src/syscall/fs/ctl.rs:355-357</code></h3><p><b>register_special_node 失败被静默忽略</b></p><p>`if special &amp;&amp; let Ok(path) = loc.absolute_path() { register_special_node(...) }` 中 absolute_path 失败或注册失败均无错误返回，mknodat 仍返回 Ok(0)。用户得到成功但设备节点实际不可用，属错误码语义不一致。</p><pre> 343 |                     MetadataUpdate {
+ 344 |                         mode: Some(permission),
+ 345 |                         owner: Some((euid, gid)),
+ 346 |                         ..Default::default()
+ 347 |                     },
+ 348 |                 )?;
+ 349 |                 Ok(loc)
+ 350 |             }
+ 351 |             Err(err) =&gt; Err(err.into()),
+ 352 |         }
+ 353 |     })?;
+ 354 | 
+ 355 |     if special &amp;&amp; let Ok(path) = loc.absolute_path() {
+ 356 |         register_special_node(path.to_string(), mode, dev_id_from_raw(dev));
+ 357 |     }
+ 358 | 
+ 359 |     notify_inotify_dirent(dirfd, &amp;path, IN_CREATE, false, 0);
+ 360 |     notify_fanotify_create(dirfd, &amp;path, false);
+ 361 |     Ok(0)
+ 362 | }
+ 363 | 
+ 364 | fn can_write_dir(mode: u32, uid: u32, gid: u32, euid: u32, egid: u32) -&gt; bool {
+ 365 |     let shift = if euid == uid {
+ 366 |         6
+ 367 |     } else if egid == gid {
+ 368 |         3
+ 369 |     } else {</pre></div>
+<div class='card'><h3>l1-003 [S3/S3] <code>kernel/src/file/fs.rs:36-55</code></h3><p><b>SPECIAL_NODES/INODE_FLAGS 全局表只插不删</b></p><p>register_special_node 与 set_inode_flags 向全局 BTreeMap 插入条目，但全仓无移除接口；路径字符串与元数据永久驻留，卸载/删除文件后仍残留，长期运行造成内存与语义泄漏（inode_flags 对已删除路径仍返回旧标志）。</p><pre>  24 |     FS_NODUMP_FL, MS_NOATIME, MS_NODIRATIME, MS_STRICTATIME, O_APPEND, O_NOATIME, O_NONBLOCK,
+  25 |     O_PATH, O_RDONLY, O_RDWR, O_WRONLY, STATX_ATTR_MOUNT_ROOT,
+  26 | };
+  27 | use spin::RwLock;
+  28 | 
+  29 | use super::{FileLike, Kstat, get_file_like};
+  30 | use crate::file::{IoDst, IoSrc};
+  31 | 
+  32 | #[derive(Clone, Copy)]
+  33 | struct SpecialNodeMetadata {
+  34 |     mode: u32,
+  35 |     rdev: axfs_ng_vfs::DeviceId,
+  36 | }
+  37 | 
+  38 | static SPECIAL_NODES: RwLock&lt;BTreeMap&lt;String, SpecialNodeMetadata&gt;&gt; = RwLock::new(BTreeMap::new());
+  39 | static INODE_FLAGS: RwLock&lt;BTreeMap&lt;String, u32&gt;&gt; = RwLock::new(BTreeMap::new());
+  40 | const PATH_MAX: usize = 4096;
+  41 | 
+  42 | pub fn register_special_node(path: String, mode: u32, rdev: axfs_ng_vfs::DeviceId) {
+  43 |     SPECIAL_NODES
+  44 |         .write()
+  45 |         .insert(path, SpecialNodeMetadata { mode, rdev });
+  46 | }
+  47 | 
+  48 | pub fn inode_flags(path: &amp;str) -&gt; u32 {
+  49 |     *INODE_FLAGS.read().get(path).unwrap_or(&amp;0)
+  50 | }
+  51 | 
+  52 | pub fn set_inode_flags(path: String, flags: u32) {
+  53 |     const SUPPORTED: u32 = FS_COMPR_FL | FS_IMMUTABLE_FL | FS_APPEND_FL | FS_NODUMP_FL;
+  54 |     INODE_FLAGS.write().insert(path, flags &amp; SUPPORTED);
+  55 | }
+  56 | 
+  57 | fn should_update_atime_for_access(loc: &amp;Location, is_dir: bool, now: Duration) -&gt; bool {
+  58 |     let flags = loc.mount_flags();
+  59 |     if flags &amp; MS_NOATIME != 0 || (is_dir &amp;&amp; flags &amp; MS_NODIRATIME != 0) {
+  60 |         return false;
+  61 |     }
+  62 |     if flags &amp; MS_STRICTATIME == 0 {
+  63 |         let Ok(metadata) = cached_metadata(loc) else {
+  64 |             return false;
+  65 |         };
+  66 |         let stale_by_time = now.checked_sub(metadata.atime).map_or(false, |elapsed| {
+  67 |             elapsed &gt;= Duration::from_secs(24 * 60 * 60)</pre></div>
+<div class='card'><h3>l1-004 [S1/S1-C] <code>kernel/src/pseudofs/dev/mod.rs:28-37</code></h3><p><b>随机源使用硬编码固定种子导致序列完全可预测</b></p><p>RANDOM_SOURCE 以硬编码常量 `b&quot;0123456789abcdef0123456789abcdef&quot;` 作为 SmallRng 种子，fill_random_bytes 被 /dev/random、/dev/urandom（dev/mod.rs:92-96）以及 getrandom 系统调用（syscall/sys.rs:249）共用。由于种子固定且无任何熵源混入，每次内核启动产生的随机字节序列完全相同，getrandom 与 /dev/urandom 对外承诺的不可预测性完全失效，属核心随机数机制退化为固定序列。</p><pre>  16 | 
+  17 | use axerrno::AxError;
+  18 | use axfs_ng_vfs::{DeviceId, Filesystem, NodeFlags, NodeType, VfsResult};
+  19 | use axsync::Mutex;
+  20 | use linux_raw_sys::ioctl::RNDGETENTCNT;
+  21 | #[cfg(feature = &quot;dev-log&quot;)]
+  22 | pub use log::bind_dev_log;
+  23 | use rand::{Rng, SeedableRng, rngs::SmallRng};
+  24 | use starry_vm::VmMutPtr;
+  25 | 
+  26 | use crate::pseudofs::{Device, DeviceOps, DirMaker, DirMapping, SimpleDir, SimpleFs};
+  27 | 
+  28 | const RANDOM_SEED: &amp;[u8; 32] = b&quot;0123456789abcdef0123456789abcdef&quot;;
+  29 | 
+  30 | lazy_static::lazy_static! {
+  31 |     static ref RANDOM_SOURCE: Mutex&lt;SmallRng&gt; =
+  32 |         Mutex::new(SmallRng::from_seed(*RANDOM_SEED));
+  33 | }
+  34 | 
+  35 | pub(crate) fn fill_random_bytes(buf: &amp;mut [u8]) {
+  36 |     RANDOM_SOURCE.lock().fill_bytes(buf);
+  37 | }
+  38 | 
+  39 | pub(crate) fn new_devfs() -&gt; Filesystem {
+  40 |     SimpleFs::new_with(&quot;devfs&quot;.into(), 0x01021994, builder)
+  41 | }
+  42 | 
+  43 | struct Null;
+  44 | 
+  45 | impl DeviceOps for Null {
+  46 |     fn read_at(&amp;self, _buf: &amp;mut [u8], _offset: u64) -&gt; VfsResult&lt;usize&gt; {
+  47 |         Ok(0)
+  48 |     }
+  49 | </pre></div>
+<div class='card'><h3>l1-005 [S3/S3] <code>kernel/src/file/fs.rs:42-55</code></h3><p><b>inode flags 全局表按路径存储且无生命周期清理</b></p><p>INODE_FLAGS 与 SPECIAL_NODES 以 String 路径为键的全局 BTreeMap，文件删除/重命名后条目永不清理，长期运行造成内存泄漏；且 set_inode_flags 静默丢弃不支持位而不返回 EOPNOTSUPP，与 Linux FS_IOC_SETFLAGS 语义背离。</p><pre>  30 | use crate::file::{IoDst, IoSrc};
+  31 | 
+  32 | #[derive(Clone, Copy)]
+  33 | struct SpecialNodeMetadata {
+  34 |     mode: u32,
+  35 |     rdev: axfs_ng_vfs::DeviceId,
+  36 | }
+  37 | 
+  38 | static SPECIAL_NODES: RwLock&lt;BTreeMap&lt;String, SpecialNodeMetadata&gt;&gt; = RwLock::new(BTreeMap::new());
+  39 | static INODE_FLAGS: RwLock&lt;BTreeMap&lt;String, u32&gt;&gt; = RwLock::new(BTreeMap::new());
+  40 | const PATH_MAX: usize = 4096;
+  41 | 
+  42 | pub fn register_special_node(path: String, mode: u32, rdev: axfs_ng_vfs::DeviceId) {
+  43 |     SPECIAL_NODES
+  44 |         .write()
+  45 |         .insert(path, SpecialNodeMetadata { mode, rdev });
+  46 | }
+  47 | 
+  48 | pub fn inode_flags(path: &amp;str) -&gt; u32 {
+  49 |     *INODE_FLAGS.read().get(path).unwrap_or(&amp;0)
+  50 | }
+  51 | 
+  52 | pub fn set_inode_flags(path: String, flags: u32) {
+  53 |     const SUPPORTED: u32 = FS_COMPR_FL | FS_IMMUTABLE_FL | FS_APPEND_FL | FS_NODUMP_FL;
+  54 |     INODE_FLAGS.write().insert(path, flags &amp; SUPPORTED);
+  55 | }
+  56 | 
+  57 | fn should_update_atime_for_access(loc: &amp;Location, is_dir: bool, now: Duration) -&gt; bool {
+  58 |     let flags = loc.mount_flags();
+  59 |     if flags &amp; MS_NOATIME != 0 || (is_dir &amp;&amp; flags &amp; MS_NODIRATIME != 0) {
+  60 |         return false;
+  61 |     }
+  62 |     if flags &amp; MS_STRICTATIME == 0 {
+  63 |         let Ok(metadata) = cached_metadata(loc) else {
+  64 |             return false;
+  65 |         };
+  66 |         let stale_by_time = now.checked_sub(metadata.atime).map_or(false, |elapsed| {
+  67 |             elapsed &gt;= Duration::from_secs(24 * 60 * 60)</pre></div>
+<div class='card'><h3>l1-006 [S3/S3] <code>kernel/src/pseudofs/dev/tty/terminal/termios.rs:84-95</code></h3><p><b>to_termio截断c_cc至8字节丢失VSWTC等扩展控制字符</b></p><p>to_termio将19字节c_cc截断为8字节返回，TCGETS旧结构Termio仅8个控制字符，但未按Linux规则映射VSWTC等位置，且from_termio反向填充时其余槽位清零，往返转换会丢失VEOF之后的部分控制字符设置。</p><pre>  72 |         let mut termios = Self {
+  73 |             c_iflag: termio.c_iflag as _,
+  74 |             c_oflag: termio.c_oflag as _,
+  75 |             c_cflag: termio.c_cflag as _,
+  76 |             c_lflag: termio.c_lflag as _,
+  77 |             c_line: termio.c_line,
+  78 |             c_cc: [0; 19],
+  79 |         };
+  80 |         termios.c_cc[..termio.c_cc.len()].copy_from_slice(&amp;termio.c_cc);
+  81 |         termios
+  82 |     }
+  83 | 
+  84 |     pub fn to_termio(self) -&gt; Termio {
+  85 |         let mut c_cc = [0; 8];
+  86 |         c_cc.copy_from_slice(&amp;self.c_cc[..8]);
+  87 |         Termio {
+  88 |             c_iflag: self.c_iflag as _,
+  89 |             c_oflag: self.c_oflag as _,
+  90 |             c_cflag: self.c_cflag as _,
+  91 |             c_lflag: self.c_lflag as _,
+  92 |             c_line: self.c_line,
+  93 |             c_cc,
+  94 |         }
+  95 |     }
+  96 | 
+  97 |     pub fn special_char(&amp;self, index: u32) -&gt; u8 {
+  98 |         self.c_cc[index as usize]
+  99 |     }
+ 100 | 
+ 101 |     pub fn has_iflag(&amp;self, flag: u32) -&gt; bool {
+ 102 |         self.c_iflag &amp; flag != 0
+ 103 |     }
+ 104 | 
+ 105 |     pub fn has_oflag(&amp;self, flag: u32) -&gt; bool {
+ 106 |         self.c_oflag &amp; flag != 0
+ 107 |     }</pre></div>
+<div class='card'><h3>l1-007 [S3/S3] <code>kernel/src/pseudofs/dev/tty/mod.rs:88-100</code></h3><p><b>read_at 非前台返回 WouldBlock 而 write_at 忽略作业控制</b></p><p>read_at 在非前台进程组时返回 WouldBlock，但 write_at 无条件写入且不检查 TOSTOP 标志与前台进程组；同级读写路径作业控制语义不一致，后台进程写终端应可能收到 SIGTTOU。</p><pre>  76 |             return Err(AxError::OperationNotPermitted);
+  77 |         }
+  78 | 
+  79 |         self.terminal.job_control.set_foreground(&amp;pg)?;
+  80 |         Ok(())
+  81 |     }
+  82 | 
+  83 |     pub fn pty_number(&amp;self) -&gt; u32 {
+  84 |         self.terminal.pty_number.load(Ordering::Acquire)
+  85 |     }
+  86 | }
+  87 | 
+  88 | impl&lt;R: TtyRead, W: TtyWrite&gt; DeviceOps for Tty&lt;R, W&gt; {
+  89 |     fn read_at(&amp;self, buf: &amp;mut [u8], _offset: u64) -&gt; AxResult&lt;usize&gt; {
+  90 |         if self.is_ptm || self.terminal.job_control.current_in_foreground() {
+  91 |             self.ldisc.lock().read(buf)
+  92 |         } else {
+  93 |             Err(AxError::WouldBlock)
+  94 |         }
+  95 |     }
+  96 | 
+  97 |     fn write_at(&amp;self, buf: &amp;[u8], _offset: u64) -&gt; AxResult&lt;usize&gt; {
+  98 |         self.writer.write(buf);
+  99 |         Ok(buf.len())
+ 100 |     }
+ 101 | 
+ 102 |     fn ioctl(&amp;self, cmd: u32, arg: usize) -&gt; AxResult&lt;usize&gt; {
+ 103 |         use linux_raw_sys::ioctl::*;
+ 104 |         match cmd {
+ 105 |             TCGETA =&gt; {
+ 106 |                 (arg as *mut Termio)
+ 107 |                     .vm_write(self.terminal.termios.lock().as_ref().deref().to_termio())?;
+ 108 |             }
+ 109 |             TCGETS =&gt; {
+ 110 |                 (arg as *mut Termios).vm_write(*self.terminal.termios.lock().as_ref().deref())?;
+ 111 |             }
+ 112 |             TCGETS2 =&gt; {</pre></div>
+<div class='card'><h3>l1-008 [S3/S3-Leak] <code>kernel/src/pseudofs/dev/tty/pts.rs:11-31</code></h3><p><b>PTS_TABLE 静态表只增不减导致 pty 从端节点泄漏</b></p><p>PTS_TABLE 为进程级静态 FlattenObjects 表，add_slave 每次创建 pty 时插入一个 Arc&lt;Device&gt; 并分配 id，但仓库内不存在任何从该表移除条目的路径（无 remove/release 调用）。pty 主从端全部关闭后，对应 slave Device 仍被静态表强引用，/dev/pts/N 节点持续存在且 id 永不回收，长期运行会耗尽 16 个槽位并造成内存泄漏。</p><pre>   1 | use alloc::{borrow::Cow, boxed::Box, string::ToString, sync::Arc, vec::Vec};
+   2 | use core::sync::atomic::Ordering;
+   3 | 
+   4 | use axerrno::{AxError, AxResult};
+   5 | use axfs_ng_vfs::{DeviceId, NodeType, VfsResult};
+   6 | use flatten_objects::FlattenObjects;
+   7 | use kspin::SpinNoIrq;
+   8 | 
+   9 | use crate::pseudofs::{Device, NodeOpsMux, SimpleDirOps, SimpleFs, dev::tty::pty::PtyDriver};
+  10 | 
+  11 | static PTS_TABLE: SpinNoIrq&lt;FlattenObjects&lt;Arc&lt;Device&gt;, 16&gt;&gt; =
+  12 |     SpinNoIrq::new(FlattenObjects::new());
+  13 | 
+  14 | pub fn add_slave(fs: Arc&lt;SimpleFs&gt;, pty: Arc&lt;PtyDriver&gt;) -&gt; AxResult&lt;u32&gt; {
+  15 |     let terminal = pty.terminal.clone();
+  16 |     let mut table = PTS_TABLE.lock();
+  17 |     let pty_number = table
+  18 |         .add(Device::new(
+  19 |             fs,
+  20 |             NodeType::CharacterDevice,
+  21 |             DeviceId::default(),
+  22 |             pty,
+  23 |         ))
+  24 |         .map_err(|_| AxError::TooManyOpenFiles)? as u32;
+  25 |     terminal.pty_number.store(pty_number, Ordering::Release);
+  26 |     table
+  27 |         .get(pty_number as usize)
+  28 |         .unwrap()
+  29 |         .set_device_id(DeviceId::new(136, pty_number));
+  30 |     Ok(pty_number)
+  31 | }
+  32 | 
+  33 | /// /dev/pts directory
+  34 | pub struct PtsDir;
+  35 | 
+  36 | impl SimpleDirOps for PtsDir {
+  37 |     fn child_names&lt;&#x27;a&gt;(&amp;&#x27;a self) -&gt; Box&lt;dyn Iterator&lt;Item = Cow&lt;&#x27;a, str&gt;&gt; + &#x27;a&gt; {
+  38 |         let ids = PTS_TABLE
+  39 |             .lock()
+  40 |             .ids()
+  41 |             .map(|it| Cow::Owned(it.to_string()))
+  42 |             .collect::&lt;Vec&lt;_&gt;&gt;();
+  43 |         Box::new(ids.into_iter())</pre></div>
+<div class='card'><h3>l1-009 [S2/S2] <code>kernel/src/syscall/fs/ctl.rs:76-83</code></h3><p><b>FIONBIO 以 u8 读取用户参数并拒绝非 0/1 值</b></p><p>Linux 的 FIONBIO 参数为 int，任意非零值均视为开启非阻塞；此处按 *const u8 读取仅 1 字节，且显式拒绝 val!=0&amp;&amp;val!=1 返回 EINVAL，导致传入 2 等合法非零 int 时行为与 Linux 背离，且大端/小端下读取字节位置也可能错位。</p><pre>  64 |     PROTECTED_SYMLINKS.load(Ordering::Relaxed)
+  65 | }
+  66 | 
+  67 | pub fn set_protected_symlinks(enabled: bool) {
+  68 |     PROTECTED_SYMLINKS.store(enabled, Ordering::Relaxed);
+  69 | }
+  70 | 
+  71 | /// The ioctl() system call manipulates the underlying device parameters
+  72 | /// of special files.
+  73 | pub fn sys_ioctl(fd: i32, cmd: u32, arg: usize) -&gt; AxResult&lt;isize&gt; {
+  74 |     debug!(&quot;sys_ioctl &lt;= fd: {fd}, cmd: {cmd}, arg: {arg}&quot;);
+  75 |     let f = get_file_like(fd)?;
+  76 |     if cmd == FIONBIO {
+  77 |         let val = (arg as *const u8).vm_read()?;
+  78 |         if val != 0 &amp;&amp; val != 1 {
+  79 |             return Err(AxError::InvalidInput);
+  80 |         }
+  81 |         f.set_nonblocking(val != 0)?;
+  82 |         return Ok(0);
+  83 |     }
+  84 |     if cmd == FIOASYNC {
+  85 |         // Linux accepts this toggle on sockets and pipes.  Ownership and the
+  86 |         // delivery signal are already tracked by F_SETOWN/F_SETSIG; the
+  87 |         // poll-driven backends do not require another hardware mode switch.
+  88 |         // nginx treats ENOTTY here as a fatal worker-spawn error.
+  89 |         let _enabled = (arg as *const c_int).vm_read()? != 0;
+  90 |         return Ok(0);
+  91 |     }
+  92 |     if cmd == FS_IOC_GETFLAGS {
+  93 |         (arg as *mut u32).vm_write(inode_flags(f.path().as_ref()))?;
+  94 |         return Ok(0);
+  95 |     }</pre></div>
+<div class='card'><h3>l1-010 [S3/S3] <code>kernel/src/file/mod.rs:125-169</code></h3><p><b>statx转换硬编码DIO对齐且dev主次号拆分错误</b></p><p>statx转换对块设备硬编码stx_dio_mem_align=1、stx_dio_offset_align=512，未从底层设备获取真实对齐；且stx_dev_major取(value.dev&gt;&gt;32)、stx_dev_minor取低32位，与Linux dev_t编码（major低12位、minor低20位）不符，导致statx返回错误的设备号。</p><pre> 113 | 
+ 114 |         stat.st_atime = value.atime.as_secs() as _;
+ 115 |         stat.st_atime_nsec = value.atime.subsec_nanos() as _;
+ 116 |         stat.st_mtime = value.mtime.as_secs() as _;
+ 117 |         stat.st_mtime_nsec = value.mtime.subsec_nanos() as _;
+ 118 |         stat.st_ctime = value.ctime.as_secs() as _;
+ 119 |         stat.st_ctime_nsec = value.ctime.subsec_nanos() as _;
+ 120 | 
+ 121 |         stat
+ 122 |     }
+ 123 | }
+ 124 | 
+ 125 | impl From&lt;Kstat&gt; for statx {
+ 126 |     fn from(value: Kstat) -&gt; Self {
+ 127 |         // SAFETY: valid for statx
+ 128 |         let mut statx: statx = unsafe { core::mem::zeroed() };
+ 129 |         statx.stx_mask = STATX_BASIC_STATS | STATX_BTIME;
+ 130 |         if value.mode &amp; S_IFMT == S_IFBLK {
+ 131 |             statx.stx_mask |= STATX_DIOALIGN;
+ 132 |             statx.stx_dio_mem_align = 1;
+ 133 |             statx.stx_dio_offset_align = 512;
+ 134 |         }
+ 135 |         statx.stx_blksize = value.blksize as _;
+ 136 |         statx.stx_attributes = value.attributes;
+ 137 |         statx.stx_nlink = value.nlink as _;
+ 138 |         statx.stx_uid = value.uid as _;
+ 139 |         statx.stx_gid = value.gid as _;
+ 140 |         statx.stx_mode = value.mode as _;
+ 141 |         statx.stx_ino = value.ino as _;
+ 142 |         statx.stx_size = value.size as _;
+ 143 |         statx.stx_blocks = value.blocks as _;
+ 144 |         statx.stx_attributes_mask = value.attributes_mask
+ 145 |             | (STATX_ATTR_COMPRESSED
+ 146 |                 | STATX_ATTR_IMMUTABLE
+ 147 |                 | STATX_ATTR_APPEND
+ 148 |                 | STATX_ATTR_NODUMP
+ 149 |                 | STATX_ATTR_MOUNT_ROOT) as u64;
+ 150 |         statx.stx_rdev_major = value.rdev.major();
+ 151 |         statx.stx_rdev_minor = value.rdev.minor();
+ 152 | 
+ 153 |         fn time_to_statx(time: &amp;Duration) -&gt; statx_timestamp {
+ 154 |             statx_timestamp {
+ 155 |                 tv_sec: time.as_secs() as _,
+ 156 |                 tv_nsec: time.subsec_nanos() as _,
+ 157 |                 __reserved: 0,
+ 158 |             }
+ 159 |         }
+ 160 |         statx.stx_atime = time_to_statx(&amp;value.atime);
+ 161 |         statx.stx_btime = time_to_statx(&amp;value.btime);
+ 162 |         statx.stx_ctime = time_to_statx(&amp;value.ctime);
+ 163 |         statx.stx_mtime = time_to_statx(&amp;value.mtime);
+ 164 | 
+ 165 |         statx.stx_dev_major = (value.dev &gt;&gt; 32) as _;
+ 166 |         statx.stx_dev_minor = value.dev as _;
+ 167 | 
+ 168 |         statx
+ 169 |     }
+ 170 | }
+ 171 | 
+ 172 | pub trait WriteBuf: Write + IoBufMut {}
+ 173 | impl&lt;T: Write + IoBufMut&gt; WriteBuf for T {}
+ 174 | pub type IoDst&lt;&#x27;a&gt; = dyn WriteBuf + &#x27;a;
+ 175 | 
+ 176 | pub trait ReadBuf: Read + IoBuf {}
+ 177 | impl&lt;T: Read + IoBuf&gt; ReadBuf for T {}
+ 178 | pub type IoSrc&lt;&#x27;a&gt; = dyn ReadBuf + &#x27;a;
+ 179 | 
+ 180 | #[allow(dead_code)]
+ 181 | pub trait FileLike: Pollable + DowncastSync {</pre></div>
+<div class='card'><h3>l1-011 [S3/S3] <code>kernel/src/file/mod.rs:180-235</code></h3><p><b>FileLike默认stat返回伪造Kstat而非报错</b></p><p>FileLike trait为stat提供默认实现返回Kstat::default()（ino=1、uid=1、gid=1、blksize=4096），未实现stat的文件类型（如eventfd、signalfd等）会静默返回伪造元数据而非ENOSYS/EINVAL，使fstat对不支持的文件返回虚假成功。</p><pre> 168 |         statx
+ 169 |     }
+ 170 | }
+ 171 | 
+ 172 | pub trait WriteBuf: Write + IoBufMut {}
+ 173 | impl&lt;T: Write + IoBufMut&gt; WriteBuf for T {}
+ 174 | pub type IoDst&lt;&#x27;a&gt; = dyn WriteBuf + &#x27;a;
+ 175 | 
+ 176 | pub trait ReadBuf: Read + IoBuf {}
+ 177 | impl&lt;T: Read + IoBuf&gt; ReadBuf for T {}
+ 178 | pub type IoSrc&lt;&#x27;a&gt; = dyn ReadBuf + &#x27;a;
+ 179 | 
+ 180 | #[allow(dead_code)]
+ 181 | pub trait FileLike: Pollable + DowncastSync {
+ 182 |     fn read(&amp;self, _dst: &amp;mut IoDst) -&gt; AxResult&lt;usize&gt; {
+ 183 |         Err(AxError::InvalidInput)
+ 184 |     }
+ 185 | 
+ 186 |     fn write(&amp;self, _src: &amp;mut IoSrc) -&gt; AxResult&lt;usize&gt; {
+ 187 |         Err(AxError::InvalidInput)
+ 188 |     }
+ 189 | 
+ 190 |     fn stat(&amp;self) -&gt; AxResult&lt;Kstat&gt; {
+ 191 |         Ok(Kstat::default())
+ 192 |     }
+ 193 | 
+ 194 |     fn path(&amp;self) -&gt; Cow&lt;&#x27;_, str&gt;;
+ 195 | 
+ 196 |     fn proc_fdinfo(&amp;self) -&gt; Option&lt;String&gt; {
+ 197 |         None
+ 198 |     }
+ 199 | 
+ 200 |     fn ioctl(&amp;self, _cmd: u32, _arg: usize) -&gt; AxResult&lt;usize&gt; {
+ 201 |         Err(AxError::NotATty)
+ 202 |     }
+ 203 | 
+ 204 |     fn nonblocking(&amp;self) -&gt; bool {
+ 205 |         false
+ 206 |     }
+ 207 | 
+ 208 |     fn set_nonblocking(&amp;self, _nonblocking: bool) -&gt; AxResult {
+ 209 |         Ok(())
+ 210 |     }
+ 211 | 
+ 212 |     fn status_flags(&amp;self) -&gt; u32 {
+ 213 |         if self.nonblocking() { O_NONBLOCK } else { 0 }
+ 214 |     }
+ 215 | 
+ 216 |     fn set_status_flags(&amp;self, flags: u32) -&gt; AxResult {
+ 217 |         self.set_nonblocking(flags &amp; O_NONBLOCK != 0)
+ 218 |     }
+ 219 | 
+ 220 |     fn from_fd(fd: c_int) -&gt; AxResult&lt;Arc&lt;Self&gt;&gt;
+ 221 |     where
+ 222 |         Self: Sized + &#x27;static,
+ 223 |     {
+ 224 |         get_file_like(fd)?
+ 225 |             .downcast_arc()
+ 226 |             .map_err(|_| AxError::InvalidInput)
+ 227 |     }
+ 228 | 
+ 229 |     fn add_to_fd_table(self, cloexec: bool) -&gt; AxResult&lt;c_int&gt;
+ 230 |     where
+ 231 |         Self: Sized + &#x27;static,
+ 232 |     {
+ 233 |         add_file_like(Arc::new(self), cloexec)
+ 234 |     }
+ 235 | }
+ 236 | impl_downcast!(sync FileLike);
+ 237 | 
+ 238 | #[derive(Clone)]
+ 239 | pub struct FileDescriptor {
+ 240 |     pub inner: Arc&lt;dyn FileLike&gt;,
+ 241 |     pub cloexec: bool,
+ 242 | }
+ 243 | 
+ 244 | #[derive(Debug, Clone, Copy)]
+ 245 | pub struct AsyncFcntlState {
+ 246 |     pub owner_type: i32,
+ 247 |     pub owner_pid: i32,</pre></div>
+<div class='card'><h3>l1-012 [S3/S3] <code>kernel/src/pseudofs/device.rs:155-168</code></h3><p><b>无 Pollable 设备默认报告 IN|OUT 恒可读写</b></p><p>Device 的 Pollable 实现在 ops.as_pollable() 为 None 时直接返回 IoEvents::IN | IoEvents::OUT，使所有未实现 poll 的设备（如只写或只读设备）在 epoll/select 中恒报告可读可写，可能造成上层忙轮询或错误唤醒；register 在无 pollable 时静默丢弃注册。</p><pre> 143 |         }
+ 144 |     }
+ 145 | 
+ 146 |     fn set_symlink(&amp;self, _target: &amp;str) -&gt; VfsResult&lt;()&gt; {
+ 147 |         Err(VfsError::BadFileDescriptor)
+ 148 |     }
+ 149 | 
+ 150 |     fn ioctl(&amp;self, cmd: u32, arg: usize) -&gt; VfsResult&lt;usize&gt; {
+ 151 |         self.ops.ioctl(cmd, arg)
+ 152 |     }
+ 153 | }
+ 154 | 
+ 155 | impl Pollable for Device {
+ 156 |     fn poll(&amp;self) -&gt; IoEvents {
+ 157 |         if let Some(pollable) = self.ops.as_pollable() {
+ 158 |             pollable.poll()
+ 159 |         } else {
+ 160 |             IoEvents::IN | IoEvents::OUT
+ 161 |         }
+ 162 |     }
+ 163 | 
+ 164 |     fn register(&amp;self, context: &amp;mut Context&lt;&#x27;_&gt;, events: IoEvents) {
+ 165 |         if let Some(pollable) = self.ops.as_pollable() {
+ 166 |             pollable.register(context, events);
+ 167 |         }
+ 168 |     }
+ 169 | }</pre></div>
+<div class='card'><h3>l1-013 [S3/S3] <code>kernel/src/syscall/fs/ctl.rs:227-237</code></h3><p><b>mkdirat 权限检查仅用 egid 忽略附加组</b></p><p>sys_mkdirat 与 can_write_dir 仅比较 euid==uid 或 egid==gid 决定权限位 shift，未考虑进程 supplementary groups。若用户通过附加组获得目录写权限，此处会误判 PermissionDenied，与 Linux 语义背离。</p><pre> 215 |         }
+ 216 |         let dir_stat = dir.metadata()?;
+ 217 |         debug!(
+ 218 |             &quot;sys_mkdirat: creating {} in parent (mode={:#o}, SET_GID={}, gid={})&quot;,
+ 219 |             name,
+ 220 |             dir_stat.mode.bits(),
+ 221 |             dir_stat.mode.contains(NodePermission::SET_GID),
+ 222 |             dir_stat.gid
+ 223 |         );
+ 224 |         if dir.mount_flags() &amp; MS_RDONLY != 0 {
+ 225 |             return Err(AxError::ReadOnlyFilesystem);
+ 226 |         }
+ 227 |         if euid != 0
+ 228 |             &amp;&amp; !can_write_dir(
+ 229 |                 dir_stat.mode.bits() as u32,
+ 230 |                 dir_stat.uid,
+ 231 |                 dir_stat.gid,
+ 232 |                 euid,
+ 233 |                 egid,
+ 234 |             )
+ 235 |         {
+ 236 |             return Err(AxError::PermissionDenied);
+ 237 |         }
+ 238 |         check_link_count_limit(&amp;dir)?;
+ 239 | 
+ 240 |         let mut permission = NodePermission::from_bits_truncate(mode as u16);
+ 241 |         let gid = if dir_stat.mode.contains(NodePermission::SET_GID) {
+ 242 |             debug!(
+ 243 |                 &quot;Parent dir has SET_GID, inheriting gid={} and setting SET_GID&quot;,
+ 244 |                 dir_stat.gid
+ 245 |             );
+ 246 |             permission.insert(NodePermission::SET_GID);
+ 247 |             dir_stat.gid
+ 248 |         } else {
+ 249 |             debug!(</pre></div>
+<div class='card'><h3>l1-014 [S3/S3] <code>kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:420-507</code></h3><p><b>Polling/External 模式 spawn 的 tty 轮询任务无退出路径</b></p><p>LineDiscipline::new 在 ProcessMode::Polling/External 下 spawn_with_name 常驻任务，循环内无终止条件，也不持有可被 Drop 通知的取消句柄；当 tty 关闭、LineDiscipline 被释放后，后台任务仍持有 reader/poll_rx 的 Arc 持续轮询，造成任务与缓冲资源永久泄漏。</p><pre> 408 | 
+ 409 | pub struct LineDiscipline&lt;R, W&gt; {
+ 410 |     terminal: Arc&lt;Terminal&gt;,
+ 411 |     buf_rx: CachingCons&lt;ReadBuf&gt;,
+ 412 |     poll_tx: Arc&lt;PollSet&gt;,
+ 413 |     clear_line_buf: Arc&lt;AtomicBool&gt;,
+ 414 |     flush_input: Arc&lt;AtomicBool&gt;,
+ 415 |     pending_eof: Arc&lt;AtomicUsize&gt;,
+ 416 |     processor: Processor&lt;R, W&gt;,
+ 417 | }
+ 418 | 
+ 419 | impl&lt;R: TtyRead, W: TtyWrite&gt; LineDiscipline&lt;R, W&gt; {
+ 420 |     pub fn new(terminal: Arc&lt;Terminal&gt;, config: TtyConfig&lt;R, W&gt;) -&gt; Self {
+ 421 |         let (buf_tx, buf_rx) = ReadBuf::default().split();
+ 422 | 
+ 423 |         let clear_line_buf = Arc::new(AtomicBool::new(false));
+ 424 |         let flush_input = Arc::new(AtomicBool::new(false));
+ 425 |         let pending_eof = Arc::new(AtomicUsize::new(0));
+ 426 |         let mut reader = InputReader {
+ 427 |             terminal: terminal.clone(),
+ 428 | 
+ 429 |             reader: config.reader,
+ 430 |             writer: config.writer,
+ 431 | 
+ 432 |             buf_tx,
+ 433 |             read_buf: [0; BUF_SIZE],
+ 434 |             read_range: 0..0,
+ 435 | 
+ 436 |             line_buf: Vec::new(),
+ 437 |             line_read: None,
+ 438 |             clear_line_buf: clear_line_buf.clone(),
+ 439 |             flush_input: flush_input.clone(),
+ 440 |             pending_eof: pending_eof.clone(),
+ 441 |         };
+ 442 | 
+ 443 |         let poll_tx = Arc::new(PollSet::new());
+ 444 |         let processor = match config.process_mode {
+ 445 |             ProcessMode::Manual =&gt; Processor::Manual(reader),
+ 446 |             ProcessMode::Polling(interval) =&gt; {
+ 447 |                 let poll_rx = Arc::new(PollSet::new());
+ 448 |                 axtask::spawn_with_name(
+ 449 |                     {
+ 450 |                         let poll_rx = poll_rx.clone();
+ 451 |                         move || loop {
+ 452 |                             while reader.poll() {
+ 453 |                                 poll_rx.wake();
+ 454 |                             }
+ 455 |                             axtask::sleep(interval);
+ 456 |                         }
+ 457 |                     },
+ 458 |                     &quot;tty-poller&quot;.into(),
+ 459 |                 );
+ 460 |                 Processor::External(poll_rx)
+ 461 |             }
+ 462 |             ProcessMode::External(register) =&gt; {
+ 463 |                 let poll_rx = Arc::new(PollSet::new());
+ 464 |                 axtask::spawn_with_name(
+ 465 |                     {
+ 466 |                         let poll_rx = poll_rx.clone();
+ 467 |                         let poll_tx = poll_tx.clone();
+ 468 |                         move || {
+ 469 |                             block_on_latency_sensitive(poll_fn(|cx| {
+ 470 |                                 while reader.poll() {
+ 471 |                                     poll_rx.wake();
+ 472 |                                 }
+ 473 |                                 poll_tx.register(cx.waker());
+ 474 |                                 register(cx.waker().clone());
+ 475 |                                 while reader.poll() {
+ 476 |                                     poll_rx.wake();
+ 477 |                                 }
+ 478 |                                 Poll::Pending
+ 479 |                             }))
+ 480 |                         }
+ 481 |                     },
+ 482 |                     &quot;tty-reader&quot;.into(),
+ 483 |                 );
+ 484 |                 Processor::External(poll_rx)
+ 485 |             }
+ 486 |             ProcessMode::None(poll_rx) =&gt; {
+ 487 |                 // Destruct the reader here
+ 488 |                 Processor::None(
+ 489 |                     SimpleReader {
+ 490 |                         reader: reader.reader,
+ 491 |                         read_buf: [0; BUF_SIZE],
+ 492 |                         buf_tx: reader.buf_tx,
+ 493 |                     },
+ 494 |                     poll_rx,
+ 495 |                 )
+ 496 |             }
+ 497 |         };
+ 498 |         Self {
+ 499 |             terminal,
+ 500 |             buf_rx,
+ 5</pre></div>
+<div class='card'><h3>l1-015 [S3/S3] <code>kernel/src/file/fs.rs:132-153</code></h3><p><b>stat 对特殊节点与 inode flags 仅按绝对路径匹配</b></p><p>ResolveAtResult::stat 通过 file.absolute_path() 查 SPECIAL_NODES 与 INODE_FLAGS，路径解析失败或硬链接/重命名后路径变化会导致特殊节点 mode/rdev 与 flags 丢失；且 attributes_mask 恒为 0 却写入 attributes 位，statx 消费方可能忽略这些属性。</p><pre> 120 |     File(Location),
+ 121 |     Other(Arc&lt;dyn FileLike&gt;),
+ 122 | }
+ 123 | 
+ 124 | impl ResolveAtResult {
+ 125 |     pub fn into_file(self) -&gt; Option&lt;Location&gt; {
+ 126 |         match self {
+ 127 |             Self::File(file) =&gt; Some(file),
+ 128 |             Self::Other(_) =&gt; None,
+ 129 |         }
+ 130 |     }
+ 131 | 
+ 132 |     pub fn stat(&amp;self) -&gt; AxResult&lt;Kstat&gt; {
+ 133 |         match self {
+ 134 |             Self::File(file) =&gt; {
+ 135 |                 let mut stat = cached_metadata(file).map(|it| metadata_to_kstat(&amp;it))?;
+ 136 |                 if let Ok(path) = file.absolute_path()
+ 137 |                     &amp;&amp; let Some(special) = SPECIAL_NODES.read().get(path.as_str()).copied()
+ 138 |                 {
+ 139 |                     stat.mode = special.mode;
+ 140 |                     stat.rdev = special.rdev;
+ 141 |                 }
+ 142 |                 if let Ok(path) = file.absolute_path() {
+ 143 |                     let path = path.as_str();
+ 144 |                     stat.attributes |= inode_flags(path) as u64;
+ 145 |                     if file.is_root_of_mount() {
+ 146 |                         stat.attributes |= STATX_ATTR_MOUNT_ROOT as u64;
+ 147 |                     }
+ 148 |                 }
+ 149 |                 Ok(stat)
+ 150 |             }
+ 151 |             Self::Other(file_like) =&gt; file_like.stat(),
+ 152 |         }
+ 153 |     }
+ 154 | }
+ 155 | 
+ 156 | pub fn resolve_at(dirfd: c_int, path: Option&lt;&amp;str&gt;, flags: u32) -&gt; AxResult&lt;ResolveAtResult&gt; {
+ 157 |     match path {
+ 158 |         Some(&quot;&quot;) | None =&gt; {
+ 159 |             if flags &amp; AT_EMPTY_PATH == 0 {
+ 160 |                 return Err(AxError::NotFound);
+ 161 |             }
+ 162 |             if dirfd == AT_FDCWD {
+ 163 |                 return Ok(ResolveAtResult::File(
+ 164 |                     FS_CONTEXT.lock().current_dir().clone(),
+ 165 |                 ));</pre></div>
+<div class='card'><h3>l1-016 [S3/S3] <code>kernel/src/syscall/fs/ctl.rs:1012-1017</code></h3><p><b>chown 清除 setgid 位条件与 Linux 语义不符</b></p><p>代码注释称 chown 对非目录且 group-executable 时清除 setgid，但 Linux 实际是：非 root 调用 chown 时清除 setuid/setgid；root 调用仅在文件可执行时清 setgid。此处对所有调用者无条件清 setuid，且仅按 GROUP_EXEC 清 setgid，未区分调用者权限，可能误清或漏清权限位。</p><pre>1000 |     if loc.mount_flags() &amp; MS_RDONLY != 0 {
+1001 |         return Err(AxError::ReadOnlyFilesystem);
+1002 |     }
+1003 | 
+1004 |     let mut mode = meta.mode;
+1005 |     debug!(
+1006 |         &quot;sys_fchownat: path={:?}, before: mode={:#o} (SET_GID={}), node_type={:?}&quot;,
+1007 |         path,
+1008 |         mode.bits(),
+1009 |         mode.contains(NodePermission::SET_GID),
+1010 |         meta.node_type
+1011 |     );
+1012 |     // chown always clears the setuid bits
+1013 |     mode.remove(NodePermission::SET_UID);
+1014 |     // chown also removes the setgid bits if group-executable, but NOT for directories
+1015 |     if meta.node_type != NodeType::Directory &amp;&amp; mode.contains(NodePermission::GROUP_EXEC) {
+1016 |         mode.remove(NodePermission::SET_GID);
+1017 |     }
+1018 |     debug!(
+1019 |         &quot;sys_fchownat: after: mode={:#o} (SET_GID={})&quot;,
+1020 |         mode.bits(),
+1021 |         mode.contains(NodePermission::SET_GID)
+1022 |     );
+1023 | 
+1024 |     let uid = if uid == -1 { meta.uid } else { uid as _ };
+1025 |     let gid = if gid == -1 { meta.gid } else { gid as _ };
+1026 |     if proc_data.euid() != 0 {
+1027 |         if proc_data.euid() != meta.uid || uid != meta.uid || gid != proc_data.egid() {
+1028 |             return Err(AxError::OperationNotPermitted);
+1029 |         }</pre></div>
+<div class='card'><h3>l1-017 [S3/S3] <code>kernel/src/pseudofs/dev/tty/terminal/job.rs:33-38</code></h3><p><b>无前台进程组时current_in_foreground恒为true</b></p><p>foreground为Weak且upgrade为None时is_none_or返回true，即未设置前台进程组时任何进程都被视为前台，导致SIGTTIN/SIGTTOU抑制与后台读写检查失效，与Linux无前台组应视为非前台或按会话判定的语义不符。</p><pre>  21 |     }
+  22 | }
+  23 | 
+  24 | impl JobControl {
+  25 |     pub fn new() -&gt; Self {
+  26 |         Self {
+  27 |             foreground: SpinNoIrq::new(Weak::new()),
+  28 |             session: SpinNoIrq::new(Weak::new()),
+  29 |             poll_fg: PollSet::new(),
+  30 |         }
+  31 |     }
+  32 | 
+  33 |     pub fn current_in_foreground(&amp;self) -&gt; bool {
+  34 |         self.foreground
+  35 |             .lock()
+  36 |             .upgrade()
+  37 |             .is_none_or(|pg| Arc::ptr_eq(&amp;current().as_thread().proc_data.proc.group(), &amp;pg))
+  38 |     }
+  39 | 
+  40 |     pub fn foreground(&amp;self) -&gt; Option&lt;Arc&lt;ProcessGroup&gt;&gt; {
+  41 |         self.foreground.lock().upgrade()
+  42 |     }
+  43 | 
+  44 |     pub fn set_foreground(&amp;self, pg: &amp;Arc&lt;ProcessGroup&gt;) -&gt; AxResult&lt;()&gt; {
+  45 |         let mut guard = self.foreground.lock();
+  46 |         let weak = Arc::downgrade(pg);
+  47 |         if Weak::ptr_eq(&amp;weak, &amp;*guard) {
+  48 |             return Ok(());
+  49 |         }
+  50 | </pre></div>
+<div class='card'><h3>l1-018 [S3/S3] <code>kernel/src/syscall/fs/ctl.rs:593-625</code></h3><p><b>getdents64 在缓冲区过小时返回 EINVAL 而非 0</b></p><p>Linux 语义：当用户缓冲区不足以容纳下一个目录项时，getdents64 应返回 0（表示目录结束/无更多可返回项），而此处 has_remaining &amp;&amp; buffer.offset == 0 时返回 AxError::InvalidInput（EINVAL）。这会让调用方（如 ls、readdir 循环）在缓冲区恰好过小时收到错误而非正常终止，属于可观测的 ABI 语义背离。</p><pre> 581 |             });
+ 582 | 
+ 583 |             let name_ptr = entry_ptr.add(NAME_OFFSET);
+ 584 |             name_ptr.copy_from_nonoverlapping(name.as_ptr(), name.len());
+ 585 |             name_ptr.add(name.len()).write(0);
+ 586 |         }
+ 587 | 
+ 588 |         self.offset += len;
+ 589 |         true
+ 590 |     }
+ 591 | }
+ 592 | 
+ 593 | pub fn sys_getdents64(fd: i32, buf: *mut u8, len: usize) -&gt; AxResult&lt;isize&gt; {
+ 594 |     debug!(&quot;sys_getdents64 &lt;= fd: {fd}, buf: {buf:?}, len: {len}&quot;);
+ 595 | 
+ 596 |     let mut buffer = DirBuffer::new(len);
+ 597 | 
+ 598 |     let dir = Directory::from_fd(fd)?;
+ 599 |     let mut dir_offset = dir.offset.lock();
+ 600 | 
+ 601 |     if dir.inner().is_unlinked()? {
+ 602 |         return Err(AxError::NotFound);
+ 603 |     }
+ 604 | 
+ 605 |     let mut has_remaining = false;
+ 606 | 
+ 607 |     dir.inner()
+ 608 |         .read_dir(*dir_offset, &amp;mut |name: &amp;str, ino, node_type, offset| {
+ 609 |             has_remaining = true;
+ 610 |             if !buffer.write_entry(ino, offset as _, node_type, name.as_bytes()) {
+ 611 |                 return false;
+ 612 |             }
+ 613 |             *dir_offset = offset;
+ 614 |             true
+ 615 |         })?;
+ 616 |     update_atime_for_access(dir.inner(), true);
+ 617 | 
+ 618 |     if has_remaining &amp;&amp; buffer.offset == 0 {
+ 619 |         return Err(AxError::InvalidInput);
+ 620 |     }
+ 621 | 
+ 622 |     vm_write_slice(buf, &amp;buffer.buf)?;
+ 623 | 
+ 624 |     Ok(buffer.offset as _)
+ 625 | }
+ 626 | 
+ 627 | /// create a link from new_path to old_path
+ 628 | /// old_path: old file path
+ 629 | /// new_path: new file path
+ 630 | /// flags: link flags
+ 631 | /// return value: return 0 when success, else return -1.
+ 632 | pub fn sys_linkat(
+ 633 |     old_dirfd: c_int,
+ 634 |     old_path: *const c_char,
+ 635 |     new_dirfd: c_int,
+ 636 |     new_path: *const c_char,
+ 637 |     flags: u32,</pre></div>
+<div class='card'><h3>l1-019 [S1/S1-B] <code>kernel/src/syscall/mod.rs:858-859</code></h3><p><b>userfaultfd 与 io_uring_setup 恒定失败桩</b></p><p>userfaultfd 直接返回 EPERM、io_uring_setup 直接返回 Unsupported，未做任何参数校验或能力判断，属于对外暴露系统调用号却以恒定错误桩替代实现的空桩；若测试或用户态依赖其语义将出现功能缺口。</p><pre> 846 |             uctx.arg4() as _,
+ 847 |         ),
+ 848 |         Sysno::fsmount =&gt; sys_fsmount(uctx.arg0() as _, uctx.arg1() as _, uctx.arg2() as _),
+ 849 |         Sysno::move_mount =&gt; sys_move_mount(
+ 850 |             uctx.arg0() as _,
+ 851 |             uctx.arg1() as _,
+ 852 |             uctx.arg2() as _,
+ 853 |             uctx.arg3() as _,
+ 854 |             uctx.arg4() as _,
+ 855 |         ),
+ 856 |         Sysno::open_tree =&gt; sys_open_tree(uctx.arg0() as _, uctx.arg1() as _, uctx.arg2() as _),
+ 857 | 
+ 858 |         Sysno::userfaultfd =&gt; Err(AxError::from(LinuxError::EPERM)),
+ 859 |         Sysno::io_uring_setup =&gt; Err(AxError::Unsupported),
+ 860 | 
+ 861 |         // dummy fds
+ 862 |         Sysno::perf_event_open | Sysno::fspick | Sysno::memfd_secret =&gt; sys_dummy_fd(sysno),
+ 863 | 
+ 864 |         Sysno::bpf =&gt; sys_bpf(uctx.arg0() as _, uctx.arg1() as _, uctx.arg2() as _),
+ 865 | 
+ 866 |         Sysno::timer_create =&gt; {
+ 867 |             sys_timer_create(uctx.arg0() as _, uctx.arg1() as _, uctx.arg2() as _)
+ 868 |         }
+ 869 |         Sysno::timer_delete =&gt; sys_timer_delete(uctx.arg0() as _),
+ 870 |         Sysno::timer_getoverrun =&gt; sys_timer_getoverrun(uctx.arg0() as _),
+ 871 |         Sysno::timer_gettime =&gt; sys_timer_gettime(uctx.arg0() as _, uctx.arg1() as _),</pre></div>
+<div class='card'><h3>l1-020 [S3/S3-Logic] <code>kernel/src/pseudofs/dev/tty/mod.rs:89-95</code></h3><p><b>后台进程读控制终端未发送 SIGTTIN 而仅返回 WouldBlock</b></p><p>Tty::read_at 在非 ptm 且当前进程组不在前台时直接返回 AxError::WouldBlock。Linux 语义要求后台进程组读取控制终端时向该进程组发送 SIGTTIN 信号（默认停止进程），仅当信号被忽略/阻塞时才返回 EIO。此处完全省略信号递送，后台读会静默阻塞或忙轮询，与作业控制语义不符。</p><pre>  77 |         }
+  78 | 
+  79 |         self.terminal.job_control.set_foreground(&amp;pg)?;
+  80 |         Ok(())
+  81 |     }
+  82 | 
+  83 |     pub fn pty_number(&amp;self) -&gt; u32 {
+  84 |         self.terminal.pty_number.load(Ordering::Acquire)
+  85 |     }
+  86 | }
+  87 | 
+  88 | impl&lt;R: TtyRead, W: TtyWrite&gt; DeviceOps for Tty&lt;R, W&gt; {
+  89 |     fn read_at(&amp;self, buf: &amp;mut [u8], _offset: u64) -&gt; AxResult&lt;usize&gt; {
+  90 |         if self.is_ptm || self.terminal.job_control.current_in_foreground() {
+  91 |             self.ldisc.lock().read(buf)
+  92 |         } else {
+  93 |             Err(AxError::WouldBlock)
+  94 |         }
+  95 |     }
+  96 | 
+  97 |     fn write_at(&amp;self, buf: &amp;[u8], _offset: u64) -&gt; AxResult&lt;usize&gt; {
+  98 |         self.writer.write(buf);
+  99 |         Ok(buf.len())
+ 100 |     }
+ 101 | 
+ 102 |     fn ioctl(&amp;self, cmd: u32, arg: usize) -&gt; AxResult&lt;usize&gt; {
+ 103 |         use linux_raw_sys::ioctl::*;
+ 104 |         match cmd {
+ 105 |             TCGETA =&gt; {
+ 106 |                 (arg as *mut Termio)
+ 107 |                     .vm_write(self.terminal.termios.lock().as_ref().deref().to_termio())?;</pre></div>
+<div class='card'><h3>l1-021 [S3/S3] <code>kernel/src/syscall/fs/ctl.rs:364-374</code></h3><p><b>can_write_dir 要求读写位同时置位</b></p><p>can_write_dir 以 required=0o3&lt;&lt;shift 并要求 mode&amp;required==required，即同时要求读(r)与写(w)位；Linux 仅要求写位即可在目录中创建条目，导致仅有 w 无 r 的目录被错误拒绝，权限判定过严。</p><pre> 352 |         }
+ 353 |     })?;
+ 354 | 
+ 355 |     if special &amp;&amp; let Ok(path) = loc.absolute_path() {
+ 356 |         register_special_node(path.to_string(), mode, dev_id_from_raw(dev));
+ 357 |     }
+ 358 | 
+ 359 |     notify_inotify_dirent(dirfd, &amp;path, IN_CREATE, false, 0);
+ 360 |     notify_fanotify_create(dirfd, &amp;path, false);
+ 361 |     Ok(0)
+ 362 | }
+ 363 | 
+ 364 | fn can_write_dir(mode: u32, uid: u32, gid: u32, euid: u32, egid: u32) -&gt; bool {
+ 365 |     let shift = if euid == uid {
+ 366 |         6
+ 367 |     } else if egid == gid {
+ 368 |         3
+ 369 |     } else {
+ 370 |         0
+ 371 |     };
+ 372 |     let required = 0o3 &lt;&lt; shift;
+ 373 |     mode &amp; required == required
+ 374 | }
+ 375 | 
+ 376 | fn can_write_file(mode: u32, uid: u32, gid: u32, euid: u32, egid: u32) -&gt; bool {
+ 377 |     let shift = if euid == uid {
+ 378 |         6
+ 379 |     } else if egid == gid {
+ 380 |         3
+ 381 |     } else {
+ 382 |         0
+ 383 |     };
+ 384 |     mode &amp; (0o2 &lt;&lt; shift) != 0
+ 385 | }
+ 386 | </pre></div>
+<div class='card'><h3>l1-022 [S2/S2] <code>kernel/src/syscall/fs/ctl.rs:614-625</code></h3><p><b>sys_getdents64 持目录锁跨用户态拷贝</b></p><p>第 615 行闭包内持有目录相关锁/守卫，第 622 行 vm_write_slice 写用户缓冲区；若拷贝缺页，持锁跨用户态访问存在死锁风险。</p><pre> 602 |         return Err(AxError::NotFound);
+ 603 |     }
+ 604 | 
+ 605 |     let mut has_remaining = false;
+ 606 | 
+ 607 |     dir.inner()
+ 608 |         .read_dir(*dir_offset, &amp;mut |name: &amp;str, ino, node_type, offset| {
+ 609 |             has_remaining = true;
+ 610 |             if !buffer.write_entry(ino, offset as _, node_type, name.as_bytes()) {
+ 611 |                 return false;
+ 612 |             }
+ 613 |             *dir_offset = offset;
+ 614 |             true
+ 615 |         })?;
+ 616 |     update_atime_for_access(dir.inner(), true);
+ 617 | 
+ 618 |     if has_remaining &amp;&amp; buffer.offset == 0 {
+ 619 |         return Err(AxError::InvalidInput);
+ 620 |     }
+ 621 | 
+ 622 |     vm_write_slice(buf, &amp;buffer.buf)?;
+ 623 | 
+ 624 |     Ok(buffer.offset as _)
+ 625 | }
+ 626 | 
+ 627 | /// create a link from new_path to old_path
+ 628 | /// old_path: old file path
+ 629 | /// new_path: new file path
+ 630 | /// flags: link flags
+ 631 | /// return value: return 0 when success, else return -1.
+ 632 | pub fn sys_linkat(
+ 633 |     old_dirfd: c_int,
+ 634 |     old_path: *const c_char,
+ 635 |     new_dirfd: c_int,
+ 636 |     new_path: *const c_char,
+ 637 |     flags: u32,</pre></div>
+<div class='card'><h3>l1-023 [S3/S3] <code>kernel/src/syscall/fs/ctl.rs:192-272</code></h3><p><b>sys_mkdirat 未校验父目录搜索权限与 sticky 位</b></p><p>mkdirat 仅检查父目录写权限，未检查搜索(x)权限，也未处理父目录 sticky 位对删除/创建的限制；同时 mode 中 S_ISUID/S_ISGID 未按 Linux 规则在非特权用户下清除，可能创建带 setgid 的目录。</p><pre> 180 |     let path = vm_load_string(path)?;
+ 181 |     debug!(&quot;sys_chroot &lt;= path: {path}&quot;);
+ 182 | 
+ 183 |     let mut fs = FS_CONTEXT.lock();
+ 184 |     let loc = fs.resolve(path)?;
+ 185 |     if loc.node_type() != NodeType::Directory {
+ 186 |         return Err(AxError::NotADirectory);
+ 187 |     }
+ 188 |     *fs = FsContext::new(loc);
+ 189 |     Ok(0)
+ 190 | }
+ 191 | 
+ 192 | pub fn sys_mkdirat(dirfd: i32, path: *const c_char, mode: u32) -&gt; AxResult&lt;isize&gt; {
+ 193 |     let path = vm_load_string(path)?;
+ 194 |     debug!(&quot;sys_mkdirat &lt;= dirfd: {dirfd}, path: {path}, mode: {mode}&quot;);
+ 195 |     if path.is_empty() {
+ 196 |         return Err(AxError::NotFound);
+ 197 |     }
+ 198 | 
+ 199 |     let curr = current();
+ 200 |     let proc_data = &amp;curr.as_thread().proc_data;
+ 201 |     let mode = mode &amp; !proc_data.umask();
+ 202 |     let euid = proc_data.euid();
+ 203 |     let egid = proc_data.egid();
+ 204 | 
+ 205 |     // The parent directory serializes lookup/create against mutations of the
+ 206 |     // same directory. Independent directory creation must not share one
+ 207 |     // system-wide namespace critical section.
+ 208 |     with_fs(dirfd, |fs| {
+ 209 |         let path = Path::new(path.as_str());
+ 210 |         let (dir, name) = fs.resolve_nonexistent(path)?;
+ 211 |         match dir.lookup_no_follow_fresh(name) {
+ 212 |             Ok(_) =&gt; return Err(AxError::AlreadyExists),
+ 213 |             Err(err) if err.canonicalize() == AxError::NotFound =&gt; {}
+ 214 |             Err(err) =&gt; return Err(err),
+ 215 |         }
+ 216 |         let dir_stat = dir.metadata()?;
+ 217 |         debug!(
+ 218 |             &quot;sys_mkdirat: creating {} in parent (mode={:#o}, SET_GID={}, gid={})&quot;,
+ 219 |             name,
+ 220 |             dir_stat.mode.bits(),
+ 221 |             dir_stat.mode.contains(NodePermission::SET_GID),
+ 222 |             dir_stat.gid
+ 223 |         );
+ 224 |         if dir.mount_flags() &amp; MS_RDONLY != 0 {
+ 225 |             return Err(AxError::ReadOnlyFilesystem);
+ 226 |         }
+ 227 |         if euid != 0
+ 228 |             &amp;&amp; !can_write_dir(
+ 229 |                 dir_stat.mode.bits() as u32,
+ 230 |                 dir_stat.uid,
+ 231 |                 dir_stat.gid,
+ 232 |                 euid,
+ 233 |                 egid,
+ 234 |             )
+ 235 |         {
+ 236 |             return Err(AxError::PermissionDenied);
+ 237 |         }
+ 238 |         check_link_count_limit(&amp;dir)?;
+ 239 | 
+ 240 |         let mut permission = NodePermission::from_bits_truncate(mode as u16);
+ 241 |         let gid = if dir_stat.mode.contains(NodePermission::SET_GID) {
+ 242 |             debug!(
+ 243 |                 &quot;Parent dir has SET_GID, inheriting gid={} and setting SET_GID&quot;,
+ 244 |                 dir_stat.gid
+ 245 |             );
+ 246 |             permission.insert(NodePermission::SET_GID);
+ 247 |             dir_stat.gid
+ 248 |         } else {
+ 249 |             debug!(
+ 250 |                 &quot;Parent dir does NOT have SET_GID (mode={:#o}), using egid={}&quot;,
+ 251 |                 dir_stat.mode.bits(),
+ 252 |                 egid
+ 253 |             );
+ 254 |             egid
+ 255 |         };
+ 256 | 
+ 257 |         let loc = dir.create(name, NodeType::Directory, permission)?;
+ 258 |         // Update both owner and mode to ensure SET_GID is preserved
+ 259 |         update_cached_metadata(
+ 260 |             &amp;loc,
+ 261 |             MetadataUpdate {
+ 262 |                 owner: Some((euid, gid)),
+ 263 |                 mode: Some(permission),
+ 264 |                 ..Default::default()
+ 265 |             },
+ 266 |         )?;
+ 267 |         Ok(0)
+ 268 |     })?;
+ 269 |     notify_inotify_dirent(dirfd, &amp;path, IN_CREATE, true, 0);
+ 270 |     notify_fanotify_create(dirfd, &amp;path, true);
+ 271 |     Ok(0)
+ 272 | }
+ 273 | 
+ 274 | #[cfg(target_arch = &quot;x86_64&quot;)]
+ 275 | pub fn sys_mknod(path: *const c_char, mode: u32, dev: u64) -&gt; AxResult&lt;isize&gt; {
+ 276 |     sys_mknodat(AT_FDCWD, path, mode, dev)
+ 277 | }
+ 278 | 
+ 279 | fn dev_id_from_raw(</pre></div>
+<div class='card'><h3>l1-024 [S3/S3] <code>kernel/src/pseudofs/dir.rs:76-94</code></h3><p><b>ChainedDirOps 子名重复未去重</b></p><p>child_names 直接 chain 两个子目录的名字迭代器，若两侧存在同名条目会产生重复目录项；lookup_child 又优先返回前者，导致 read_dir 列出重复名字而 lookup 只命中一个，目录视图自相矛盾。</p><pre>  64 |     }
+  65 | }
+  66 | 
+  67 | impl Default for DirMapping {
+  68 |     fn default() -&gt; Self {
+  69 |         Self::new()
+  70 |     }
+  71 | }
+  72 | 
+  73 | /// Directory created by [`SimpleDirOps::chain`].
+  74 | pub struct ChainedDirOps&lt;A, B&gt;(A, B);
+  75 | 
+  76 | impl&lt;A: SimpleDirOps, B: SimpleDirOps&gt; SimpleDirOps for ChainedDirOps&lt;A, B&gt; {
+  77 |     fn child_names&lt;&#x27;a&gt;(&amp;&#x27;a self) -&gt; Box&lt;dyn Iterator&lt;Item = Cow&lt;&#x27;a, str&gt;&gt; + &#x27;a&gt; {
+  78 |         Box::new(self.0.child_names().chain(self.1.child_names()))
+  79 |     }
+  80 | 
+  81 |     fn lookup_child(&amp;self, name: &amp;str) -&gt; VfsResult&lt;NodeOpsMux&gt; {
+  82 |         match self.0.lookup_child(name) {
+  83 |             Ok(ops) =&gt; Ok(ops),
+  84 |             Err(VfsError::NotFound) =&gt; self.1.lookup_child(name),
+  85 |             Err(e) =&gt; Err(e),
+  86 |         }
+  87 |     }
+  88 | 
+  89 |     fn is_cacheable(&amp;self) -&gt; bool {
+  90 |         // TODO: If one of the ops is not cacheable while the other is, the
+  91 |         // behavior is undefined.
+  92 |         self.0.is_cacheable() &amp;&amp; self.1.is_cacheable()
+  93 |     }
+  94 | }
+  95 | 
+  96 | /// Simple directory.
+  97 | pub struct SimpleDir&lt;O&gt; {
+  98 |     node: SimpleFsNode,
+  99 |     this: WeakDirEntry,
+ 100 |     ops: Arc&lt;O&gt;,
+ 101 | }
+ 102 | 
+ 103 | impl&lt;O: SimpleDirOps&gt; SimpleDir&lt;O&gt; {
+ 104 |     fn new(node: SimpleFsNode, ops: Arc&lt;O&gt;, this: WeakDirEntry) -&gt; Arc&lt;Self&gt; {
+ 105 |         Arc::new(Self { node, this, ops })
+ 106 |     }</pre></div>
+<div class='card'><h3>l1-025 [S3/S3] <code>kernel/src/syscall/fs/ctl.rs:118-118</code></h3><p><b>ioctl 日志抑制硬编码魔数 9999999</b></p><p>错误日志抑制分支中 `|| cmd == 9_999_999` 为无来源的硬编码魔数命令，与周围 TCGETS/TIOCGPTPEER 等真实常量并列，疑似针对特定测试探针命令的特判抑制，缺乏通用语义依据。</p><pre> 106 |                 // ioctls. Returning ENOTTY is correct; keep the log quiet.
+ 107 |                 if matches!(
+ 108 |                     cmd,
+ 109 |                     TCGETS
+ 110 |                         | TCGETA
+ 111 |                         | TCGETS2
+ 112 |                         | TIOCGPGRP
+ 113 |                         | TIOCGWINSZ
+ 114 |                         | TIOCGPTPEER
+ 115 |                         | FICLONE
+ 116 |                         | FICLONERANGE
+ 117 |                         | FS_IOC_FIEMAP
+ 118 |                 ) || cmd == 9_999_999
+ 119 |                 {
+ 120 |                     return;
+ 121 |                 }
+ 122 |                 warn!(&quot;Unsupported ioctl command: {cmd} for fd: {fd}&quot;);
+ 123 |             }
+ 124 |         })
+ 125 | }
+ 126 | 
+ 127 | pub fn sys_chdir(path: *const c_char) -&gt; AxResult&lt;isize&gt; {
+ 128 |     let path = vm_load_string(path)?;
+ 129 |     debug!(&quot;sys_chdir &lt;= path: {path}&quot;);
+ 130 | </pre></div>
+<div class='card'><h3>l1-026 [S3/S3] <code>kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:446-461</code></h3><p><b>Polling模式后台tty-poller任务无退出路径永久泄漏</b></p><p>ProcessMode::Polling分支spawn_with_name创建无限loop任务，仅持有reader与poll_rx的Arc，LineDiscipline析构时无任何停止标志或JoinHandle，终端关闭后任务与reader永久驻留，构成后台任务生命周期泄漏。</p><pre> 434 |             read_range: 0..0,
+ 435 | 
+ 436 |             line_buf: Vec::new(),
+ 437 |             line_read: None,
+ 438 |             clear_line_buf: clear_line_buf.clone(),
+ 439 |             flush_input: flush_input.clone(),
+ 440 |             pending_eof: pending_eof.clone(),
+ 441 |         };
+ 442 | 
+ 443 |         let poll_tx = Arc::new(PollSet::new());
+ 444 |         let processor = match config.process_mode {
+ 445 |             ProcessMode::Manual =&gt; Processor::Manual(reader),
+ 446 |             ProcessMode::Polling(interval) =&gt; {
+ 447 |                 let poll_rx = Arc::new(PollSet::new());
+ 448 |                 axtask::spawn_with_name(
+ 449 |                     {
+ 450 |                         let poll_rx = poll_rx.clone();
+ 451 |                         move || loop {
+ 452 |                             while reader.poll() {
+ 453 |                                 poll_rx.wake();
+ 454 |                             }
+ 455 |                             axtask::sleep(interval);
+ 456 |                         }
+ 457 |                     },
+ 458 |                     &quot;tty-poller&quot;.into(),
+ 459 |                 );
+ 460 |                 Processor::External(poll_rx)
+ 461 |             }
+ 462 |             ProcessMode::External(register) =&gt; {
+ 463 |                 let poll_rx = Arc::new(PollSet::new());
+ 464 |                 axtask::spawn_with_name(
+ 465 |                     {
+ 466 |                         let poll_rx = poll_rx.clone();
+ 467 |                         let poll_tx = poll_tx.clone();
+ 468 |                         move || {
+ 469 |                             block_on_latency_sensitive(poll_fn(|cx| {
+ 470 |                                 while reader.poll() {
+ 471 |                                     poll_rx.wake();
+ 472 |                                 }
+ 473 |                                 poll_tx.register(cx.waker());</pre></div>
+<div class='card'><h3>l1-027 [S3/S3] <code>kernel/src/syscall/fs/ctl.rs:1456-1467</code></h3><p><b>sys_syncfs 先全局同步再校验 fd 有效性</b></p><p>sys_syncfs 在验证 fd 是否为合法 File/Directory 之前就调用 sync_global_file_caches()，因此传入非法 fd 时仍会执行全量缓存回写后才返回 BadFileDescriptor；这既产生无效副作用，也使错误路径性能与语义偏离 Linux（应先解析 fd 再同步对应文件系统）。</p><pre>1444 |         notify_fanotify_prepared_event(event);
+1445 |     }
+1446 |     Ok(0)
+1447 | }
+1448 | 
+1449 | pub fn sys_sync() -&gt; AxResult&lt;isize&gt; {
+1450 |     sync_global_file_caches()?;
+1451 |     // Flush the root filesystem (ext4 on contest images).
+1452 |     FS_CONTEXT.lock().root_dir().filesystem().flush()?;
+1453 |     Ok(0)
+1454 | }
+1455 | 
+1456 | pub fn sys_syncfs(fd: i32) -&gt; AxResult&lt;isize&gt; {
+1457 |     sync_global_file_caches()?;
+1458 |     if let Ok(file) = File::from_fd(fd) {
+1459 |         file.inner().location().filesystem().flush()?;
+1460 |         return Ok(0);
+1461 |     }
+1462 |     if let Ok(dir) = Directory::from_fd(fd) {
+1463 |         dir.inner().filesystem().flush()?;
+1464 |         return Ok(0);
+1465 |     }
+1466 |     Err(AxError::BadFileDescriptor)
+1467 | }</pre></div>
+<div class='card'><h3>l1-028 [S3/S3] <code>kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:209-212</code></h3><p><b>擦除符在空行时仍回显退格序列</b></p><p>is_erase_char 分支无条件执行 line_buf.pop() 并已在上方 buffer_echo_char 输出 &#x27;\x08 \x08&#x27;；当行缓冲为空时 Linux 不产生擦除回显，此处仍回显退格空格退格，导致空行按退格出现多余视觉输出。</p><pre> 197 |             }
+ 198 |             if !term.canonical() {
+ 199 |                 self.buf_tx.try_push(ch).unwrap();
+ 200 |                 sent += 1;
+ 201 |                 continue;
+ 202 |             }
+ 203 | 
+ 204 |             // Canonical mode
+ 205 |             if term.has_lflag(ECHOK) &amp;&amp; ch == term.special_char(VKILL) {
+ 206 |                 self.line_buf.clear();
+ 207 |                 continue;
+ 208 |             }
+ 209 |             if is_erase_char(&amp;term, ch) {
+ 210 |                 self.line_buf.pop();
+ 211 |                 continue;
+ 212 |             }
+ 213 | 
+ 214 |             if term.is_eol(ch) || ch == term.special_char(VEOF) {
+ 215 |                 if ch != term.special_char(VEOF) {
+ 216 |                     self.line_buf.push(ch);
+ 217 |                 }
+ 218 |                 if !self.line_buf.is_empty() {
+ 219 |                     self.line_read = Some(0);
+ 220 |                 } else if ch == term.special_char(VEOF) {
+ 221 |                     // A VEOF at the start of a canonical line makes the next
+ 222 |                     // read return zero.  Keep it out of the byte ring because
+ 223 |                     // the control character itself must never reach userspace.
+ 224 |                     self.pending_eof.fetch_add(1, Ordering::Release);</pre></div>
+<div class='card'><h3>l1-029 [S3/S3] <code>kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:177-184</code></h3><p><b>IGNCR 与 ICRNL 组合处理顺序</b></p><p>&#x27;\r&#x27; 先判 IGNCR 丢弃，再判 ICRNL 转 &#x27;\n&#x27;；若两者同时置位，IGNCR 优先丢弃符合 Linux 语义，但代码未处理 INLCR/IGNCR 对 &#x27;\n&#x27; 的反向转换，输入标志覆盖不完整。</p><pre> 165 |                 if *offset == self.line_buf.len() {
+ 166 |                     self.line_read = None;
+ 167 |                     self.line_buf.clear();
+ 168 |                 }
+ 169 |                 continue;
+ 170 |             }
+ 171 |             if self.buf_tx.is_full() || self.read_range.is_empty() {
+ 172 |                 break;
+ 173 |             }
+ 174 |             let mut ch = self.read_buf[self.read_range.start];
+ 175 |             self.read_range.start += 1;
+ 176 | 
+ 177 |             if ch == b&#x27;\r&#x27; {
+ 178 |                 if term.has_iflag(IGNCR) {
+ 179 |                     continue;
+ 180 |                 }
+ 181 |                 if term.has_iflag(ICRNL) {
+ 182 |                     ch = b&#x27;\n&#x27;;
+ 183 |                 }
+ 184 |             }
+ 185 | 
+ 186 |             if self.check_send_signal(&amp;term, ch) {
+ 187 |                 if term.echo() {
+ 188 |                     buffer_echo_char(&amp;term, ch, &amp;mut echo);
+ 189 |                 }
+ 190 |                 // ISIG characters are terminal controls, not input bytes.
+ 191 |                 continue;
+ 192 |             }
+ 193 |             // VEOF is a line delimiter, not input data.  Linux does not echo
+ 194 |             // it as &quot;^D&quot;, even when ECHOCTL is enabled.
+ 195 |             if term.echo() &amp;&amp; ch != term.special_char(VEOF) {
+ 196 |                 buffer_echo_char(&amp;term, ch, &amp;mut echo);</pre></div>
+<div class='card'><h3>l1-030 [S3/S3] <code>kernel/src/syscall/mod.rs:44-47</code></h3><p><b>chroot 分派存在但需核实权限检查</b></p><p>Sysno::chroot 分派到 sys_chroot，但分派层未做任何特权检查。Linux chroot 要求 CAP_SYS_CHROOT 特权，若 sys_chroot 内部未校验当前进程 capability，则非特权用户可 chroot 逃逸或破坏命名空间隔离，属安全相关逻辑缺口。</p><pre>  32 | 
+  33 | pub fn handle_syscall(uctx: &amp;mut UserContext) {
+  34 |     let Some(sysno) = Sysno::new(uctx.sysno()) else {
+  35 |         warn!(&quot;Invalid syscall number: {}&quot;, uctx.sysno());
+  36 |         uctx.set_retval(-LinuxError::ENOSYS.code() as _);
+  37 |         return;
+  38 |     };
+  39 | 
+  40 |     trace!(&quot;Syscall {sysno:?}&quot;);
+  41 | 
+  42 |     let result = match sysno {
+  43 |         // fs ctl
+  44 |         Sysno::ioctl =&gt; sys_ioctl(uctx.arg0() as _, uctx.arg1() as _, uctx.arg2() as _),
+  45 |         Sysno::chdir =&gt; sys_chdir(uctx.arg0() as _),
+  46 |         Sysno::fchdir =&gt; sys_fchdir(uctx.arg0() as _),
+  47 |         Sysno::chroot =&gt; sys_chroot(uctx.arg0() as _),
+  48 |         #[cfg(target_arch = &quot;x86_64&quot;)]
+  49 |         Sysno::mkdir =&gt; sys_mkdir(uctx.arg0() as _, uctx.arg1() as _),
+  50 |         Sysno::mkdirat =&gt; sys_mkdirat(uctx.arg0() as _, uctx.arg1() as _, uctx.arg2() as _),
+  51 |         #[cfg(target_arch = &quot;x86_64&quot;)]
+  52 |         Sysno::mknod =&gt; sys_mknod(uctx.arg0() as _, uctx.arg1() as _, uctx.arg2() as _),
+  53 |         Sysno::mknodat =&gt; sys_mknodat(
+  54 |             uctx.arg0() as _,
+  55 |             uctx.arg1() as _,
+  56 |             uctx.arg2() as _,
+  57 |             uctx.arg3() as _,
+  58 |         ),
+  59 |         Sysno::getdents64 =&gt; sys_getdents64(uctx.arg0() as _, uctx.arg1() as _, uctx.arg2() as _),</pre></div>
+<div class='card'><h3>l1-031 [S1/S1-B] <code>kernel/src/syscall/mod.rs:861-862</code></h3><p><b>perf_event_open/fspick/memfd_secret 以哑 fd 伪实现</b></p><p>分派表将 perf_event_open、fspick、memfd_secret 统一路由到 sys_dummy_fd(sysno)，返回占位伪句柄而非真实实现；perf 事件与 memfd_secret 的语义（性能计数、秘密内存）完全缺失，属对外宣称支持却返回哑句柄的伪实现。</p><pre> 849 |         Sysno::move_mount =&gt; sys_move_mount(
+ 850 |             uctx.arg0() as _,
+ 851 |             uctx.arg1() as _,
+ 852 |             uctx.arg2() as _,
+ 853 |             uctx.arg3() as _,
+ 854 |             uctx.arg4() as _,
+ 855 |         ),
+ 856 |         Sysno::open_tree =&gt; sys_open_tree(uctx.arg0() as _, uctx.arg1() as _, uctx.arg2() as _),
+ 857 | 
+ 858 |         Sysno::userfaultfd =&gt; Err(AxError::from(LinuxError::EPERM)),
+ 859 |         Sysno::io_uring_setup =&gt; Err(AxError::Unsupported),
+ 860 | 
+ 861 |         // dummy fds
+ 862 |         Sysno::perf_event_open | Sysno::fspick | Sysno::memfd_secret =&gt; sys_dummy_fd(sysno),
+ 863 | 
+ 864 |         Sysno::bpf =&gt; sys_bpf(uctx.arg0() as _, uctx.arg1() as _, uctx.arg2() as _),
+ 865 | 
+ 866 |         Sysno::timer_create =&gt; {
+ 867 |             sys_timer_create(uctx.arg0() as _, uctx.arg1() as _, uctx.arg2() as _)
+ 868 |         }
+ 869 |         Sysno::timer_delete =&gt; sys_timer_delete(uctx.arg0() as _),
+ 870 |         Sysno::timer_getoverrun =&gt; sys_timer_getoverrun(uctx.arg0() as _),
+ 871 |         Sysno::timer_gettime =&gt; sys_timer_gettime(uctx.arg0() as _, uctx.arg1() as _),
+ 872 |         Sysno::timer_settime =&gt; sys_timer_settime(
+ 873 |             uctx.arg0() as _,
+ 874 |             uctx.arg1() as _,</pre></div>
+<div class='card'><h3>l1-032 [S1/S1-B] <code>kernel/src/pseudofs/fs.rs:82-84</code></h3><p><b>伪文件系统 statfs 返回 dummy 占位统计</b></p><p>PseudoFs::stat 直接返回 dummy_stat_fs(self.fs_type)，未根据实际节点/容量填充 f_blocks/f_bfree/f_files 等核心字段，属对外暴露的 statfs 接口伪实现；同时 PseudoNode::len 恒返回 0（fs.rs:139-141），metadata 的 size 被强制置零，与设备/目录真实长度语义背离。</p><pre>  70 |     }
+  71 | }
+  72 | 
+  73 | impl FilesystemOps for SimpleFs {
+  74 |     fn name(&amp;self) -&gt; &amp;str {
+  75 |         &amp;self.name
+  76 |     }
+  77 | 
+  78 |     fn root_dir(&amp;self) -&gt; DirEntry {
+  79 |         self.root.lock().clone().unwrap()
+  80 |     }
+  81 | 
+  82 |     fn stat(&amp;self) -&gt; VfsResult&lt;StatFs&gt; {
+  83 |         Ok(dummy_stat_fs(self.fs_type))
+  84 |     }
+  85 | }
+  86 | 
+  87 | /// Filesystem node for [`SimpleFs`].
+  88 | pub struct SimpleFsNode {
+  89 |     fs: Arc&lt;SimpleFs&gt;,
+  90 |     ino: u64,
+  91 |     pub(crate) metadata: Mutex&lt;Metadata&gt;,
+  92 | }
+  93 | 
+  94 | impl SimpleFsNode {
+  95 |     /// Creates a new filesystem node.
+  96 |     pub fn new(fs: Arc&lt;SimpleFs&gt;, node_type: NodeType, mode: NodePermission) -&gt; Self {</pre></div>
+<div class='card'><h3>l1-033 [S3/S3] <code>kernel/src/pseudofs/dev/tty/ptm.rs:11-22</code></h3><p><b>create_pty先注册从端后构造主端设备失败时槽位悬挂</b></p><p>create_pty先调用add_slave注册从端并占用槽位，随后才构造master Device；若后续步骤失败或调用方丢弃返回的device，从端槽位已注册但无对应主端引用，形成悬挂槽位。</p><pre>   1 | use alloc::sync::Arc;
+   2 | use core::any::Any;
+   3 | 
+   4 | use axerrno::AxResult;
+   5 | use axfs_ng_vfs::{DeviceId, NodeType};
+   6 | 
+   7 | use crate::pseudofs::{Device, DeviceOps, SimpleFs};
+   8 | 
+   9 | pub struct Ptmx(pub Arc&lt;SimpleFs&gt;);
+  10 | impl Ptmx {
+  11 |     pub fn create_pty(&amp;self) -&gt; AxResult&lt;(Arc&lt;Device&gt;, u32)&gt; {
+  12 |         let (master, slave) = super::pty::create_pty_pair();
+  13 |         super::pts::add_slave(self.0.clone(), slave)?;
+  14 |         let pty_number = master.pty_number();
+  15 |         let device = Device::new(
+  16 |             self.0.clone(),
+  17 |             NodeType::CharacterDevice,
+  18 |             DeviceId::new(128, pty_number),
+  19 |             master,
+  20 |         );
+  21 |         Ok((device, pty_number))
+  22 |     }
+  23 | }
+  24 | 
+  25 | // This is implemented as null-ops since opening `Ptmx` would result in a new
+  26 | // tty file and these implementations wouldn&#x27;t actually be used
+  27 | impl DeviceOps for Ptmx {
+  28 |     fn read_at(&amp;self, _buf: &amp;mut [u8], _offset: u64) -&gt; AxResult&lt;usize&gt; {
+  29 |         unreachable!()
+  30 |     }
+  31 | 
+  32 |     fn write_at(&amp;self, _buf: &amp;[u8], _offset: u64) -&gt; AxResult&lt;usize&gt; {
+  33 |         unreachable!()
+  34 |     }</pre></div>
+<div class='card'><h3>l1-034 [S3/S3] <code>kernel/src/syscall/fs/ctl.rs:1082-1084</code></h3><p><b>fchmodat 未校验非属主设置 setgid 的权限</b></p><p>sys_fchmodat 仅检查 euid==0 或 euid==meta.uid，随后直接写入 mode。Linux 要求非特权用户设置 setgid 位时其 egid 必须匹配文件 gid 或属于附加组，否则应清除 setgid 或返回 EPERM。此处缺失该校验，非属主/属主可越权设置 setgid。</p><pre>1070 |     let curr = current();
+1071 |     let proc_data = &amp;curr.as_thread().proc_data;
+1072 |     check_parent_search_access(
+1073 |         dirfd,
+1074 |         path.as_deref(),
+1075 |         flags,
+1076 |         proc_data.euid(),
+1077 |         proc_data.egid(),
+1078 |     )?;
+1079 |     if loc.mount_flags() &amp; MS_RDONLY != 0 {
+1080 |         return Err(AxError::ReadOnlyFilesystem);
+1081 |     }
+1082 |     if proc_data.euid() != 0 &amp;&amp; proc_data.euid() != meta.uid {
+1083 |         return Err(AxError::OperationNotPermitted);
+1084 |     }
+1085 |     let permission = NodePermission::from_bits_truncate(mode as u16);
+1086 |     debug!(
+1087 |         &quot;sys_fchmodat: path={:?}, mode={:#o}, permission bits={:#o}, has SET_GID={}&quot;,
+1088 |         path,
+1089 |         mode,
+1090 |         permission.bits(),
+1091 |         permission.contains(NodePermission::SET_GID)
+1092 |     );
+1093 |     update_cached_metadata(
+1094 |         &amp;loc,
+1095 |         MetadataUpdate {
+1096 |             mode: Some(permission),</pre></div>
+<div class='card'><h3>l1-035 [S3/S3-Logic] <code>kernel/src/pseudofs/dev/tty/mod.rs:160-162</code></h3><p><b>TIOCSWINSZ 设置窗口大小后未发送 SIGWINCH</b></p><p>TIOCSWINSZ 分支仅将用户传入的 WindowSize 写入 terminal.window_size，未向前台进程组发送 SIGWINCH 信号。Linux 语义要求窗口大小变更时通知前台进程组，全屏程序（如 vim、top）依赖该信号重绘界面；当前实现使窗口大小变更对前台程序不可见。</p><pre> 148 |                 let pgid = (arg as *const u32).vm_read()?;
+ 149 |                 let requested = get_process_group(pgid)?;
+ 150 |                 let curr = current();
+ 151 |                 let current_group = curr.as_thread().proc_data.proc.group();
+ 152 |                 if !Arc::ptr_eq(&amp;current_group.session(), &amp;requested.session()) {
+ 153 |                     return Err(AxError::OperationNotPermitted);
+ 154 |                 }
+ 155 |                 self.terminal.job_control.set_foreground(&amp;requested)?;
+ 156 |             }
+ 157 |             TIOCGWINSZ =&gt; {
+ 158 |                 (arg as *mut WindowSize).vm_write(*self.terminal.window_size.lock())?;
+ 159 |             }
+ 160 |             TIOCSWINSZ =&gt; {
+ 161 |                 *self.terminal.window_size.lock() = (arg as *const WindowSize).vm_read()?;
+ 162 |             }
+ 163 |             TIOCSPTLCK =&gt; {}
+ 164 |             TIOCGPTN =&gt; {
+ 165 |                 (arg as *mut u32).vm_write(self.pty_number())?;
+ 166 |             }
+ 167 |             TIOCSCTTY =&gt; {
+ 168 |                 self.this
+ 169 |                     .upgrade()
+ 170 |                     .unwrap()
+ 171 |                     .bind_to(&amp;current().as_thread().proc_data.proc)?;
+ 172 |             }
+ 173 |             TIOCNOTTY =&gt; {
+ 174 |                 if current()</pre></div>
+<div class='card'><h3>l1-036 [S3/S3] <code>kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:109-122</code></h3><p><b>ECHOCTL 控制字符回显未处理 DEL 与高位控制符</b></p><p>buffer_echo_char 对 is_ascii_control 且 ECHOCTL 的字符输出『^』+ (ch+0x40)，但 0x7f(DEL) 的 ch+0x40 会溢出为 0xbf，且未按 Linux 输出『^?』；同时非 ECHOCTL 的控制字符落入 other 分支仅 warn 丢弃，与 Linux 直接透传控制字节的行为不一致。</p><pre>  97 |         self.bytes[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+  98 |         self.len += bytes.len();
+  99 |     }
+ 100 | 
+ 101 |     fn flush&lt;W: TtyWrite&gt;(&amp;mut self, writer: &amp;W) {
+ 102 |         if self.len != 0 {
+ 103 |             writer.write_echo(&amp;self.bytes[..self.len]);
+ 104 |             self.len = 0;
+ 105 |         }
+ 106 |     }
+ 107 | }
+ 108 | 
+ 109 | fn buffer_echo_char(term: &amp;Termios2, ch: u8, output: &amp;mut EchoBuffer) {
+ 110 |     match ch {
+ 111 |         b&#x27;\n&#x27; =&gt; output.extend(b&quot;\n&quot;),
+ 112 |         b&#x27;\r&#x27; =&gt; output.extend(b&quot;\r\n&quot;),
+ 113 |         ch if is_erase_char(term, ch) =&gt; output.extend(b&quot;\x08 \x08&quot;),
+ 114 |         ch if ch == b&#x27; &#x27; || ch.is_ascii_graphic() =&gt; output.extend(&amp;[ch]),
+ 115 |         ch if ch.is_ascii_control() &amp;&amp; term.has_lflag(ECHOCTL) =&gt; {
+ 116 |             output.extend(&amp;[b&#x27;^&#x27;, (ch + 0x40)]);
+ 117 |         }
+ 118 |         other =&gt; {
+ 119 |             warn!(&quot;Ignored echo char: {other:#x}&quot;);
+ 120 |         }
+ 121 |     }
+ 122 | }
+ 123 | 
+ 124 | fn is_erase_char(term: &amp;Termios2, ch: u8) -&gt; bool {
+ 125 |     let erase = term.special_char(VERASE);
+ 126 |     ch == erase || (erase == b&#x27;\x7f&#x27; &amp;&amp; ch == b&#x27;\x08&#x27;)
+ 127 | }
+ 128 | 
+ 129 | struct InputReader&lt;R, W&gt; {
+ 130 |     terminal: Arc&lt;Terminal&gt;,
+ 131 | 
+ 132 |     reader: R,
+ 133 |     writer: W,
+ 134 | </pre></div>
+<div class='card'><h3>l1-037 [S3/S3] <code>kernel/src/pseudofs/dev/tty/pts.rs:46-50</code></h3><p><b>lookup_child 对非数字名返回 InvalidData 而非 NotFound</b></p><p>PtsDir::lookup_child 在 name.parse::&lt;usize&gt;() 失败时返回 AxError::InvalidData，而 VFS 目录查找对不存在子项应返回 NotFound；这会使 /dev/pts 下任意非数字文件名查找产生错误码语义偏差，影响 stat/open 等路径的错误码一致性。</p><pre>  34 | pub struct PtsDir;
+  35 | 
+  36 | impl SimpleDirOps for PtsDir {
+  37 |     fn child_names&lt;&#x27;a&gt;(&amp;&#x27;a self) -&gt; Box&lt;dyn Iterator&lt;Item = Cow&lt;&#x27;a, str&gt;&gt; + &#x27;a&gt; {
+  38 |         let ids = PTS_TABLE
+  39 |             .lock()
+  40 |             .ids()
+  41 |             .map(|it| Cow::Owned(it.to_string()))
+  42 |             .collect::&lt;Vec&lt;_&gt;&gt;();
+  43 |         Box::new(ids.into_iter())
+  44 |     }
+  45 | 
+  46 |     fn lookup_child(&amp;self, name: &amp;str) -&gt; VfsResult&lt;NodeOpsMux&gt; {
+  47 |         let id = name.parse::&lt;usize&gt;().map_err(|_| AxError::InvalidData)?;
+  48 |         let pty = PTS_TABLE.lock().get(id).ok_or(AxError::NotFound)?.clone();
+  49 |         Ok(NodeOpsMux::File(pty))
+  50 |     }
+  51 | }</pre></div>
+<div class='card'><h3>l1-038 [S3/S3] <code>kernel/src/syscall/fs/ctl.rs:387-413</code></h3><p><b>check_protected_hardlink 未处理附加组与 CAP_FOWNER</b></p><p>protected_hardlinks 判定仅比较 euid==uid 或单一 egid 的写权限，未遍历附加组，也未考虑 CAP_FOWNER 能力；且该函数在本分片内无调用点，需确认 link 路径是否真正调用，否则保护形同虚设。</p><pre> 375 | 
+ 376 | fn can_write_file(mode: u32, uid: u32, gid: u32, euid: u32, egid: u32) -&gt; bool {
+ 377 |     let shift = if euid == uid {
+ 378 |         6
+ 379 |     } else if egid == gid {
+ 380 |         3
+ 381 |     } else {
+ 382 |         0
+ 383 |     };
+ 384 |     mode &amp; (0o2 &lt;&lt; shift) != 0
+ 385 | }
+ 386 | 
+ 387 | fn check_protected_hardlink(target: &amp;Location) -&gt; AxResult&lt;()&gt; {
+ 388 |     if !protected_hardlinks_enabled() {
+ 389 |         return Ok(());
+ 390 |     }
+ 391 | 
+ 392 |     let curr = current();
+ 393 |     let proc_data = &amp;curr.as_thread().proc_data;
+ 394 |     let euid = proc_data.euid();
+ 395 |     if euid == 0 {
+ 396 |         return Ok(());
+ 397 |     }
+ 398 | 
+ 399 |     let metadata = target.metadata()?;
+ 400 |     if euid == metadata.uid
+ 401 |         || can_write_file(
+ 402 |             metadata.mode.bits() as u32,
+ 403 |             metadata.uid,
+ 404 |             metadata.gid,
+ 405 |             euid,
+ 406 |             proc_data.egid(),
+ 407 |         )
+ 408 |     {
+ 409 |         Ok(())
+ 410 |     } else {
+ 411 |         Err(AxError::OperationNotPermitted)
+ 412 |     }
+ 413 | }
+ 414 | 
+ 415 | fn effective_dirfd_for_path(dirfd: c_int, path: &amp;str) -&gt; c_int {
+ 416 |     if path.starts_with(&#x27;/&#x27;) {
+ 417 |         AT_FDCWD
+ 418 |     } else {
+ 419 |         dirfd
+ 420 |     }
+ 421 | }
+ 422 | 
+ 423 | fn fs_context_at(fs: &amp;FsContext, dirfd: c_int) -&gt; AxResult&lt;FsContext&gt; {
+ 424 |     if dirfd == AT_FDCWD {
+ 425 |         Ok(fs.clone())</pre></div>
+<div class='card'><h3>l1-039 [S3/S3] <code>kernel/src/file/fs.rs:494-499</code></h3><p><b>Directory::poll 恒返回 IN|OUT 且 register 空实现</b></p><p>Directory 的 Pollable 实现 poll 恒返回 IN|OUT，register 为空；对目录 fd 做 epoll 会立即就绪且无法注册等待，与 Linux 目录通常不可 poll 或返回 EPERM 的语义不符，可能导致忙轮询。</p><pre> 482 |         let old = self.status_flags.load(Ordering::Acquire);
+ 483 |         let new = (old &amp; !MUTABLE_STATUS_BITS) | (flags &amp; MUTABLE_STATUS_BITS);
+ 484 |         self.status_flags.store(new, Ordering::Release);
+ 485 |         Ok(())
+ 486 |     }
+ 487 | 
+ 488 |     fn from_fd(fd: c_int) -&gt; AxResult&lt;Arc&lt;Self&gt;&gt; {
+ 489 |         get_file_like(fd)?
+ 490 |             .downcast_arc()
+ 491 |             .map_err(|_| AxError::NotADirectory)
+ 492 |     }
+ 493 | }
+ 494 | impl Pollable for Directory {
+ 495 |     fn poll(&amp;self) -&gt; IoEvents {
+ 496 |         IoEvents::IN | IoEvents::OUT
+ 497 |     }
+ 498 | 
+ 499 |     fn register(&amp;self, _context: &amp;mut Context&lt;&#x27;_&gt;, _events: IoEvents) {}
+ 500 | }</pre></div>
+<div class='card'><h3>l1-040 [S3/S3] <code>kernel/src/syscall/fs/ctl.rs:503-521</code></h3><p><b>check_remove_target_access 对非目录删除未校验 sticky 位</b></p><p>check_remove_target_access 仅检查父目录写权限与 immutable/append 标志，未实现 sticky bit（S_ISVTX）语义：在 sticky 目录中非所有者非 root 不能删除他人文件。Linux unlinkat 在 sticky 目录需校验文件所有者或目录所有者。此处缺失该检查，属权限校验退化。</p><pre> 491 |         metadata.mode.bits() as u32,
+ 492 |         metadata.uid,
+ 493 |         metadata.gid,
+ 494 |         euid,
+ 495 |         proc_data.egid(),
+ 496 |     ) {
+ 497 |         Ok(())
+ 498 |     } else {
+ 499 |         Err(AxError::PermissionDenied)
+ 500 |     }
+ 501 | }
+ 502 | 
+ 503 | fn check_remove_target_access(
+ 504 |     parent: &amp;Location,
+ 505 |     target: &amp;Location,
+ 506 |     remove_dir: bool,
+ 507 | ) -&gt; AxResult&lt;()&gt; {
+ 508 |     check_link_dir_access(parent)?;
+ 509 |     if let Ok(path) = target.absolute_path() {
+ 510 |         let flags = inode_flags(path.as_str());
+ 511 |         if flags &amp; (FS_IMMUTABLE_FL | FS_APPEND_FL) != 0 {
+ 512 |             return Err(AxError::from(LinuxError::EPERM));
+ 513 |         }
+ 514 |     }
+ 515 |     if remove_dir
+ 516 |         &amp;&amp; (target.is_mountpoint() || (target.is_root_of_mount() &amp;&amp; !target.mountpoint().is_root()))
+ 517 |     {
+ 518 |         return Err(AxError::ResourceBusy);
+ 519 |     }
+ 520 |     Ok(())
+ 521 | }
+ 522 | 
+ 523 | fn lookup_optional(dir: &amp;Location, name: &amp;str) -&gt; AxResult&lt;Option&lt;Location&gt;&gt; {
+ 524 |     match dir.lookup_no_follow(name) {
+ 525 |         Ok(loc) =&gt; Ok(Some(loc)),
+ 526 |         Err(err) if err.canonicalize() == AxError::NotFound =&gt; Ok(None),
+ 527 |         Err(err) =&gt; Err(err),
+ 528 |     }
+ 529 | }
+ 530 | 
+ 531 | fn check_link_count_limit(target: &amp;Location) -&gt; AxResult&lt;()&gt; {
+ 532 |     // Keep the limit intentionally modest for this kernel. POSIX only requires
+ 533 |     // LINK_MAX &gt;= 8, and LTP&#x27;s EMLINK setup depends on the filesystem reaching</pre></div>
+<div class='card'><h3>l1-tail-01 [S3/S3] <code>kernel/src/syscall/mod.rs:388-395</code></h3><p><b>pidfd_getfd/pidfd_send_signal 需核实跨进程权限检查</b></p><p>pidfd_getfd 与 pidfd_send_signal 分派暴露跨进程 fd 复制与信号发送能力，分派层未做权限校验。Linux 要求 ptrace 权限或同进程组检查，若底层未校验则非特权进程可窃取他进程 fd 或注入信号，属安全逻辑缺口。</p><pre> 376 |         ) as _,
+ 377 |         Sysno::umount2 =&gt; sys_umount2(uctx.arg0() as _, uctx.arg1() as _) as _,
+ 378 | 
+ 379 |         // pipe
+ 380 |         Sysno::pipe2 =&gt; sys_pipe2(uctx.arg0() as _, uctx.arg1() as _),
+ 381 |         #[cfg(target_arch = &quot;x86_64&quot;)]
+ 382 |         Sysno::pipe =&gt; sys_pipe2(uctx.arg0() as _, 0),
+ 383 | 
+ 384 |         // event
+ 385 |         Sysno::eventfd2 =&gt; sys_eventfd2(uctx.arg0() as _, uctx.arg1() as _),
+ 386 | 
+ 387 |         // pidfd
+ 388 |         Sysno::pidfd_open =&gt; sys_pidfd_open(uctx.arg0() as _, uctx.arg1() as _),
+ 389 |         Sysno::pidfd_getfd =&gt; sys_pidfd_getfd(uctx.arg0() as _, uctx.arg1() as _, uctx.arg2() as _),
+ 390 |         Sysno::pidfd_send_signal =&gt; sys_pidfd_send_signal(
+ 391 |             uctx.arg0() as _,
+ 392 |             uctx.arg1() as _,
+ 393 |             uctx.arg2() as _,
+ 394 |             uctx.arg3() as _,
+ 395 |         ),
+ 396 | 
+ 397 |         // memfd
+ 398 |         Sysno::memfd_create =&gt; sys_memfd_create(uctx.arg0().into(), uctx.arg1() as _),
+ 399 | 
+ 400 |         // fs stat
+ 401 |         #[cfg(target_arch = &quot;x86_64&quot;)]
+ 402 |         Sysno::stat =&gt; sys_stat(uctx.arg0() as _, uctx.arg1() as _),
+ 403 |         Sysno::fstat =&gt; sys_fstat(uctx.arg0() as _, uctx.arg1() as _),
+ 404 |         #[cfg(target_arch = &quot;x86_64&quot;)]
+ 405 |         Sysno::lstat =&gt; sys_lstat(uctx.arg0() as _, uctx.arg1() as _),
+ 406 |         Sysno::fstatat =&gt; sys_fstatat(
+ 407 |             uctx.arg0() as _,</pre></div></body></html>

@@ -1,0 +1,364 @@
+{
+  "rep2_strong_single_agent_38turns_100cov": {
+    "emitted": 9,
+    "occ_V_B_I": "8 / 0 / 1",
+    "strict_precision": 0.8889,
+    "standard_precision": 0.8889,
+    "invalid_fp_rate": 0.1111,
+    "unique_strict_rcs": 7,
+    "unique_standard_rcs": 7,
+    "unique_cross_file_strict_rcs": 7,
+    "strict_rc_ids": [
+      "sc7-rc-01",
+      "sc7-rc-03",
+      "sc7-rc-04",
+      "sc7-rc-22",
+      "sc7-rc-30",
+      "sc7-rc-33",
+      "sc7-rc-34"
+    ],
+    "fps": [
+      [
+        "b-064",
+        "kernel/fs/pipe.c:54-86",
+        "pipealloc 失败路径释放未初始化的 pi->data",
+        "Doubly refuted by kernel/pmem.c:318 (buddy_alloc memsets every allocated page to 0 so pi->data is 0) and kernel/pmem.c:6"
+      ]
+    ]
+  },
+  "rep2_horizontal_flat_v31": {
+    "emitted": 29,
+    "occ_V_B_I": "24 / 2 / 3",
+    "strict_precision": 0.8276,
+    "standard_precision": 0.8966,
+    "invalid_fp_rate": 0.1034,
+    "unique_strict_rcs": 22,
+    "unique_standard_rcs": 23,
+    "unique_cross_file_strict_rcs": 21,
+    "strict_rc_ids": [
+      "sc7-rc-01",
+      "sc7-rc-02",
+      "sc7-rc-03",
+      "sc7-rc-04",
+      "sc7-rc-05",
+      "sc7-rc-06",
+      "sc7-rc-07",
+      "sc7-rc-08",
+      "sc7-rc-11",
+      "sc7-rc-14",
+      "sc7-rc-15",
+      "sc7-rc-16",
+      "sc7-rc-19",
+      "sc7-rc-20",
+      "sc7-rc-21",
+      "sc7-rc-22",
+      "sc7-rc-23",
+      "sc7-rc-24",
+      "sc7-rc-26",
+      "sc7-rc-30",
+      "sc7-rc-33",
+      "sc7-rc-35"
+    ],
+    "fps": [
+      [
+        "b-018",
+        "kernel/fs/fifo.c:101-106",
+        "O_RDWR 打开同时递增 readopen 与 writeopen 语义偏差",
+        "Refuted by Linux fifo(7) semantics: incrementing both readopen and writeopen on O_RDWR in kernel/fs/fifo.c:101-106 so fi"
+      ],
+      [
+        "b-019",
+        "kernel/fs/fifo.c:139-146",
+        "fifo_close 在持有 fi->lock 时再取 fifo_table_lock 形成锁序反转",
+        "Refuted by kernel/fs/fifo.c:42-69,80-83: find_or_create_fifo always releases fifo_table_lock before fifo_open acquires f"
+      ],
+      [
+        "b-028",
+        "kernel/fs/file.c:399-403",
+        "fileread 对普通文件目录判断取反导致语义颠倒",
+        "Refuted by kernel/fs/vfs_ext4.c:1214-1229: vfs_ext4_is_dir returns EOK (0) when the path IS a directory and negative -st"
+      ]
+    ]
+  },
+  "rep2_multiview_v32_cleanbase_overlay": {
+    "emitted": 25,
+    "occ_V_B_I": "22 / 0 / 3",
+    "strict_precision": 0.88,
+    "standard_precision": 0.88,
+    "invalid_fp_rate": 0.12,
+    "unique_strict_rcs": 18,
+    "unique_standard_rcs": 18,
+    "unique_cross_file_strict_rcs": 17,
+    "strict_rc_ids": [
+      "sc7-rc-01",
+      "sc7-rc-02",
+      "sc7-rc-03",
+      "sc7-rc-04",
+      "sc7-rc-05",
+      "sc7-rc-06",
+      "sc7-rc-07",
+      "sc7-rc-15",
+      "sc7-rc-18",
+      "sc7-rc-20",
+      "sc7-rc-21",
+      "sc7-rc-22",
+      "sc7-rc-24",
+      "sc7-rc-28",
+      "sc7-rc-29",
+      "sc7-rc-30",
+      "sc7-rc-33",
+      "sc7-rc-35"
+    ],
+    "fps": [
+      [
+        "b-057",
+        "kernel/fs/fifo.c:263-266",
+        "非阻塞写满判断用等式而非取模，环形缓冲满态漏判",
+        "Refuted by kernel/fs/fifo.c:29-30,263-266,277,296 and include/kernel/fs/fifo.h:11-12: fifowrite increments uint nwrite b"
+      ],
+      [
+        "b-061",
+        "kernel/fs/file.c:498-503",
+        "procfs pid_max/tainted 硬编码常量",
+        "Refuted by include/kernel/process.h:30 (#define PID_MAX 10000) and allocpid() in kernel/process.c:89 (if (pid > PID_MAX)"
+      ],
+      [
+        "b-078",
+        "kernel/fs/file.c:1095-1118",
+        "vfs_tmpfile 失败路径未释放 filealloc 所得 file 槽",
+        "Refuted by kernel/fs/file.c:89-99 (f->f_count == 0 IS how ftable slots are marked free for filealloc reuse) and kernel/f"
+      ]
+    ]
+  },
+  "rep1_strong_single_agent_26turns": {
+    "emitted": 10,
+    "occ_V_B_I": "9 / 0 / 1",
+    "strict_precision": 0.9,
+    "standard_precision": 0.9,
+    "invalid_fp_rate": 0.1,
+    "unique_strict_rcs": 8,
+    "unique_standard_rcs": 8,
+    "unique_cross_file_strict_rcs": 7,
+    "strict_rc_ids": [
+      "sc7-rc-01",
+      "sc7-rc-03",
+      "sc7-rc-04",
+      "sc7-rc-10",
+      "sc7-rc-12",
+      "sc7-rc-22",
+      "sc7-rc-30",
+      "sc7-rc-34"
+    ],
+    "fps": [
+      [
+        "b-044",
+        "kernel/fs/pipe.c:139-157",
+        "管道 nread/nwrite 无界增长可回绕致满判失效",
+        "Refuted by unsigned arithmetic in kernel/fs/pipe.c:139,199-205,281: uint nwrite == nread + size is invariant across mod-"
+      ]
+    ]
+  },
+  "rep1_horizontal_flat_v31": {
+    "emitted": 28,
+    "occ_V_B_I": "23 / 2 / 3",
+    "strict_precision": 0.8214,
+    "standard_precision": 0.8929,
+    "invalid_fp_rate": 0.1071,
+    "unique_strict_rcs": 21,
+    "unique_standard_rcs": 22,
+    "unique_cross_file_strict_rcs": 20,
+    "strict_rc_ids": [
+      "sc7-rc-01",
+      "sc7-rc-02",
+      "sc7-rc-03",
+      "sc7-rc-04",
+      "sc7-rc-05",
+      "sc7-rc-06",
+      "sc7-rc-07",
+      "sc7-rc-09",
+      "sc7-rc-11",
+      "sc7-rc-13",
+      "sc7-rc-14",
+      "sc7-rc-15",
+      "sc7-rc-18",
+      "sc7-rc-19",
+      "sc7-rc-20",
+      "sc7-rc-21",
+      "sc7-rc-22",
+      "sc7-rc-23",
+      "sc7-rc-27",
+      "sc7-rc-33",
+      "sc7-rc-35"
+    ],
+    "fps": [
+      [
+        "b-028",
+        "kernel/fs/file.c:399-403",
+        "fileread 对普通文件目录判断取反导致语义颠倒",
+        "Refuted by kernel/fs/vfs_ext4.c:1214-1229: vfs_ext4_is_dir returns EOK (0) when the path IS a directory and negative -st"
+      ],
+      [
+        "b-075",
+        "kernel/fs/file.c:563-602",
+        "filereadat 对非 FD_REG 直接返回 -1 且未处理符号链接",
+        "Refuted by kernel/syscall.c:4014-4057: sys_pread calls get_file_ops()->read (fileread), not filereadat (a kernel-address"
+      ],
+      [
+        "b-078",
+        "kernel/fs/file.c:1095-1118",
+        "vfs_tmpfile 失败路径未释放 filealloc 所得 file 槽",
+        "Refuted by kernel/fs/file.c:89-99 (f->f_count == 0 IS how ftable slots are marked free for filealloc reuse) and kernel/f"
+      ]
+    ]
+  },
+  "rep1_multiview_v31_swisscheese": {
+    "emitted": 22,
+    "occ_V_B_I": "21 / 0 / 1",
+    "strict_precision": 0.9545,
+    "standard_precision": 0.9545,
+    "invalid_fp_rate": 0.0455,
+    "unique_strict_rcs": 16,
+    "unique_standard_rcs": 16,
+    "unique_cross_file_strict_rcs": 14,
+    "strict_rc_ids": [
+      "sc7-rc-01",
+      "sc7-rc-02",
+      "sc7-rc-04",
+      "sc7-rc-05",
+      "sc7-rc-06",
+      "sc7-rc-07",
+      "sc7-rc-10",
+      "sc7-rc-11",
+      "sc7-rc-14",
+      "sc7-rc-16",
+      "sc7-rc-20",
+      "sc7-rc-21",
+      "sc7-rc-22",
+      "sc7-rc-25",
+      "sc7-rc-31",
+      "sc7-rc-33"
+    ],
+    "fps": [
+      [
+        "b-033",
+        "kernel/fs/file.c:475-491",
+        "fileread 的 FD_BUSYBOX 分支在无锁下 copyout 固定零页",
+        "Title/core claim is refuted by kernel/fs/file.c:340,481-485,550 (f->f_lock IS held across the FD_BUSYBOX branch) and inc"
+      ]
+    ]
+  },
+  "comparisons": {
+    "mv32_over_sa38_ratio": 2.57,
+    "mv32_exclusive_over_sa38": [
+      "sc7-rc-02",
+      "sc7-rc-05",
+      "sc7-rc-06",
+      "sc7-rc-07",
+      "sc7-rc-15",
+      "sc7-rc-18",
+      "sc7-rc-20",
+      "sc7-rc-21",
+      "sc7-rc-24",
+      "sc7-rc-28",
+      "sc7-rc-29",
+      "sc7-rc-35"
+    ],
+    "mv32_exclusive_over_hz31": [
+      "sc7-rc-18",
+      "sc7-rc-28",
+      "sc7-rc-29"
+    ],
+    "hz31_exclusive_over_mv32": [
+      "sc7-rc-08",
+      "sc7-rc-11",
+      "sc7-rc-14",
+      "sc7-rc-16",
+      "sc7-rc-19",
+      "sc7-rc-23",
+      "sc7-rc-26"
+    ]
+  },
+  "rep4_horizontal_flat_v34_merge": {
+    "emitted": 28,
+    "occ_V_B_I": "23 / 3 / 2",
+    "strict_precision": 0.8214,
+    "standard_precision": 0.9286,
+    "invalid_fp_rate": 0.0714,
+    "unique_strict_rcs": 19,
+    "unique_standard_rcs": 21,
+    "unique_cross_file_strict_rcs": 18,
+    "strict_rc_ids": [
+      "sc7-rc-01",
+      "sc7-rc-02",
+      "sc7-rc-03",
+      "sc7-rc-04",
+      "sc7-rc-05",
+      "sc7-rc-06",
+      "sc7-rc-11",
+      "sc7-rc-14",
+      "sc7-rc-16",
+      "sc7-rc-18",
+      "sc7-rc-19",
+      "sc7-rc-20",
+      "sc7-rc-21",
+      "sc7-rc-22",
+      "sc7-rc-23",
+      "sc7-rc-33",
+      "sc7-rc-35",
+      "sc7-rc-36",
+      "sc7-rc-38"
+    ]
+  },
+  "rep4_multiview_v34": {
+    "emitted": 36,
+    "occ_V_B_I": "30 / 2 / 4",
+    "strict_precision": 0.8333,
+    "standard_precision": 0.8889,
+    "invalid_fp_rate": 0.1111,
+    "unique_strict_rcs": 22,
+    "unique_standard_rcs": 23,
+    "unique_cross_file_strict_rcs": 20,
+    "strict_rc_ids": [
+      "sc7-rc-01",
+      "sc7-rc-02",
+      "sc7-rc-03",
+      "sc7-rc-04",
+      "sc7-rc-05",
+      "sc7-rc-06",
+      "sc7-rc-07",
+      "sc7-rc-11",
+      "sc7-rc-13",
+      "sc7-rc-14",
+      "sc7-rc-16",
+      "sc7-rc-18",
+      "sc7-rc-20",
+      "sc7-rc-21",
+      "sc7-rc-22",
+      "sc7-rc-23",
+      "sc7-rc-26",
+      "sc7-rc-28",
+      "sc7-rc-29",
+      "sc7-rc-33",
+      "sc7-rc-35",
+      "sc7-rc-37"
+    ]
+  },
+  "rep4_v34_comparison": {
+    "mv_vs_single_agent_38turns_strict_rc_ratio": 3.1429,
+    "mv_vs_single_agent_26turns_strict_rc_ratio": 2.75,
+    "mv_vs_flat_strict_rc_gain": 3,
+    "mv_exclusive_rcs_over_flat": [
+      "sc7-rc-07",
+      "sc7-rc-13",
+      "sc7-rc-26",
+      "sc7-rc-28",
+      "sc7-rc-29",
+      "sc7-rc-37"
+    ],
+    "flat_exclusive_rcs_over_mv": [
+      "sc7-rc-19",
+      "sc7-rc-36",
+      "sc7-rc-38"
+    ]
+  }
+}

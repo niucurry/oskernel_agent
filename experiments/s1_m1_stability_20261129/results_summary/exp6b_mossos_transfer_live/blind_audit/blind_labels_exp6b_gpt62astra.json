@@ -1,0 +1,166 @@
+{
+  "auditor": "gpt-6.2-astra-blind-source-grounded",
+  "labels": {
+    "t6b-001": {
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "m1_baseline_proper": "na",
+      "citation_entailment": "partial_missing_context",
+      "notes": "SignalfdSiginfo documents sender and payload fields at signalfd.rs:27-49, but the cited layout and size assertion alone do not show the loss of metadata that from_signal_info hardcodes at signalfd.rs:59-77 and Signalfd::read exposes at signalfd.rs:130-144."
+    },
+    "t6b-002": {
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "m1_baseline_proper": "strawman_or_tier0",
+      "citation_entailment": "entailed",
+      "notes": "TimerFd::fire rejects stale generations, counts elapsed periods and advances from the previous deadline or disarms at timerfd.rs:136-169, although the stated single-tick baseline belongs to Track B and Track A evaluates timerfd under event multiplexing."
+    },
+    "t6b-003": {
+      "factual_code_accuracy": "inaccurate",
+      "criteria_validity": "invalid_fp_or_inflation",
+      "m1_baseline_proper": "na",
+      "citation_entailment": "not_entailed",
+      "notes": "The F_SETPIPE_SZ branch rejects requests above 2^31 and requires CAP_SYS_RESOURCE above pipe_max_size() before invoking Pipe::resize at kernel/src/syscall/fs/fd_ops.rs:1591-1599."
+    },
+    "t6b-004": {
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "m1_baseline_proper": "strawman_or_tier0",
+      "citation_entailment": "partial_missing_context",
+      "notes": "timerfd_task_inner and stop_timerfd_task recheck state around listener registration and worker exit at timerfd.rs:226-269, while duplicate-worker exclusion depends on TimerFd::arm at timerfd.rs:112-128 and single-tick polling is a Track B comparison."
+    },
+    "t6b-005": {
+      "factual_code_accuracy": "inaccurate",
+      "criteria_validity": "invalid_fp_or_inflation",
+      "m1_baseline_proper": "na",
+      "citation_entailment": "not_entailed",
+      "notes": "Pipe::drop wakes readers at pipe.rs:68-75, and poll_io retries try_read directly after registration and on repoll at vendor/axtask/src/future/poll.rs:23-33, so the EOF branch at pipe.rs:199-205 requires no IN bit."
+    },
+    "t6b-006": {
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "invalid_fp_or_inflation",
+      "m1_baseline_proper": "strawman_or_tier0",
+      "citation_entailment": "entailed",
+      "notes": "Pipe::drop decrements the relevant endpoint count and wakes both poll_close and the opposite I/O queue at pipe.rs:61-76, but treating a pipe that leaves blocked peers asleep as the baseline inflates ordinary close handling."
+    },
+    "t6b-007": {
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "m1_baseline_proper": "proper",
+      "citation_entailment": "partial_missing_context",
+      "notes": "Pipe::resize preserves both occupied slices at pipe.rs:163-177, while the additional FIFO reuse and syscall policy require Pipe::new_fifo at pipe.rs:105-135 and the FIFO open and F_SETPIPE_SZ branches at fd_ops.rs:491 and 1591-1599."
+    },
+    "t6b-008": {
+      "factual_code_accuracy": "partially_accurate",
+      "criteria_validity": "borderline",
+      "m1_baseline_proper": "proper",
+      "citation_entailment": "partial_missing_context",
+      "notes": "Pipe::poll and register separate readiness and wait queues at pipe.rs:380-403, but the unconditional no-lost-wakeup claim overlooks Pipe::resize, which can make OUT true without waking poll_tx at pipe.rs:163-177."
+    },
+    "t6b-009": {
+      "factual_code_accuracy": "partially_accurate",
+      "criteria_validity": "invalid_fp_or_inflation",
+      "m1_baseline_proper": "na",
+      "citation_entailment": "partial_missing_context",
+      "notes": "Pipe::try_write lacks a small-write space check at pipe.rs:215-232, but Pipe::write saves the original size, distinguishes nonblocking mode and adds each successful transfer to total_written at pipe.rs:299-315 and 323-333."
+    },
+    "t6b-010": {
+      "factual_code_accuracy": "partially_accurate",
+      "criteria_validity": "invalid_fp_or_inflation",
+      "m1_baseline_proper": "na",
+      "citation_entailment": "partial_missing_context",
+      "notes": "Pipe::poll uses a page threshold at pipe.rs:387-390 and try_write can use smaller vacancies at pipe.rs:215-237, but blocking write retries the transfer directly through poll_io at pipe.rs:323-334 and vendor/axtask/src/future/poll.rs:23-33, so the threshold does not establish permanent blockage."
+    },
+    "t6b-011": {
+      "factual_code_accuracy": "partially_accurate",
+      "criteria_validity": "invalid_fp_or_inflation",
+      "m1_baseline_proper": "proper",
+      "citation_entailment": "partial_missing_context",
+      "notes": "Signalfd::read filters and dequeues signals at signalfd.rs:106-148, but register subscribes only to poll_rx at signalfd.rs:177-180 and its wake sites are update_mask and a successful read at signalfd.rs:97-100 and 139-142, leaving first-arrival notification unsupported."
+    },
+    "t6b-012": {
+      "factual_code_accuracy": "inaccurate",
+      "criteria_validity": "invalid_fp_or_inflation",
+      "m1_baseline_proper": "na",
+      "citation_entailment": "not_entailed",
+      "notes": "The methods called at signalfd.rs:106-120 include process signals explicitly: ThreadSignalManager::pending unions both sets and dequeue_signal falls back to the process queue at vendor/starry-signal/src/api/thread.rs:261-263 and 64-69."
+    },
+    "t6b-013": {
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "borderline",
+      "m1_baseline_proper": "strawman_or_tier0",
+      "citation_entailment": "partial_missing_context",
+      "notes": "Pipe::drop supplies the wakes at pipe.rs:61-76, while closed, poll and register establish HUP/ERR delivery at pipe.rs:151-156 and 380-403, a real poll integration whose close handling alone falls short of the guide's multiplexing threshold."
+    },
+    "t6b-014": {
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "m1_baseline_proper": "na",
+      "citation_entailment": "partial_missing_context",
+      "notes": "SignalfdSiginfo::from_signal_info overwrites sender and payload fields with constants at signalfd.rs:56-77 even for signals constructed with a sender PID by SignalInfo::new_user at kernel/src/syscall/signal.rs:107-111 and vendor/starry-signal/src/types.rs:214-227, evidence outside the cited conversion span."
+    },
+    "t6b-015": {
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "invalid_fp_or_inflation",
+      "m1_baseline_proper": "strawman_or_tier0",
+      "citation_entailment": "partial_missing_context",
+      "notes": "Pipe::drop uses AcqRel at pipe.rs:61-75 and closed uses Acquire for the readiness checks at pipe.rs:151-156 and 384-390, but the guide does not define boolean flags as the baseline or ordinary atomic endpoint accounting as advanced concurrency."
+    },
+    "t6b-016": {
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "m1_baseline_proper": "proper",
+      "citation_entailment": "entailed",
+      "notes": "Pipe::resize rounds the capacity, rejects shrinkage below occupancy and copies both occupied slices in FIFO order under one lock at pipe.rs:163-177, providing the data-preserving operation invoked by F_SETPIPE_SZ at fd_ops.rs:1591-1599."
+    },
+    "t6b-017": {
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "m1_baseline_proper": "proper",
+      "citation_entailment": "partial_missing_context",
+      "notes": "Pipe::resize implements the claimed locked migration at pipe.rs:163-177, while the separate maximum-setting, rounding and effective-UID initialization policies appear in set_pipe_max_size, round_pipe_size and initial_pipe_capacity at pipe.rs:241-261."
+    },
+    "t6b-018": {
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "m1_baseline_proper": "proper",
+      "citation_entailment": "entailed",
+      "notes": "FIFO_PIPES and Pipe::new_fifo serialize lookup or insertion by device and inode, retain only a Weak reference to Shared and increment the appropriate endpoint count at pipe.rs:42-52 and 105-135, allowing the buffer to be reclaimed after the last endpoint closes."
+    },
+    "t6b-019": {
+      "factual_code_accuracy": "partially_accurate",
+      "criteria_validity": "invalid_fp_or_inflation",
+      "m1_baseline_proper": "strawman_or_tier0",
+      "citation_entailment": "partial_missing_context",
+      "notes": "timer_clock_now aliases TAI to realtime and offsets only the monotonic branch at timerfd.rs:271-275, while sys_timerfd_create and valid_timerfd_clock exclude TAI at kernel/src/syscall/time.rs:497-503 and 850-859 despite the genuine deadline conversion at timerfd.rs:278-281."
+    },
+    "t6b-020": {
+      "factual_code_accuracy": "partially_accurate",
+      "criteria_validity": "valid",
+      "m1_baseline_proper": "strawman_or_tier0",
+      "citation_entailment": "partial_missing_context",
+      "notes": "TimerFd::arm gates worker creation by CAS and fire performs generation-checked periodic catch-up at timerfd.rs:112-169, but settime sends the update notification at timerfd.rs:90-108 and the stated daemon comparison comes from Track B."
+    },
+    "t6b-021": {
+      "factual_code_accuracy": "partially_accurate",
+      "criteria_validity": "valid",
+      "m1_baseline_proper": "strawman_or_tier0",
+      "citation_entailment": "partial_missing_context",
+      "notes": "TimerFd::fire advances from the prior deadline at timerfd.rs:136-169 and timerfd_task_inner revalidates it at timerfd.rs:232-260, but valid_timerfd_clock excludes TAI at syscall/time.rs:850-859 and the tick-only baseline belongs to Track B."
+    },
+    "t6b-022": {
+      "factual_code_accuracy": "partially_accurate",
+      "criteria_validity": "invalid_fp_or_inflation",
+      "m1_baseline_proper": "na",
+      "citation_entailment": "partial_missing_context",
+      "notes": "Pipe::try_write can split a small write at pipe.rs:215-237, but Pipe::write returns an explicit byte count for a nonblocking short write and retries blocking transfers to the original size at pipe.rs:299-315 and 323-334, contradicting silent truncation."
+    },
+    "t6b-023": {
+      "factual_code_accuracy": "partially_accurate",
+      "criteria_validity": "valid",
+      "m1_baseline_proper": "proper",
+      "citation_entailment": "partial_missing_context",
+      "notes": "Pipe::new_fifo correctly reuses live Shared buffers and replaces stale Weak values at pipe.rs:105-129, but Pipe::drop only updates counts and wakes waiters at pipe.rs:61-76, leaving the map entry for each distinct key in FIFO_PIPES."
+    }
+  }
+}

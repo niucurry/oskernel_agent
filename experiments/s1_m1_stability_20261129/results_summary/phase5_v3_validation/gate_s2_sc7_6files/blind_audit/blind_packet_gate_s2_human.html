@@ -1,0 +1,4825 @@
+<!doctype html><html lang='zh'><head><meta charset='utf-8'><title>Phase 5 Gate S-2 (SC7 6 Files, 2,217 LOC) Blind Source Audit Packet</title><style>body{font-family:sans-serif;max-width:1080px;margin:24px auto;padding:0 16px;background:#f8fafc;color:#0f172a}.card{background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:16px;margin-bottom:16px}pre{background:#0f172a;color:#e2e8f0;padding:12px;border-radius:6px;overflow-x:auto;font-size:12px}</style></head><body><h1>Phase 5 Gate S-2 (SC7 6 Files, 2,217 LOC) Blind Source Audit Packet (N=113)</h1><div class='card'><h3>b-001 [S1/S1-D] <code>kernel/fs/file.c:284-298</code></h3><p><b>filestat 对管道/FIFO 等类型直接返回 -1 而非标准错误</b></p><p>filestat 仅处理 FD_REG/FD_DEVICE，其余类型（FD_PIPE、FD_FIFO、FD_BUSYBOX 等）统一返回 -1，未返回 -EBADF/-EINVAL 等标准错误码，且 filestatx 对 FD_PIPE/FD_FIFO 同样返回 -1，与注释『标准错误码负数』契约背离，调用方无法区分错误类型。</p><pre> 274 | /**
+ 275 |  * @brief 得到文件描述符f的metadata到addr(用户地址)
+ 276 |  *
+ 277 |  * Get metadata about file f.
+ 278 |  * addr is a user virtual address, pointing to a struct stat.
+ 279 |  *
+ 280 |  * @param f
+ 281 |  * @param addr
+ 282 |  * @return int 标准错误码负数
+ 283 |  */
+ 284 | int filestat(struct file *f, uint64 addr)
+ 285 | {
+ 286 |     struct proc *p = myproc();
+ 287 |     struct kstat st;
+ 288 |     if (f-&gt;f_type == FD_REG || f-&gt;f_type == FD_DEVICE)
+ 289 |     {
+ 290 |         int ret = vfs_ext4_fstat(f, &amp;st);
+ 291 |         if (ret &lt; 0)
+ 292 |             return ret;
+ 293 |         if (copyout(p-&gt;pagetable, addr, (char *)(&amp;st), sizeof(st)) &lt; 0)
+ 294 |             return -EFAULT;
+ 295 |         return 0;
+ 296 |     }
+ 297 |     return -1;
+ 298 | }
+ 299 | 
+ 300 | /**
+ 301 |  * @brief 得到文件描述符f的拓展的metadata到addr(用户地址)
+ 302 |  *
+ 303 |  * @param f
+ 304 |  * @param addr
+ 305 |  * @return int 状态码，0成功，-1失败
+ 306 |  */
+ 307 | int filestatx(struct file *f, uint64 addr)
+ 308 | {</pre></div>
+<div class='card'><h3>b-002 [S3/S3] <code>kernel/fs/file.c:520-541</code></h3><p><b>procfs 读取错误返回 0 而非负错误码</b></p><p>FD_PROCFS 分支在 generate_* 返回 len&lt;0 时返回 0，在 copyout 失败时也返回 0，均未返回负错误码。上层 sys_read 无法区分 EOF 与真实错误，且 copyout 失败被静默吞掉，与 fileread 其他分支返回 -1/负错误码的约定不一致。</p><pre> 510 |         case FD_PROC_TASK_DIR:
+ 511 |             len = generate_proc_task_dir_content(f-&gt;f_data.pti-&gt;pid, statbuf, sizeof(statbuf));
+ 512 |             break;
+ 513 |         case FD_PROC_TASK_STAT:
+ 514 |             len = generate_proc_task_tid_stat_content(f-&gt;f_data.pti-&gt;pid, f-&gt;f_data.pti-&gt;tid, statbuf, sizeof(statbuf));
+ 515 |             break;
+ 516 |         default:
+ 517 |             break;
+ 518 |         }
+ 519 | 
+ 520 |         if (len &lt; 0)
+ 521 |         {
+ 522 |             release(&amp;f-&gt;f_lock);
+ 523 |             return 0;
+ 524 |         }
+ 525 |         int tocopy = (n &lt; len - f-&gt;f_pos) ? n : (len - f-&gt;f_pos);
+ 526 |         if (tocopy &gt; 0)
+ 527 |         {
+ 528 |             if (copyout(myproc()-&gt;pagetable, addr, statbuf + f-&gt;f_pos, tocopy) &lt; 0)
+ 529 |             {
+ 530 |                 release(&amp;f-&gt;f_lock);
+ 531 |                 return 0;
+ 532 |             }
+ 533 |             f-&gt;f_pos += tocopy;
+ 534 |             r = tocopy;
+ 535 |         }
+ 536 |         else
+ 537 |         {
+ 538 |             r = 0;
+ 539 |         }
+ 540 |         release(&amp;f-&gt;f_lock);
+ 541 |         return r;
+ 542 |     }
+ 543 |     else
+ 544 |     {
+ 545 |         release(&amp;f-&gt;f_lock);
+ 546 |         panic(&quot;fileread&quot;);
+ 547 |     }
+ 548 | 
+ 549 |     // 释放文件锁
+ 550 |     release(&amp;f-&gt;f_lock);
+ 551 |     return r;</pre></div>
+<div class='card'><h3>b-003 [M1/M1-A] <code>kernel/fs/file.c:749-845</code></h3><p><b>实现 poll/select 事件多路复用分派</b></p><p>filepoll 对 FD_PIPE/FD_FIFO 精确判定 POLLIN（有数据或写端关闭）、POLLOUT（缓冲区未满）、POLLHUP（对端关闭），并通过 FILE_OPS.poll 被 sys_poll(syscall.c:5282) 与 select(syscall.c:7371/7388) 真实调用，构成可用的 I/O 多路复用事件分派。</p><pre> 739 |     return writeable;
+ 740 | }
+ 741 | 
+ 742 | /**
+ 743 |  * @brief 文件poll操作
+ 744 |  *
+ 745 |  * @param f 文件对象
+ 746 |  * @param events 请求的事件
+ 747 |  * @return int 返回就绪的事件
+ 748 |  */
+ 749 | int filepoll(struct file *f, int events)
+ 750 | {
+ 751 |     int revents = 0;
+ 752 | 
+ 753 |     if (f-&gt;f_type == FD_PIPE)
+ 754 |     {
+ 755 |         struct pipe *pi = f-&gt;f_data.f_pipe;
+ 756 |         acquire(&amp;pi-&gt;lock);
+ 757 | 
+ 758 |         if (events &amp; POLLIN)
+ 759 |         {
+ 760 |             if (pi-&gt;nread != pi-&gt;nwrite || pi-&gt;writeopen == 0)
+ 761 |             {
+ 762 |                 revents |= POLLIN;
+ 763 |             }
+ 764 |         }
+ 765 | 
+ 766 |         if (events &amp; POLLOUT)
+ 767 |         {
+ 768 |             if (pi-&gt;nwrite &lt; pi-&gt;nread + pi-&gt;size)
+ 769 |             {
+ 770 |                 revents |= POLLOUT;
+ 771 |             }
+ 772 |         }
+ 773 | 
+ 774 |         if (pi-&gt;readopen == 0 &amp;&amp; (f-&gt;f_flags &amp; O_RDONLY))
+ 775 |         {
+ 776 |             revents |= POLLHUP;
+ 777 |         }
+ 778 | 
+ 779 |         if (pi-&gt;writeopen == 0 &amp;&amp; (f-&gt;f_flags &amp; O_WRONLY))
+ 780 |         {
+ 781 |             revents |= POLLHUP;
+ 782 |         }
+ 783 | 
+ 784 |         release(&amp;pi-&gt;lock);
+ 785 |     }
+ 786 |     else if (f-&gt;f_type == FD_FIFO)
+ 787 |     {
+ 788 |         struct fifo *fi = f-&gt;f_data.f_fifo;
+ 789 |         acquire(&amp;fi-&gt;lock);
+ 790 | 
+ 791 |         if (events &amp; POLLIN)
+ 792 |         {
+ 793 |             if (fi-&gt;nread != fi-&gt;nwrite || fi-&gt;writeopen == 0)
+ 794 |             {
+ 795 |                 revents |= POLLIN;
+ 796 |             }
+ 797 |         }
+ 798 | 
+ 799 |         if (events &amp; POLLOUT)
+ 800 |         {
+ 801 |             if (fi-&gt;nwrite &lt; fi-&gt;nread + FIFO_SIZE)
+ 802 |             {
+ 803 |                 revents |= POLLOUT;
+ 804 |             }
+ 805 |         }
+ 806 | 
+ 807 |         if (fi-&gt;readopen == 0 &amp;&amp; (f-&gt;f_flags &amp; O_RDONLY))
+ 808 |         {
+ 809 |             revents |= POLLHUP;
+ 810 |         }
+ 811 | 
+ 812 |         if (fi-&gt;writeopen == 0 &amp;&amp; (f-&gt;f_flags &amp; O_WRONLY))
+ 813 |         {
+ 814 |             revents |= POLLHUP;
+ 815 |         }
+ 816 | 
+ 817 |         release(&amp;fi-&gt;lock);
+ 818 |     }
+ 819 |     else if (f-&gt;f_type == FD_REG)
+ 820 |     {
+ 821 |         // 对于普通文件，总是可读可写
+ 822 |         if (events &amp; POLLIN)
+ 823 |         {
+ 824 |             revents |= POLLIN;
+ 825 |         }
+ 826 |         if (events &amp; POLLOUT)
+ 827 |         {
+ 828 |             revents |= POLLOUT;
+ 829 |         }
+ 830 |     }
+ 831 |     else if (f-&gt;f_type == FD_SOCKET)
+ 832 |     {
+ 833 |         // 对于socket，暂时返回可读可写
+ 834 |         if (events &amp; POLLIN)
+ 835 |         {
+ 836 |             revents |= POLLIN;
+ 837 |         }
+ 838 |         if (events &amp; POLLOUT)
+ 839 |         {
+ 840 |             revents |= POLLOUT;
+ 841 |         }
+ 842 |     }
+ 843 | 
+ 844 |     return revents;
+ 845 | }
+ 846 | 
+ 847 | struct file_operations FILE_OPS =
+ 848 |     {
+ 849 |         .dup = &amp;filedup,
+ 850 |         .close = &amp;fileclose,
+ 851 |         .read = &amp;fileread,
+ 852 |         .readat = &amp;filereadat,
+ 853 |         .write = &amp;filewrite,
+ 854 |         .fstat = &amp;filestat,
+ 855 |         .statx = &amp;filestatx,</pre></div>
+<div class='card'><h3>b-004 [S3/S3] <code>kernel/fs/file.c:520-524</code></h3><p><b>procfs生成失败返回0而非错误码</b></p><p>FD_PROCFS 分支当 len&lt;0（生成内容失败）时 release 锁并 return 0，把错误伪装成 EOF；copyout 失败同样 return 0。调用方无法区分真实 EOF 与内部错误，错误码语义丢失。</p><pre> 510 |         case FD_PROC_TASK_DIR:
+ 511 |             len = generate_proc_task_dir_content(f-&gt;f_data.pti-&gt;pid, statbuf, sizeof(statbuf));
+ 512 |             break;
+ 513 |         case FD_PROC_TASK_STAT:
+ 514 |             len = generate_proc_task_tid_stat_content(f-&gt;f_data.pti-&gt;pid, f-&gt;f_data.pti-&gt;tid, statbuf, sizeof(statbuf));
+ 515 |             break;
+ 516 |         default:
+ 517 |             break;
+ 518 |         }
+ 519 | 
+ 520 |         if (len &lt; 0)
+ 521 |         {
+ 522 |             release(&amp;f-&gt;f_lock);
+ 523 |             return 0;
+ 524 |         }
+ 525 |         int tocopy = (n &lt; len - f-&gt;f_pos) ? n : (len - f-&gt;f_pos);
+ 526 |         if (tocopy &gt; 0)
+ 527 |         {
+ 528 |             if (copyout(myproc()-&gt;pagetable, addr, statbuf + f-&gt;f_pos, tocopy) &lt; 0)
+ 529 |             {
+ 530 |                 release(&amp;f-&gt;f_lock);
+ 531 |                 return 0;
+ 532 |             }
+ 533 |             f-&gt;f_pos += tocopy;
+ 534 |             r = tocopy;</pre></div>
+<div class='card'><h3>b-005 [S2/S2] <code>kernel/fs/file.c:637-651</code></h3><p><b>FD_FIFO 写路径持 VFS 锁调用可能阻塞的 fifowrite</b></p><p>filewrite 的 FD_FIFO 分支在持有 f-&gt;f_lock 自旋锁的情况下直接调用 fifowrite，而 pipe 分支则先 release 锁再调用。fifowrite 在管道满时会睡眠等待读端，持自旋锁睡眠将导致内核死锁/调度崩溃；同时与 fileread 中 FIFO 分支先释放锁的行为不一致，属同级实现锁语义不一致。</p><pre> 627 | 
+ 628 |     // 获取文件锁，保护文件写入操作
+ 629 |     acquire(&amp;f-&gt;f_lock);
+ 630 | 
+ 631 |     if (f-&gt;f_type == FD_PIPE)
+ 632 |     {
+ 633 |         release(&amp;f-&gt;f_lock);
+ 634 |         ret = pipewrite(f-&gt;f_data.f_pipe, addr, n, f);
+ 635 |         acquire(&amp;f-&gt;f_lock);
+ 636 |     }
+ 637 |     else if (f-&gt;f_type == FD_FIFO)
+ 638 |     {
+ 639 |         // 调用 fifo.c 中的写入函数
+ 640 |         ret = fifowrite(f, 1, addr, n);
+ 641 |     }
+ 642 |     else if (f-&gt;f_type == FD_DEVICE)
+ 643 |     {
+ 644 |         if (f-&gt;f_major &lt; 0 || f-&gt;f_major &gt;= NDEV || !devsw[f-&gt;f_major].write)
+ 645 |         {
+ 646 |             release(&amp;f-&gt;f_lock);
+ 647 |             return -1;
+ 648 |         }
+ 649 | 
+ 650 |         ret = devsw[f-&gt;f_major].write(1, addr, n);
+ 651 |     }
+ 652 |     else if (f-&gt;f_type == FD_REG)
+ 653 |     {
+ 654 |         struct ext4_file *file = (struct ext4_file *)f-&gt;f_data.f_vnode.data;
+ 655 |         // printf(&quot;当前文件偏移量位置: %x, 文件大小: %x.将要写入的长度: %x\n&quot;,file-&gt;fpos,file-&gt;fsize,n);
+ 656 | 
+ 657 |         // 检查 O_APPEND 标志，如果设置了，则将文件偏移量设置为文件末尾
+ 658 |         if (f-&gt;f_flags &amp; O_APPEND)
+ 659 |         {
+ 660 |             file-&gt;fpos = file-&gt;fsize;
+ 661 |         }</pre></div>
+<div class='card'><h3>b-006 [S1/S1-C] <code>kernel/fs/file.c:819-842</code></h3><p><b>filepoll 对普通文件与 socket 恒返回就绪，退化实现</b></p><p>FD_REG 分支无条件置 POLLIN|POLLOUT，FD_SOCKET 分支注释『暂时返回可读可写』同样恒置位，完全忽略文件偏移、EOF、socket 接收队列与连接状态，poll/select 语义严重退化，导致对已到 EOF 的普通文件或空 socket 也报告可读，违背 poll 契约。</p><pre> 809 |             revents |= POLLHUP;
+ 810 |         }
+ 811 | 
+ 812 |         if (fi-&gt;writeopen == 0 &amp;&amp; (f-&gt;f_flags &amp; O_WRONLY))
+ 813 |         {
+ 814 |             revents |= POLLHUP;
+ 815 |         }
+ 816 | 
+ 817 |         release(&amp;fi-&gt;lock);
+ 818 |     }
+ 819 |     else if (f-&gt;f_type == FD_REG)
+ 820 |     {
+ 821 |         // 对于普通文件，总是可读可写
+ 822 |         if (events &amp; POLLIN)
+ 823 |         {
+ 824 |             revents |= POLLIN;
+ 825 |         }
+ 826 |         if (events &amp; POLLOUT)
+ 827 |         {
+ 828 |             revents |= POLLOUT;
+ 829 |         }
+ 830 |     }
+ 831 |     else if (f-&gt;f_type == FD_SOCKET)
+ 832 |     {
+ 833 |         // 对于socket，暂时返回可读可写
+ 834 |         if (events &amp; POLLIN)
+ 835 |         {
+ 836 |             revents |= POLLIN;
+ 837 |         }
+ 838 |         if (events &amp; POLLOUT)
+ 839 |         {
+ 840 |             revents |= POLLOUT;
+ 841 |         }
+ 842 |     }
+ 843 | 
+ 844 |     return revents;
+ 845 | }
+ 846 | 
+ 847 | struct file_operations FILE_OPS =
+ 848 |     {
+ 849 |         .dup = &amp;filedup,
+ 850 |         .close = &amp;fileclose,
+ 851 |         .read = &amp;fileread,
+ 852 |         .readat = &amp;filereadat,</pre></div>
+<div class='card'><h3>b-007 [S3/S3-Leak] <code>kernel/fs/file.c:249-252</code></h3><p><b>FD_SOCKET 关闭仅打日志不释放资源</b></p><p>fileclose 对 FD_SOCKET 类型仅输出 DEBUG_LOG_LEVEL 警告「[todo] 释放socket资源」，未调用任何 socket 释放函数，socket 结构体与相关缓冲区在文件关闭后泄漏。syscall.c:6016 确实会创建 FD_SOCKET 类型文件，构成可达的资源泄漏路径。</p><pre> 239 |         }
+ 240 |         else
+ 241 |             panic(&quot;fileclose: %s unknown filesystem type!&quot;, ff.f_path);
+ 242 |     }
+ 243 |     else if (ff.f_type == FD_BUSYBOX)
+ 244 |     {
+ 245 | #if DEBUG
+ 246 |         LOG_LEVEL(LOG_DEBUG, &quot;close file or dir %s for busybox\n&quot;, ff.f_path);
+ 247 | #endif
+ 248 |     }
+ 249 |     else if (ff.f_type == FD_SOCKET)
+ 250 |     {
+ 251 |         DEBUG_LOG_LEVEL(LOG_WARNING, &quot;[todo] 释放socket资源\n&quot;);
+ 252 |     }
+ 253 |     else if (ff.f_type == FD_PROCFS)
+ 254 |     {
+ 255 |         freeprthinfo(ff.f_data.pti);
+ 256 |     }
+ 257 |     else
+ 258 |         DEBUG_LOG_LEVEL(LOG_ERROR, &quot;fileclose: %s unknown file type!&quot;, ff.f_path);
+ 259 | 
+ 260 |     // 安全标记结构体为可用
+ 261 |     acquire(&amp;ftable.lock);
+ 262 |     f-&gt;f_count = 0; // 重置为可分配状态</pre></div>
+<div class='card'><h3>b-008 [S3/S3] <code>kernel/fs/pipe.c:280-289</code></h3><p><b>piperead在copyout失败时已消费数据且返回部分字节</b></p><p>循环中先执行pi-&gt;nread++消费字节，再copyout；copyout失败即break，该字节已从管道移除但未送达用户，造成数据丢失。且失败时返回i而非-EFAULT，与pipewrite的-EPIPE/-EAGAIN错误码风格不一致。</p><pre> 270 |     }
+ 271 |     sleep_on_chan(&amp;pi-&gt;nread, &amp;pi-&gt;lock); //DOC: piperead-sleep
+ 272 |   }
+ 273 |   
+ 274 |   // 再次检查管道关闭状态：可能在睡眠期间写端被关闭
+ 275 |   if(pi-&gt;nread == pi-&gt;nwrite &amp;&amp; !pi-&gt;writeopen) {
+ 276 |     release(&amp;pi-&gt;lock);
+ 277 |     return 0; // EOF
+ 278 |   }
+ 279 |   
+ 280 |   for(i = 0; i &lt; n; i++){  //DOC: piperead-copy
+ 281 |     if(pi-&gt;nread == pi-&gt;nwrite)
+ 282 |       break;
+ 283 |     ch = pi-&gt;data[pi-&gt;nread++ % pi-&gt;size];
+ 284 |     if(copyout(pr-&gt;pagetable, addr + i, &amp;ch, 1) == -1)
+ 285 |       break;
+ 286 |   }
+ 287 |   wakeup(&amp;pi-&gt;nwrite);  //DOC: piperead-wakeup
+ 288 |   release(&amp;pi-&gt;lock);
+ 289 |   return i;
+ 290 | }</pre></div>
+<div class='card'><h3>b-009 [S3/S3] <code>kernel/fs/file.c:1084-1087</code></h3><p><b>tmpfile 计数器静态非原子且路径拼接可能截断</b></p><p>static int tmpfile_counter 在并发调用下 ++ 无锁保护，可能产生重复临时路径；snprintf 截断后仅用 strlen(temp_path)&gt;=MAXPATH 判断，截断时 strlen 恰为 MAXPATH-1 不会触发 ENAMETOOLONG，导致不同文件映射到同一截断路径。</p><pre>1074 |     }
+1075 | 
+1076 |     /* 检查目录权限 */
+1077 |     if (!check_file_access(&amp;dir_st, W_OK))
+1078 |     {
+1079 |         return -EACCES;
+1080 |     }
+1081 | 
+1082 |     /* 生成唯一的临时文件路径 */
+1083 |     char temp_path[MAXPATH];
+1084 |     static int tmpfile_counter = 0;
+1085 |     timeval_t tv = timer_get_time();
+1086 |     snprintf(temp_path, sizeof(temp_path), &quot;%s/.tmp_%d_%d_%lu&quot;,
+1087 |              absolute_path, myproc()-&gt;pid, ++tmpfile_counter, tv.sec * 1000000 + tv.usec);
+1088 | 
+1089 |     /* 检查生成的临时文件路径长度 */
+1090 |     if (strlen(temp_path) &gt;= MAXPATH)
+1091 |     {
+1092 |         return -ENAMETOOLONG;
+1093 |     }
+1094 | 
+1095 |     struct file *f = filealloc();
+1096 |     if (!f)
+1097 |         return -ENFILE;</pre></div>
+<div class='card'><h3>b-010 [S2/S2] <code>kernel/fs/file.c:637-641</code></h3><p><b>FIFO写入持VFS锁调用可能睡眠的fifowrite</b></p><p>filewrite 的 FD_FIFO 分支在持有 f-&gt;f_lock 自旋锁的情况下直接调用 fifowrite，而 pipe 分支却先 release 锁再调用。fifowrite 可能因管道满而睡眠等待，持自旋锁睡眠将导致内核死锁/崩溃；同级实现（pipe vs fifo）锁语义不一致。</p><pre> 627 | 
+ 628 |     // 获取文件锁，保护文件写入操作
+ 629 |     acquire(&amp;f-&gt;f_lock);
+ 630 | 
+ 631 |     if (f-&gt;f_type == FD_PIPE)
+ 632 |     {
+ 633 |         release(&amp;f-&gt;f_lock);
+ 634 |         ret = pipewrite(f-&gt;f_data.f_pipe, addr, n, f);
+ 635 |         acquire(&amp;f-&gt;f_lock);
+ 636 |     }
+ 637 |     else if (f-&gt;f_type == FD_FIFO)
+ 638 |     {
+ 639 |         // 调用 fifo.c 中的写入函数
+ 640 |         ret = fifowrite(f, 1, addr, n);
+ 641 |     }
+ 642 |     else if (f-&gt;f_type == FD_DEVICE)
+ 643 |     {
+ 644 |         if (f-&gt;f_major &lt; 0 || f-&gt;f_major &gt;= NDEV || !devsw[f-&gt;f_major].write)
+ 645 |         {
+ 646 |             release(&amp;f-&gt;f_lock);
+ 647 |             return -1;
+ 648 |         }
+ 649 | 
+ 650 |         ret = devsw[f-&gt;f_major].write(1, addr, n);
+ 651 |     }</pre></div>
+<div class='card'><h3>b-011 [S1/S1-B] <code>kernel/fs/vfs_vfat.c:44-76</code></h3><p><b>VFAT挂载/卸载/statfs均为空桩仅返回EOK</b></p><p>vfs_vfat_mount仅填充块设备读写回调即返回EOK，未解析BPB/引导扇区、未建立根inode或挂载点；vfs_vfat_umount与vfs_vfat_statfs直接返回EOK，statfs不填充buf任何字段。三处注释均标注『not implemented yet』，属对外宣称支持的VFAT文件系统接口空桩。</p><pre>  34 | };
+  35 | 
+  36 | /**
+  37 |  * @brief VFAT文件系统挂载函数
+  38 |  * @todo: not implemented yet
+  39 |  * @param fs 文件系统
+  40 |  * @param rwflag 标志
+  41 |  * @param data 额外数据
+  42 |  * @return int 成功0，失败-1
+  43 |  */
+  44 | int 
+  45 | vfs_vfat_mount(struct filesystem *fs, uint64_t rwflag, const void *data) 
+  46 | {
+  47 |     struct vfat_blockdev_iface *pfatiface = &amp;fatiface;
+  48 |     pfatiface-&gt;bread = vfat_blockdev_read;
+  49 |     pfatiface-&gt;bwrite = vfat_blockdev_write;
+  50 |     return EOK;
+  51 | }
+  52 | 
+  53 | /**
+  54 |  * @brief VFAT文件系统卸载函数
+  55 |  * @todo: not implemented yet
+  56 |  * @param fs 文件系统
+  57 |  * @return int 成功0，失败-1
+  58 |  */
+  59 | int
+  60 | vfs_vfat_umount(struct filesystem *fs) 
+  61 | {
+  62 |     return EOK;
+  63 | }
+  64 | 
+  65 | /**
+  66 |  * @brief VFAT文件系统状态函数
+  67 |  * @todo: not implemented yet
+  68 |  * @param fs 文件系统
+  69 |  * @param buf 状态缓冲区
+  70 |  * @return int 成功0，失败-1
+  71 |  */
+  72 | int
+  73 | vfs_vfat_statfs(struct filesystem *fs, struct statfs *buf) 
+  74 | {
+  75 |     return EOK;
+  76 | }
+  77 | 
+  78 | /**
+  79 |  * @brief 读取物理块设备上的数据
+  80 |  * @todo 根据真正的设备编号读写
+  81 |  * @param bdev 物理块设备
+  82 |  * @param buf 
+  83 |  * @param blk_id 
+  84 |  * @param blk_cnt 
+  85 |  * @return int 状态码，成功返回0
+  86 |  */</pre></div>
+<div class='card'><h3>b-012 [S1/S1-B] <code>kernel/fs/file.c:226-239</code></h3><p><b>VFAT分支伪实现：注释承认仍用ext4读写</b></p><p>fileclose 对 VFAT 类型文件直接调用 vfs_ext4_is_dir/vfs_ext4_dirclose/vfs_ext4_fclose/vfs_ext4_rm，注释『测例好像哪怕挂载了vfat，也是用ext4来读写』明确承认未实现 VFAT 后端，仅以 ext4 路径冒充，属伪实现/契约背离。</p><pre> 216 |             {
+ 217 |                 // 检查文件的链接数
+ 218 |                 struct kstat st;
+ 219 |                 if (vfs_ext4_stat(ff.f_path, &amp;st) == 0 &amp;&amp; st.st_nlink &lt;= 1)
+ 220 |                 {
+ 221 |                     DEBUG_LOG_LEVEL(LOG_DEBUG, &quot;[O_TMPFILE] Removing tmpfile: %s\n&quot;, ff.f_path);
+ 222 |                     vfs_ext4_rm(ff.f_path);
+ 223 |                 }
+ 224 |             }
+ 225 |         }
+ 226 |         else if (ff.f_data.f_vnode.fs-&gt;type == VFAT)
+ 227 |         {
+ 228 |             // panic(&quot;我还没写(๑&gt;؂&lt;๑)\n&quot;);
+ 229 |             /* @todo 测例好像哪怕挂载了vfat，也是用ext4来读写的 */
+ 230 |             if (vfs_ext4_is_dir(ff.f_path) == 0)
+ 231 |                 vfs_ext4_dirclose(&amp;ff);
+ 232 |             else
+ 233 |                 vfs_ext4_fclose(&amp;ff);
+ 234 |             if (ff.removed)
+ 235 |             {
+ 236 |                 vfs_ext4_rm(ff.f_path);
+ 237 |                 ff.removed = 0;
+ 238 |             }
+ 239 |         }
+ 240 |         else
+ 241 |             panic(&quot;fileclose: %s unknown filesystem type!&quot;, ff.f_path);
+ 242 |     }
+ 243 |     else if (ff.f_type == FD_BUSYBOX)
+ 244 |     {
+ 245 | #if DEBUG
+ 246 |         LOG_LEVEL(LOG_DEBUG, &quot;close file or dir %s for busybox\n&quot;, ff.f_path);
+ 247 | #endif
+ 248 |     }
+ 249 |     else if (ff.f_type == FD_SOCKET)</pre></div>
+<div class='card'><h3>b-013 [S1/S1-C] <code>kernel/fs/vfs_vfat.c:87-99</code></h3><p><b>块设备读写忽略 bdev 参数硬编码设备0</b></p><p>vfat_blockdev_read/write 完全忽略传入的 bdev 编号，固定以 bread(0,...)/bget(0,...) 访问设备 0，注释亦标注 &#x27;@todo 根据真正的设备编号读写&#x27;。多块设备场景下所有 VFAT 读写都会落到同一设备，属核心 IO 路径的严重退化。</p><pre>  77 | 
+  78 | /**
+  79 |  * @brief 读取物理块设备上的数据
+  80 |  * @todo 根据真正的设备编号读写
+  81 |  * @param bdev 物理块设备
+  82 |  * @param buf 
+  83 |  * @param blk_id 
+  84 |  * @param blk_cnt 
+  85 |  * @return int 状态码，成功返回0
+  86 |  */
+  87 | int 
+  88 | vfat_blockdev_read (int bdev, void *buf, uint64_t blk_id, uint32_t blk_cnt) 
+  89 | {
+  90 |     uint64 buf_ptr = (uint64)buf;
+  91 |     for(int i = 0; i &lt; blk_cnt; i++) 
+  92 |     {
+  93 |         struct buf *b = bread(0, blk_id + i);
+  94 |         memmove((void*)buf_ptr, b-&gt;data, BSIZE);
+  95 |         buf_ptr += BSIZE;
+  96 |         brelse(b);
+  97 |     }
+  98 |     return EOK;
+  99 | }
+ 100 | 
+ 101 | /**
+ 102 |  * @brief 写到物理块设备上
+ 103 |  * @todo 根据真正的设备编号读写
+ 104 |  * @param bdev 
+ 105 |  * @param buf 
+ 106 |  * @param blk_id 
+ 107 |  * @param blk_cnt 
+ 108 |  * @return int 状态码，成功返回0
+ 109 |  */</pre></div>
+<div class='card'><h3>b-014 [S3/S3] <code>kernel/fs/fifo.c:293-294</code></h3><p><b>写循环 either_copyin 失败静默 break 返回部分字节</b></p><p>fifowrite 在 either_copyin 返回 -1 时 break 并返回已写字节数 i，未返回 -EFAULT；若 i==0 返回 0 使调用方误以为写成功但未写入任何数据，用户指针错误被吞没。</p><pre> 283 |         }
+ 284 |         return i;  // 已经写入了一些字节，返回已写入的字节数
+ 285 |       }
+ 286 |       
+ 287 |       // 阻塞模式：唤醒读者并等待
+ 288 |       wakeup(&amp;fi-&gt;nread);
+ 289 |       sleep_on_chan(&amp;fi-&gt;nwrite, &amp;fi-&gt;lock);
+ 290 |     } else {
+ 291 |       char ch;
+ 292 |       // 从用户空间读取一个字节
+ 293 |       if(either_copyin(&amp;ch, user_src, src + i, 1) == -1)
+ 294 |         break;
+ 295 |       // 写入FIFO
+ 296 |       fi-&gt;data[fi-&gt;nwrite++ % FIFO_SIZE] = ch;
+ 297 |       i++;
+ 298 |     }
+ 299 |   }
+ 300 |   
+ 301 |   wakeup(&amp;fi-&gt;nread);
+ 302 |   release(&amp;fi-&gt;lock);
+ 303 |   return i;
+ 304 | }</pre></div>
+<div class='card'><h3>b-015 [S2/S2-Race] <code>kernel/thread.c:44-50</code></h3><p><b>alloc_thread 无锁操作全局 free_thread 链表</b></p><p>alloc_thread 直接调用 list_empty(&amp;free_thread) 与 list_pop_front(&amp;free_thread) 修改全局空闲线程链表，全程未持有任何锁（t-&gt;lock 在 pop 之后才 acquire）。多核并发调用 alloc_thread 会同时修改链表指针，导致链表损坏、重复分配同一线程或丢失线程。</p><pre>  34 | 
+  35 | /**
+  36 |  * @brief 分配一个新的线程
+  37 |  *
+  38 |  * 分配一个新的线程，返回一个指向新线程的指针。
+  39 |  * 如果没有可用的线程，程序将会panic。
+  40 |  * 主要是分配了一个trapframe，并将其地址赋值给新线程的trapframe指针。
+  41 |  * 同时对变量进行必要的初始化
+  42 |  * @return thread_t* 指向新分配的线程的指针
+  43 |  */
+  44 | thread_t *
+  45 | alloc_thread(void)
+  46 | {
+  47 |     if (list_empty(&amp;free_thread))
+  48 |         panic(&quot;No free thread available&quot;);
+  49 | 
+  50 |     thread_t *t = list_entry(list_pop_front(&amp;free_thread), thread_t, elem);
+  51 | 
+  52 |     acquire(&amp;t-&gt;lock); ///&lt; 获取线程锁，确保线程的状态安全
+  53 |     if ((t-&gt;trapframe = (struct trapframe *)kalloc()) == NULL)
+  54 |         panic(&quot;Can not allocate trapframe for thread&quot;);
+  55 |     if (t-&gt;trapframe == NULL)
+  56 |     {
+  57 |         release(&amp;t-&gt;lock);
+  58 |         panic(&quot;alloc_thread: kalloc failed for trapframe&quot;);
+  59 |     }
+  60 |     t-&gt;state = t_USED;</pre></div>
+<div class='card'><h3>b-016 [S3/S3-Logic] <code>kernel/fs/file.c:186-191</code></h3><p><b>fileclose 对栈副本加锁无实际保护作用</b></p><p>fileclose 在 186 行 ff = *f 复制整个 file 到栈副本，随后 188 acquire(&amp;ff.f_lock) 加锁的是栈副本的锁字段而非原 f 的锁，189 修改 f-&gt;f_count = -1 时实际未受任何锁保护。注释声称&quot;确保没有其他线程正在访问该文件&quot;，但实现与语义背离，并发 close/read 存在竞态。</p><pre> 176 |     if (f-&gt;f_count &lt; 1)
+ 177 |     {
+ 178 |         panic(&quot;fileclose&quot;);
+ 179 |         return -1;
+ 180 |     }
+ 181 |     if (--f-&gt;f_count &gt; 0)
+ 182 |     {
+ 183 |         release(&amp;ftable.lock);
+ 184 |         return 0;
+ 185 |     }
+ 186 |     ff = *f;
+ 187 |     // 在关闭文件时，确保没有其他线程正在访问该文件
+ 188 |     acquire(&amp;ff.f_lock);
+ 189 |     f-&gt;f_count = -1; // 标记为&quot;关闭中&quot;
+ 190 |     release(&amp;ff.f_lock);
+ 191 |     release(&amp;ftable.lock);
+ 192 | 
+ 193 |     if (ff.f_type == FD_PIPE)
+ 194 |     {
+ 195 |         pipeclose(ff.f_data.f_pipe, get_file_ops()-&gt;writable(&amp;ff));
+ 196 |     }
+ 197 |     else if (ff.f_type == FD_FIFO)
+ 198 |     {
+ 199 |         fifo_close(ff.f_data.f_fifo, ff.f_flags);
+ 200 |     }
+ 201 |     else if (ff.f_type == FD_REG || ff.f_type == FD_DEVICE)</pre></div>
+<div class='card'><h3>b-017 [S1/S1-C] <code>kernel/fs/file.c:486-542</code></h3><p><b>procfs读取每次重新生成且忽略偏移语义</b></p><p>FD_PROCFS 分支每次 read 都重新调用 generate_* 生成完整内容到 256 字节栈缓冲，再用 f_pos 切片；但生成内容长度可能超过 256 被截断，且 f_pos 越过 len 时 tocopy 为负被静默置 0。对 /proc 大文件（如 status/interrupts）读取退化为固定小缓冲切片，无法完整读出。</p><pre> 476 |             panic(&quot;fileread: unknown file type&quot;);
+ 477 |         }
+ 478 |         if (!holding(&amp;f-&gt;f_lock) &amp;&amp; lock)
+ 479 |             acquire(&amp;f-&gt;f_lock); // 重新获取VFS层锁
+ 480 |     }
+ 481 |     else if (f-&gt;f_type == FD_BUSYBOX)
+ 482 |     {
+ 483 |         copyout(myproc()-&gt;pagetable, addr, zeros, ZERO_BYTES);
+ 484 |         r = 0;
+ 485 |     }
+ 486 |     else if (f-&gt;f_type == FD_PROCFS)
+ 487 |     {
+ 488 |         char statbuf[256];
+ 489 |         int len = 0;
+ 490 |         switch (f-&gt;f_data.pti-&gt;type)
+ 491 |         {
+ 492 |         case FD_PROC_STAT:
+ 493 |             len = generate_proc_stat_content(f-&gt;f_data.pti-&gt;pid, statbuf, sizeof(statbuf));
+ 494 |             break;
+ 495 |         case FD_PROC_STATUS:
+ 496 |             len = generate_proc_status_content(f-&gt;f_data.pti-&gt;pid, statbuf, sizeof(statbuf));
+ 497 |             break;
+ 498 |         case FD_PROC_PIDMAX:
+ 499 |             len = snprintf(statbuf, sizeof(statbuf), &quot;10000&quot;);
+ 500 |             break;
+ 501 |         case FD_PROC_TAINTED:
+ 502 |             len = snprintf(statbuf, sizeof(statbuf), &quot;0&quot;);
+ 503 |             break;
+ 504 |         case FD_PROC_INTERRUPTS:
+ 505 |             len = generate_proc_interrupts_content(statbuf, sizeof(statbuf));
+ 506 |             break;
+ 507 |         case FD_PROC_CPUINFO:
+ 508 |             len = generate_proc_cpuinfo_content(statbuf, sizeof(statbuf));
+ 509 |             break;
+ 510 |         case FD_PROC_TASK_DIR:
+ 511 |             len = generate_proc_task_dir_content(f-&gt;f_data.pti-&gt;pid, statbuf, sizeof(statbuf));
+ 512 |             break;
+ 513 |         case FD_PROC_TASK_STAT:
+ 514 |             len = generate_proc_task_tid_stat_content(f-&gt;f_data.pti-&gt;pid, f-&gt;f_data.pti-&gt;tid, statbuf, sizeof(statbuf));
+ 515 |             break;
+ 516 |         default:
+ 517 |             break;
+ 518 |         }
+ 519 | 
+ 520 |         if (len &lt; 0)
+ 521 |         {
+ 522 |             release(&amp;f-&gt;f_lock);
+ 523 |             return 0;
+ 524 |         }
+ 525 |         int tocopy = (n &lt; len - f-&gt;f_pos) ? n : (len - f-&gt;f_pos);
+ 526 |         if (tocopy &gt; 0)
+ 527 |         {
+ 528 |             if (copyout(myproc()-&gt;pagetable, addr, statbuf + f-&gt;f_pos, tocopy) &lt; 0)
+ 529 |             {
+ 530 |                 release(&amp;f-&gt;f_lock);
+ 531 |                 return 0;
+ 532 |             }
+ 533 |             f-&gt;f_pos += tocopy;
+ 534 |             r = tocopy;
+ 535 |         }
+ 536 |         else
+ 537 |         {
+ 538 |             r = 0;
+ 539 |         }
+ 540 |         release(&amp;f-&gt;f_lock);
+ 541 |         return r;
+ 542 |     }
+ 543 |     else
+ 544 |     {
+ 545 |         release(&amp;f-&gt;f_lock);
+ 546 |         panic(&quot;fileread&quot;);
+ 547 |     }
+ 548 | 
+ 549 |     // 释放文件锁
+ 550 |     release(&amp;f-&gt;f_lock);
+ 551 |     return r;
+ 552 | }</pre></div>
+<div class='card'><h3>b-018 [S3/S3] <code>kernel/fs/fifo.c:101-106</code></h3><p><b>O_RDWR 打开同时递增 readopen 与 writeopen 语义偏差</b></p><p>fifo_open 对 O_RDWR 同时递增 readopen 和 writeopen，fifo_close 对称递减；但 Linux FIFO 以 O_RDWR 打开时不应因自身写端存在而阻止读端 EOF，此处 writeopen&gt;0 使 fiforead 永不返回 EOF，阻塞读自循环。</p><pre>  91 |       if (fi-&gt;readopen == 0) {
+  92 |         release(&amp;fi-&gt;lock);
+  93 |         return NULL; // 返回 NULL 表示应该返回 ENXIO
+  94 |       }
+  95 |     }
+  96 |     // 对于非阻塞读模式，即使没有写者也可以成功打开
+  97 |     // 只是后续读取时可能立即返回EOF或EAGAIN
+  98 |   }
+  99 |   
+ 100 |   // 更新打开状态
+ 101 |   if (access_mode == O_RDONLY || access_mode == O_RDWR) {
+ 102 |     fi-&gt;readopen++;
+ 103 |   }
+ 104 |   if (access_mode == O_WRONLY || access_mode == O_RDWR) {
+ 105 |     fi-&gt;writeopen++;
+ 106 |   }
+ 107 |   
+ 108 |   release(&amp;fi-&gt;lock);
+ 109 |   return fi;
+ 110 | }
+ 111 | 
+ 112 | /**
+ 113 |  * @brief 关闭 FIFO，类似于 pipeclose
+ 114 |  * 
+ 115 |  * @param fi FIFO 指针
+ 116 |  * @param flags 文件打开时的标志</pre></div>
+<div class='card'><h3>b-019 [S2/S2] <code>kernel/fs/fifo.c:139-146</code></h3><p><b>fifo_close 在持有 fi-&gt;lock 时再取 fifo_table_lock 形成锁序反转</b></p><p>fifo_close 先 acquire(&amp;fi-&gt;lock) 再 acquire(&amp;fifo_table_lock)；而 find_or_create_fifo 在持有 fifo_table_lock 时对新建槽位 initlock 后释放，但 fifo_open 路径先 find_or_create_fifo（取 fifo_table_lock）再 acquire(&amp;fi-&gt;lock)。两路径锁序相反，多核并发 open/close 同一 FIFO 可死锁。</p><pre> 129 |     }
+ 130 |   }
+ 131 |   if (access_mode == O_WRONLY || access_mode == O_RDWR) {
+ 132 |     if (fi-&gt;writeopen &gt; 0) {
+ 133 |       fi-&gt;writeopen--;
+ 134 |       wakeup(&amp;fi-&gt;nread); // 唤醒等待的读者
+ 135 |     }
+ 136 |   }
+ 137 |   
+ 138 |   // 如果没有读者和写者了，清理这个 FIFO
+ 139 |   if (fi-&gt;readopen == 0 &amp;&amp; fi-&gt;writeopen == 0) {
+ 140 |     acquire(&amp;fifo_table_lock);
+ 141 |     fi-&gt;in_use = 0;
+ 142 |     memset(fi-&gt;path, 0, sizeof(fi-&gt;path));
+ 143 |     release(&amp;fifo_table_lock);
+ 144 |   }
+ 145 |   
+ 146 |   release(&amp;fi-&gt;lock);
+ 147 | }
+ 148 | 
+ 149 | /**
+ 150 |  * @brief 检查指定路径的 FIFO 是否有读者
+ 151 |  * 
+ 152 |  * @param path FIFO 文件路径
+ 153 |  * @return int 1表示有读者，0表示没有读者
+ 154 |  */
+ 155 | int is_fifo_readopen_by_path(const char* path) {
+ 156 |   acquire(&amp;fifo_table_lock);</pre></div>
+<div class='card'><h3>b-020 [S3/S3] <code>kernel/fs/fifo.c:218-224</code></h3><p><b>fiforead 拷贝失败 break 后仍返回已读计数但数据已消费</b></p><p>fiforead 循环中 either_copyout 失败即 break，但此前已 nread++ 消费数据，返回 i 表示成功字节数；失败字节已被丢弃且未回退 nread，造成数据丢失与返回值语义不一致。</p><pre> 208 |     // 非阻塞模式下不应该到这里，但为了安全起见再检查一次
+ 209 |     if (f-&gt;f_flags &amp; O_NONBLOCK) {
+ 210 |       release(&amp;fi-&gt;lock);
+ 211 |       return -EAGAIN;
+ 212 |     }
+ 213 |     
+ 214 |     sleep_on_chan(&amp;fi-&gt;nread, &amp;fi-&gt;lock);
+ 215 |   }
+ 216 |   
+ 217 |   // 读取数据
+ 218 |   for(i = 0; i &lt; n; i++){
+ 219 |     if(fi-&gt;nread == fi-&gt;nwrite)
+ 220 |       break;
+ 221 |     ch = fi-&gt;data[fi-&gt;nread++ % FIFO_SIZE];
+ 222 |     if(either_copyout(user_dst, dst + i, &amp;ch, 1) == -1)
+ 223 |       break;
+ 224 |   }
+ 225 |   
+ 226 |   wakeup(&amp;fi-&gt;nwrite);
+ 227 |   release(&amp;fi-&gt;lock);
+ 228 |   return i;
+ 229 | }
+ 230 | 
+ 231 | /**
+ 232 |  * @brief FIFO设备写入函数
+ 233 |  * 
+ 234 |  * @param f 文件结构体指针</pre></div>
+<div class='card'><h3>b-021 [S3/S3] <code>kernel/fs/fifo.c:79-110</code></h3><p><b>fifo_open 非阻塞写无读者返回 NULL 未回滚已创建槽位</b></p><p>fifo_open 先 find_or_create_fifo 可能新建 in_use 槽位，随后非阻塞写且 readopen==0 时直接 release 并 return NULL，未将新建槽位 in_use 清零，导致该路径下 FIFO 表槽位永久占用泄漏。</p><pre>  69 |   return NULL; // 没有空闲槽位
+  70 | }
+  71 | 
+  72 | /**
+  73 |  * @brief 打开 FIFO，类似于 pipe 的处理方式
+  74 |  * 
+  75 |  * @param path FIFO 文件路径
+  76 |  * @param flags 打开标志
+  77 |  * @return struct fifo* 成功返回 FIFO 指针，失败返回 NULL
+  78 |  */
+  79 | struct fifo* fifo_open(const char* path, int flags) {
+  80 |   struct fifo* fi = find_or_create_fifo(path);
+  81 |   if (!fi) return NULL;
+  82 |   
+  83 |   acquire(&amp;fi-&gt;lock);
+  84 |   
+  85 |   int access_mode = flags &amp; O_ACCMODE;
+  86 |   
+  87 |   // 检查非阻塞模式下的特殊情况
+  88 |   if (flags &amp; O_NONBLOCK) {
+  89 |     if (access_mode == O_WRONLY) {
+  90 |       // 如果是非阻塞写模式，但没有读者，应该返回错误
+  91 |       if (fi-&gt;readopen == 0) {
+  92 |         release(&amp;fi-&gt;lock);
+  93 |         return NULL; // 返回 NULL 表示应该返回 ENXIO
+  94 |       }
+  95 |     }
+  96 |     // 对于非阻塞读模式，即使没有写者也可以成功打开
+  97 |     // 只是后续读取时可能立即返回EOF或EAGAIN
+  98 |   }
+  99 |   
+ 100 |   // 更新打开状态
+ 101 |   if (access_mode == O_RDONLY || access_mode == O_RDWR) {
+ 102 |     fi-&gt;readopen++;
+ 103 |   }
+ 104 |   if (access_mode == O_WRONLY || access_mode == O_RDWR) {
+ 105 |     fi-&gt;writeopen++;
+ 106 |   }
+ 107 |   
+ 108 |   release(&amp;fi-&gt;lock);
+ 109 |   return fi;
+ 110 | }
+ 111 | 
+ 112 | /**
+ 113 |  * @brief 关闭 FIFO，类似于 pipeclose
+ 114 |  * 
+ 115 |  * @param fi FIFO 指针
+ 116 |  * @param flags 文件打开时的标志
+ 117 |  */
+ 118 | void fifo_close(struct fifo* fi, int flags) {
+ 119 |   if (!fi) return;
+ 120 |   </pre></div>
+<div class='card'><h3>b-022 [S3/S3] <code>kernel/fs/file.c:994-1065</code></h3><p><b>O_CREAT|O_EXCL 检查被注释，已存在文件不返 EEXIST</b></p><p>vfs_check_flag_with_stat_path 中 O_CREAT|O_EXCL 组合检查整段被注释，file_exists 为真时不再返回 -EEXIST；同时 O_NOFOLLOW 在 file_exists==0 分支与 else 分支重复处理，逻辑冗余且 EXCL 语义缺失，违背 open(2) 契约。</p><pre> 984 |             file_vnode_table.valid[i] = 0;
+ 985 |             kfree(file_vnode_table.vnodes[i].data);
+ 986 |             file_vnode_table.vnodes[i].data = NULL;
+ 987 |             release(&amp;file_vnode_table.lock);
+ 988 |             return;
+ 989 |         }
+ 990 |     }
+ 991 |     release(&amp;file_vnode_table.lock);
+ 992 | }
+ 993 | 
+ 994 | int vfs_check_flag_with_stat_path(int flags, struct kstat *st, const char *path, int file_exists)
+ 995 | {
+ 996 |     if (file_exists == 0)
+ 997 |     {
+ 998 |         if (S_ISLNK(st-&gt;st_mode))
+ 999 |         {
+1000 |             if (flags &amp; O_NOFOLLOW)
+1001 |             {
+1002 |                 DEBUG_LOG_LEVEL(LOG_DEBUG, &quot;O_NOFOLLOW: symlink detected, returning ELOOP\n&quot;);
+1003 |                 return -ELOOP;
+1004 |             }
+1005 |         }
+1006 |     }
+1007 |     else
+1008 |     {
+1009 |         if (flags &amp; O_NOATIME)
+1010 |         {
+1011 |             proc_t *p = myproc();
+1012 |             /* 只有文件所有者或特权用户才能使用 O_NOATIME或进程具有CAP_FOWNER能力 */
+1013 |             if (p-&gt;euid != 0 &amp;&amp; p-&gt;euid != st-&gt;st_uid)
+1014 |             {
+1015 |                 return -EPERM;
+1016 |             }
+1017 |         }
+1018 |         if ((flags &amp; O_NOFOLLOW))
+1019 |         {
+1020 |             /* 如果设置了 O_NOFOLLOW 标志且路径的最后组件是符号链接，返回 ELOOP */
+1021 |             if (S_ISLNK(st-&gt;st_mode))
+1022 |             {
+1023 |                 DEBUG_LOG_LEVEL(LOG_DEBUG, &quot;O_NOFOLLOW: symlink detected, returning ELOOP\n&quot;);
+1024 |                 return -ELOOP;
+1025 |             }
+1026 |         }
+1027 |         /* 检查 O_CREAT | O_EXCL 组合 */
+1028 |         // if ((flags &amp; O_CREAT) &amp;&amp; (flags &amp; O_EXCL))
+1029 |         // {
+1030 |         //     return -EEXIST;
+1031 |         // }
+1032 |         if (S_ISLNK(st-&gt;st_mode))
+1033 |         {
+1034 |             char target_path[MAXPATH];
+1035 |             size_t link_size = 0;
+1036 |             ext4_readlink(path, target_path, sizeof(target_path), &amp;link_size);
+1037 |             target_path[link_size] = &#x27;\0&#x27;; // 确保字符串以 null 结尾
+1038 |             vfs_ext4_stat(target_path, st);
+1039 |         }
+1040 |         /* 检查 O_DIRECTORY 标志 */
+1041 |         if (flags &amp; O_DIRECTORY)
+1042 |         {
+1043 |             DEBUG_LOG_LEVEL(LOG_DEBUG, &quot;O_DIRECTORY flag detected, st_mode=0x%x, S_ISDIR=%d\n&quot;, st-&gt;st_mode, S_ISDIR(st-&gt;st_mode));
+1044 |             if (!S_ISDIR(st-&gt;st_mode))
+1045 |             {
+1046 |                 return -ENOTDIR;
+1047 |             }
+1048 |         }
+1049 |         /* 检查是否尝试写入目录 */
+1050 |         if (S_ISDIR(st-&gt;st_mode))
+1051 |         {
+1052 |             int file_mode = flags &amp; O_ACCMODE;
+1053 |             if (file_mode == O_WRONLY || file_mode == O_RDWR)
+1054 |             {
+1055 |                 return -EISDIR;
+1056 |             }
+1057 |             /* 检查 O_CREAT + 目录的情况 */
+1058 |             if (flags &amp; O_CREAT)
+1059 |             {
+1060 |                 return -EISDIR;
+1061 |             }
+1062 |         }
+1063 |     }
+1064 |     return 0;
+1065 | }
+1066 | 
+1067 | int vfs_tmpfile(const char *absolute_path, int flags, uint16 mode)
+1068 | {
+1069 |     /* O_TMPFILE 要求目标路径必须是目录 */
+1070 |     struct kstat dir_st;
+1071 |     if (vfs_ext4_stat(absolute_path, &amp;dir_st) != 0 || !S_ISDIR(dir_st.st_mode))
+1072 |     {
+1073 |         return -ENOTDIR;
+1074 |     }
+1075 | </pre></div>
+<div class='card'><h3>b-023 [S1/S1-B] <code>kernel/fs/file.c:687-692</code></h3><p><b>VFAT 写入路径伪实现，复用 ext4 写后端</b></p><p>filewrite 在 VFAT 分支同样直接调用 vfs_ext4_write，注释明示按测例行为走 ext4。VFAT 写入核心逻辑缺失，属对外宣称支持 VFAT 却未落地的伪实现，与读取路径构成同一系统性缺口。</p><pre> 677 |         int i = 0;
+ 678 |         while (i &lt; n)
+ 679 |         {
+ 680 |             int n1 = n - i;
+ 681 |             if (n1 &gt; max)
+ 682 |                 n1 = max;
+ 683 |             if (f-&gt;f_data.f_vnode.fs-&gt;type == EXT4)
+ 684 |             {
+ 685 |                 r = vfs_ext4_write(f, 1, addr + i, n1);
+ 686 |             }
+ 687 |             else if (f-&gt;f_data.f_vnode.fs-&gt;type == VFAT)
+ 688 |             {
+ 689 |                 /* @todo 测例好像哪怕挂载了vfat，也是用ext4来读写的 */
+ 690 |                 r = vfs_ext4_write(f, 1, addr + i, n1);
+ 691 |                 // panic(&quot;我还没写(๑&gt;؂&lt;๑)\n&quot;);
+ 692 |             }
+ 693 |             else
+ 694 |             {
+ 695 |                 release(&amp;f-&gt;f_lock);
+ 696 |                 panic(&quot;filewrite: unknown file type&quot;);
+ 697 |             }
+ 698 |             if (r != n1)
+ 699 |             {
+ 700 |                 // error from writei
+ 701 |                 break;
+ 702 |             }</pre></div>
+<div class='card'><h3>b-024 [M1/M1-A] <code>kernel/namespace.c:12-110</code></h3><p><b>实现 UTS 命名空间创建与引用计数管理</b></p><p>namespace.c 实现 UTS 命名空间固定槽位表、默认命名空间初始化、create_uts_namespace 从父命名空间复制 hostname、uts_namespace_get/put 引用计数与释放；被 clone/unshare(syscall.c:679/1369)、fork(process.c:1213) 真实调用，sys_sethostname(syscall.c:1282-1321) 按进程 uts_ns_id 写入对应命名空间 hostname，形成完整命名空间隔离闭环。</p><pre>   2 | #include &quot;namespace.h&quot;
+   3 | #include &quot;string.h&quot;
+   4 | 
+   5 | /* UTS命名空间全局数组 */
+   6 | struct uts_namespace uts_namespaces[MAX_UTS_NAMESPACES];
+   7 | spinlock_t uts_ns_lock; ///&lt; 保护UTS命名空间数组的锁
+   8 | 
+   9 | /**
+  10 |  * @brief 初始化UTS命名空间系统
+  11 |  */
+  12 | void init_uts_namespaces(void)
+  13 | {
+  14 |     initlock(&amp;uts_ns_lock, &quot;uts_ns_lock&quot;);
+  15 | 
+  16 |     /* 初始化默认命名空间（ID为0）*/
+  17 |     uts_namespaces[0].used = 1;
+  18 |     uts_namespaces[0].ref_count = 1;
+  19 |     strncpy(uts_namespaces[0].hostname, DEFAULTHOSTNAME, UTS_HOSTNAME_LEN - 1);
+  20 |     uts_namespaces[0].hostname[UTS_HOSTNAME_LEN - 1] = &#x27;\0&#x27;;
+  21 |     initlock(&amp;uts_namespaces[0].lock, &quot;uts_ns_0&quot;);
+  22 | 
+  23 |     /* 初始化其他命名空间槽位 */
+  24 |     for (int i = 1; i &lt; MAX_UTS_NAMESPACES; i++)
+  25 |     {
+  26 |         uts_namespaces[i].used = 0;
+  27 |         uts_namespaces[i].ref_count = 0;
+  28 |         initlock(&amp;uts_namespaces[i].lock, &quot;uts_ns&quot;);
+  29 |     }
+  30 | }
+  31 | 
+  32 | /**
+  33 |  * @brief 创建新的UTS命名空间
+  34 |  * @param parent_ns_id 父命名空间ID
+  35 |  * @return 新命名空间ID，失败返回-1
+  36 |  */
+  37 | int create_uts_namespace(int parent_ns_id)
+  38 | {
+  39 |     acquire(&amp;uts_ns_lock);
+  40 | 
+  41 |     int new_id = -1;
+  42 |     for (int i = 1; i &lt; MAX_UTS_NAMESPACES; i++)
+  43 |     {
+  44 |         if (!uts_namespaces[i].used)
+  45 |         {
+  46 |             new_id = i;
+  47 |             break;
+  48 |         }
+  49 |     }
+  50 | 
+  51 |     if (new_id == -1)
+  52 |     {
+  53 |         release(&amp;uts_ns_lock);
+  54 |         return -1; ///&lt; 没有可用的命名空间槽位
+  55 |     }
+  56 | 
+  57 |     /* 初始化新命名空间 */
+  58 |     uts_namespaces[new_id].used = 1;
+  59 |     uts_namespaces[new_id].ref_count = 1;
+  60 | 
+  61 |     /* 从父命名空间复制主机名 */
+  62 |     if (parent_ns_id &gt;= 0 &amp;&amp; parent_ns_id &lt; MAX_UTS_NAMESPACES &amp;&amp; uts_namespaces[parent_ns_id].used)
+  63 |     {
+  64 |         strncpy(uts_namespaces[new_id].hostname, uts_namespaces[parent_ns_id].hostname, UTS_HOSTNAME_LEN);
+  65 |     }
+  66 |     else
+  67 |     {
+  68 |         strncpy(uts_namespaces[new_id].hostname, DEFAULTHOSTNAME, UTS_HOSTNAME_LEN - 1);
+  69 |         uts_namespaces[new_id].hostname[UTS_HOSTNAME_LEN - 1] = &#x27;\0&#x27;;
+  70 |     }
+  71 | 
+  72 |     release(&amp;uts_ns_lock);
+  73 |     return new_id;
+  74 | }
+  75 | 
+  76 | /**
+  77 |  * @brief 增加UTS命名空间的引用计数
+  78 |  * @param ns_id 命名空间ID
+  79 |  */
+  80 | void uts_namespace_get(int ns_id)
+  81 | {
+  82 |     if (ns_id &gt;= 0 &amp;&amp; ns_id &lt; MAX_UTS_NAMESPACES &amp;&amp; uts_namespaces[ns_id].used)
+  83 |     {
+  84 |         acquire(&amp;uts_ns_lock);
+  85 |         uts_namespaces[ns_id].ref_count++;
+  86 |         release(&amp;uts_ns_lock);
+  87 |     }
+  88 | }
+  89 | 
+  90 | /**
+  91 |  * @brief 减少UTS命名空间的引用计数，如果计数为0则释放
+  92 |  * @param ns_id 命名空间ID
+  93 |  */
+  94 | void uts_namespace_put(int ns_id)
+  95 | {
+  96 |     if (ns_id &lt;= 0 || ns_id &gt;= MAX_UTS_NAMESPACES || !uts_namespaces[ns_id].used)
+  97 |     {
+  98 |         return; ///&lt; 默认命名空间(ID=0)不释放
+  99 |     }
+ 100 | 
+ 101 |     acquire(&amp;uts_ns_lock);
+ 102 |     uts_namespaces[ns_id].ref_count--;
+ 103 |     if (uts_namespaces[ns_id].ref_count &lt;= 0)
+ 104 |     {
+ 105 |         uts_namespaces[ns_id].used = 0;
+ 106 |         uts_namespaces[ns_id].ref_count = 0;
+ 107 |         memset(uts_namespaces[ns_id].hostname, 0, UTS_HOSTNAME_LEN);
+ 108 |     }
+ 109 |     release(&amp;uts_ns_lock);
+ 110 | }</pre></div>
+<div class='card'><h3>b-025 [S2/S2-Mem] <code>kernel/fs/pipe.c:174-219</code></h3><p><b>pipeset_size 按用户 size 越界写单页缓冲区</b></p><p>pipeset_size 用 kalloc() 分配，而 kalloc 仅分配一页（pmem.c:681-689 pmem_alloc_pages(1)），随后 memset(new_data, 0, size) 与后续 pi-&gt;data[... % pi-&gt;size] 均按用户传入的 size 访问。syscall.c:3557 F_SETPIPE_SZ 直接把用户 arg 传入，size 可远大于 4096，造成内核堆越界写/读。</p><pre> 164 |   return i;
+ 165 | }
+ 166 | 
+ 167 | /**
+ 168 |  * @brief 设置管道缓冲区大小
+ 169 |  * 
+ 170 |  * @param pi 管道
+ 171 |  * @param size 新的缓冲区大小
+ 172 |  * @return int 成功返回0，失败返回-1
+ 173 |  */
+ 174 | int
+ 175 | pipeset_size(struct pipe *pi, uint size)
+ 176 | {
+ 177 |   if(size == 0)
+ 178 |     return -1;
+ 179 |   
+ 180 |   acquire(&amp;pi-&gt;lock);
+ 181 |   
+ 182 |   // 如果新大小与当前大小相同，直接返回
+ 183 |   if(pi-&gt;size == size) {
+ 184 |     release(&amp;pi-&gt;lock);
+ 185 |     return 0;
+ 186 |   }
+ 187 |   
+ 188 |   // 分配新的缓冲区
+ 189 |   char *new_data = (char*)kalloc();
+ 190 |   if(new_data == 0) {
+ 191 |     release(&amp;pi-&gt;lock);
+ 192 |     return -1;
+ 193 |   }
+ 194 |   // 清空新缓冲区
+ 195 |   memset(new_data, 0, size);
+ 196 |   
+ 197 |   // 复制现有数据到新缓冲区
+ 198 |   uint data_size = 0;
+ 199 |   if(pi-&gt;nwrite &gt; pi-&gt;nread) {
+ 200 |     data_size = pi-&gt;nwrite - pi-&gt;nread;
+ 201 |     if(data_size &gt; size) {
+ 202 |       // 如果新缓冲区太小，只保留最后的数据
+ 203 |       data_size = size;
+ 204 |       pi-&gt;nread = pi-&gt;nwrite - size;
+ 205 |     }
+ 206 |     for(uint i = 0; i &lt; data_size; i++) {
+ 207 |       new_data[i] = pi-&gt;data[(pi-&gt;nread + i) % pi-&gt;size];
+ 208 |     }
+ 209 |   }
+ 210 |   
+ 211 |   // 释放旧缓冲区并更新管道
+ 212 |   kfree(pi-&gt;data);
+ 213 |   pi-&gt;data = new_data;
+ 214 |   pi-&gt;size = size;
+ 215 |   pi-&gt;nread = 0;
+ 216 |   pi-&gt;nwrite = data_size;
+ 217 |   
+ 218 |   release(&amp;pi-&gt;lock);
+ 219 |   return 0;
+ 220 | }
+ 221 | 
+ 222 | /**
+ 223 |  * @brief 获取管道缓冲区大小
+ 224 |  * 
+ 225 |  * @param pi 管道
+ 226 |  * @return uint 管道缓冲区大小
+ 227 |  */
+ 228 | uint
+ 229 | pipeget_size(struct pipe *pi)</pre></div>
+<div class='card'><h3>b-026 [S3/S3] <code>kernel/fs/fifo.c:203-206</code></h3><p><b>fiforead 被 kill 时返回 -1 而非 -EINTR</b></p><p>fiforead 在 killed(pr) 时 release 并 return -1，与其它错误路径返回负 errno 不一致；调用方按 errno 解释会将 -1 误判为 EPERM 或通用失败，破坏系统调用错误码契约。</p><pre> 193 |   acquire(&amp;fi-&gt;lock);
+ 194 |   
+ 195 |   // 检查是否为非阻塞模式且没有数据可读
+ 196 |   if ((f-&gt;f_flags &amp; O_NONBLOCK) &amp;&amp; fi-&gt;nread == fi-&gt;nwrite &amp;&amp; fi-&gt;writeopen &gt; 0) {
+ 197 |     release(&amp;fi-&gt;lock);
+ 198 |     return -EAGAIN;
+ 199 |   }
+ 200 |   
+ 201 |   // 等待有数据可读或写端关闭
+ 202 |   while(fi-&gt;nread == fi-&gt;nwrite &amp;&amp; fi-&gt;writeopen &gt; 0){
+ 203 |     if(killed(pr)){
+ 204 |       release(&amp;fi-&gt;lock);
+ 205 |       return -1;
+ 206 |     }
+ 207 |     
+ 208 |     // 非阻塞模式下不应该到这里，但为了安全起见再检查一次
+ 209 |     if (f-&gt;f_flags &amp; O_NONBLOCK) {
+ 210 |       release(&amp;fi-&gt;lock);
+ 211 |       return -EAGAIN;
+ 212 |     }
+ 213 |     
+ 214 |     sleep_on_chan(&amp;fi-&gt;nread, &amp;fi-&gt;lock);
+ 215 |   }
+ 216 |   </pre></div>
+<div class='card'><h3>b-027 [S1/S1-B] <code>kernel/fs/file.c:467-472</code></h3><p><b>VFAT 读取伪实现直接复用 ext4 后端</b></p><p>fileread 的 VFAT 分支注释明确写着『测例好像哪怕挂载了vfat，也是用ext4来读写的』，随后直接调用 vfs_ext4_read 处理 VFAT 文件。filereadat 与 filewrite 的 VFAT 分支同样直接调用 vfs_ext4_readat/vfs_ext4_write。VFAT 适配层实际为空桩，对外宣称的 VFAT 支持被 ext4 后端替代，属伪实现。</p><pre> 457 | 
+ 458 |                 if (r &gt; 0)
+ 459 |                 {
+ 460 |                     f-&gt;f_pos += r;
+ 461 |                 }
+ 462 |                 vfs_ext4_fclose(&amp;temp_f);
+ 463 |             }
+ 464 |             else
+ 465 |                 r = vfs_ext4_read(f, 1, addr, n);
+ 466 |         }
+ 467 |         else if (f-&gt;f_data.f_vnode.fs-&gt;type == VFAT)
+ 468 |         {
+ 469 |             /* @todo 测例好像哪怕挂载了vfat，也是用ext4来读写的 */
+ 470 |             // panic(&quot;我还没写(๑&gt;؂&lt;๑)\n&quot;);
+ 471 |             r = vfs_ext4_read(f, 1, addr, n);
+ 472 |         }
+ 473 |         else
+ 474 |         {
+ 475 |             release(&amp;f-&gt;f_lock);
+ 476 |             panic(&quot;fileread: unknown file type&quot;);
+ 477 |         }
+ 478 |         if (!holding(&amp;f-&gt;f_lock) &amp;&amp; lock)
+ 479 |             acquire(&amp;f-&gt;f_lock); // 重新获取VFS层锁
+ 480 |     }
+ 481 |     else if (f-&gt;f_type == FD_BUSYBOX)
+ 482 |     {</pre></div>
+<div class='card'><h3>b-028 [S1/S1-D] <code>kernel/fs/file.c:399-403</code></h3><p><b>fileread 对普通文件目录判断取反导致语义颠倒</b></p><p>代码在 FD_REG 分支中调用 vfs_ext4_is_dir(f-&gt;f_path)，若返回假（即不是目录）却返回 -EISDIR 并释放锁；若返回真（是目录）则继续按普通文件读取。这与 Linux 语义完全相反：对目录 read 应返回 -EISDIR，对普通文件应正常读取。该分支使所有普通文件读取路径被直接拒绝，而目录读取反而进入 vfs_ext4_read，属声明/接口语义与实现严重背离。</p><pre> 389 |             acquire(&amp;f-&gt;f_lock); // 新增：释放VFS层锁
+ 390 |     }
+ 391 |     else if (f-&gt;f_type == FD_REG)
+ 392 |     {
+ 393 |         int lock = 0;
+ 394 |         if (holding(&amp;f-&gt;f_lock))
+ 395 |         {
+ 396 |             release(&amp;f-&gt;f_lock);
+ 397 |             lock = 1;
+ 398 |         }
+ 399 |         if (!vfs_ext4_is_dir(f-&gt;f_path))
+ 400 |         {
+ 401 |             release(&amp;f-&gt;f_lock);
+ 402 |             return -EISDIR;
+ 403 |         }
+ 404 |         if (f-&gt;f_data.f_vnode.fs-&gt;type == EXT4)
+ 405 |         {
+ 406 |             /* 如果是符号链接，读取实际文件内容返回 */
+ 407 |             if (get_filetype_of_path(f-&gt;f_path) == 2)
+ 408 |             {
+ 409 |                 char target_path[MAXPATH] = {0};
+ 410 |                 char final_path[MAXPATH] = {0};
+ 411 | 
+ 412 |                 // Read the content of the symbolic link file, which is the target path.
+ 413 |                 int read_len = vfs_ext4_read(f, 0, (uint64)target_path, sizeof(target_path) - 1);</pre></div>
+<div class='card'><h3>b-029 [S3/S3-Leak] <code>kernel/fs/file.c:249-252</code></h3><p><b>关闭 socket 文件描述符不释放 socket 内存</b></p><p>fileclose 对 FD_SOCKET 仅打印 &quot;[todo] 释放socket资源&quot; 日志，未 kfree(ff.f_data.sock)。socket 由 syscall.c:5999 kalloc 分配一页，每次关闭 socket fd 泄漏一页物理内存，长期运行可耗尽内存。</p><pre> 239 |         }
+ 240 |         else
+ 241 |             panic(&quot;fileclose: %s unknown filesystem type!&quot;, ff.f_path);
+ 242 |     }
+ 243 |     else if (ff.f_type == FD_BUSYBOX)
+ 244 |     {
+ 245 | #if DEBUG
+ 246 |         LOG_LEVEL(LOG_DEBUG, &quot;close file or dir %s for busybox\n&quot;, ff.f_path);
+ 247 | #endif
+ 248 |     }
+ 249 |     else if (ff.f_type == FD_SOCKET)
+ 250 |     {
+ 251 |         DEBUG_LOG_LEVEL(LOG_WARNING, &quot;[todo] 释放socket资源\n&quot;);
+ 252 |     }
+ 253 |     else if (ff.f_type == FD_PROCFS)
+ 254 |     {
+ 255 |         freeprthinfo(ff.f_data.pti);
+ 256 |     }
+ 257 |     else
+ 258 |         DEBUG_LOG_LEVEL(LOG_ERROR, &quot;fileclose: %s unknown file type!&quot;, ff.f_path);
+ 259 | 
+ 260 |     // 安全标记结构体为可用
+ 261 |     acquire(&amp;ftable.lock);
+ 262 |     f-&gt;f_count = 0; // 重置为可分配状态</pre></div>
+<div class='card'><h3>b-030 [S2/S2] <code>kernel/fs/pipe.c:174-220</code></h3><p><b>pipeset_size按任意size memset单页kalloc缓冲区越界写</b></p><p>kalloc仅分配一页(4096字节)，但pipeset_size对new_data执行memset(new_data,0,size)且后续按size取模写入，未校验size&lt;=PAGE_SIZE。用户经F_SETPIPE_SZ传入大于4096的size将造成内核堆越界写，属未受控长度分配/越界写。</p><pre> 164 |   return i;
+ 165 | }
+ 166 | 
+ 167 | /**
+ 168 |  * @brief 设置管道缓冲区大小
+ 169 |  * 
+ 170 |  * @param pi 管道
+ 171 |  * @param size 新的缓冲区大小
+ 172 |  * @return int 成功返回0，失败返回-1
+ 173 |  */
+ 174 | int
+ 175 | pipeset_size(struct pipe *pi, uint size)
+ 176 | {
+ 177 |   if(size == 0)
+ 178 |     return -1;
+ 179 |   
+ 180 |   acquire(&amp;pi-&gt;lock);
+ 181 |   
+ 182 |   // 如果新大小与当前大小相同，直接返回
+ 183 |   if(pi-&gt;size == size) {
+ 184 |     release(&amp;pi-&gt;lock);
+ 185 |     return 0;
+ 186 |   }
+ 187 |   
+ 188 |   // 分配新的缓冲区
+ 189 |   char *new_data = (char*)kalloc();
+ 190 |   if(new_data == 0) {
+ 191 |     release(&amp;pi-&gt;lock);
+ 192 |     return -1;
+ 193 |   }
+ 194 |   // 清空新缓冲区
+ 195 |   memset(new_data, 0, size);
+ 196 |   
+ 197 |   // 复制现有数据到新缓冲区
+ 198 |   uint data_size = 0;
+ 199 |   if(pi-&gt;nwrite &gt; pi-&gt;nread) {
+ 200 |     data_size = pi-&gt;nwrite - pi-&gt;nread;
+ 201 |     if(data_size &gt; size) {
+ 202 |       // 如果新缓冲区太小，只保留最后的数据
+ 203 |       data_size = size;
+ 204 |       pi-&gt;nread = pi-&gt;nwrite - size;
+ 205 |     }
+ 206 |     for(uint i = 0; i &lt; data_size; i++) {
+ 207 |       new_data[i] = pi-&gt;data[(pi-&gt;nread + i) % pi-&gt;size];
+ 208 |     }
+ 209 |   }
+ 210 |   
+ 211 |   // 释放旧缓冲区并更新管道
+ 212 |   kfree(pi-&gt;data);
+ 213 |   pi-&gt;data = new_data;
+ 214 |   pi-&gt;size = size;
+ 215 |   pi-&gt;nread = 0;
+ 216 |   pi-&gt;nwrite = data_size;
+ 217 |   
+ 218 |   release(&amp;pi-&gt;lock);
+ 219 |   return 0;
+ 220 | }
+ 221 | 
+ 222 | /**
+ 223 |  * @brief 获取管道缓冲区大小
+ 224 |  * 
+ 225 |  * @param pi 管道
+ 226 |  * @return uint 管道缓冲区大小
+ 227 |  */
+ 228 | uint
+ 229 | pipeget_size(struct pipe *pi)
+ 230 | {</pre></div>
+<div class='card'><h3>b-031 [S3/S3] <code>kernel/fs/file.c:284-298</code></h3><p><b>filestat仅支持REG/DEVICE，其余返回-1</b></p><p>filestat 对 FD_PIPE/FD_FIFO/FD_PROCFS/FD_BUSYBOX/FD_SOCKET 等类型一律返回 -1，未按类型分派填充 kstat；与 filestatx 支持 FD_BUSYBOX 不一致，同级实现语义不统一，用户态 fstat 对管道/伪文件将失败。</p><pre> 274 | /**
+ 275 |  * @brief 得到文件描述符f的metadata到addr(用户地址)
+ 276 |  *
+ 277 |  * Get metadata about file f.
+ 278 |  * addr is a user virtual address, pointing to a struct stat.
+ 279 |  *
+ 280 |  * @param f
+ 281 |  * @param addr
+ 282 |  * @return int 标准错误码负数
+ 283 |  */
+ 284 | int filestat(struct file *f, uint64 addr)
+ 285 | {
+ 286 |     struct proc *p = myproc();
+ 287 |     struct kstat st;
+ 288 |     if (f-&gt;f_type == FD_REG || f-&gt;f_type == FD_DEVICE)
+ 289 |     {
+ 290 |         int ret = vfs_ext4_fstat(f, &amp;st);
+ 291 |         if (ret &lt; 0)
+ 292 |             return ret;
+ 293 |         if (copyout(p-&gt;pagetable, addr, (char *)(&amp;st), sizeof(st)) &lt; 0)
+ 294 |             return -EFAULT;
+ 295 |         return 0;
+ 296 |     }
+ 297 |     return -1;
+ 298 | }
+ 299 | 
+ 300 | /**
+ 301 |  * @brief 得到文件描述符f的拓展的metadata到addr(用户地址)
+ 302 |  *
+ 303 |  * @param f
+ 304 |  * @param addr
+ 305 |  * @return int 状态码，0成功，-1失败
+ 306 |  */
+ 307 | int filestatx(struct file *f, uint64 addr)
+ 308 | {</pre></div>
+<div class='card'><h3>b-032 [S3/S3] <code>kernel/namespace.c:80-110</code></h3><p><b>uts_namespace_get 在锁外读取 used 字段形成竞态</b></p><p>uts_namespace_get 在 acquire(&amp;uts_ns_lock) 之前就读取 uts_namespaces[ns_id].used 做存在性判断，随后才加锁自增 ref_count。若并发 uts_namespace_put 在判断与加锁之间将 used 清零并 memset hostname，则 get 会对已释放槽位自增引用计数，造成引用计数与 used 状态不一致，后续可能重复释放或使用已清零命名空间。</p><pre>  70 |     }
+  71 | 
+  72 |     release(&amp;uts_ns_lock);
+  73 |     return new_id;
+  74 | }
+  75 | 
+  76 | /**
+  77 |  * @brief 增加UTS命名空间的引用计数
+  78 |  * @param ns_id 命名空间ID
+  79 |  */
+  80 | void uts_namespace_get(int ns_id)
+  81 | {
+  82 |     if (ns_id &gt;= 0 &amp;&amp; ns_id &lt; MAX_UTS_NAMESPACES &amp;&amp; uts_namespaces[ns_id].used)
+  83 |     {
+  84 |         acquire(&amp;uts_ns_lock);
+  85 |         uts_namespaces[ns_id].ref_count++;
+  86 |         release(&amp;uts_ns_lock);
+  87 |     }
+  88 | }
+  89 | 
+  90 | /**
+  91 |  * @brief 减少UTS命名空间的引用计数，如果计数为0则释放
+  92 |  * @param ns_id 命名空间ID
+  93 |  */
+  94 | void uts_namespace_put(int ns_id)
+  95 | {
+  96 |     if (ns_id &lt;= 0 || ns_id &gt;= MAX_UTS_NAMESPACES || !uts_namespaces[ns_id].used)
+  97 |     {
+  98 |         return; ///&lt; 默认命名空间(ID=0)不释放
+  99 |     }
+ 100 | 
+ 101 |     acquire(&amp;uts_ns_lock);
+ 102 |     uts_namespaces[ns_id].ref_count--;
+ 103 |     if (uts_namespaces[ns_id].ref_count &lt;= 0)
+ 104 |     {
+ 105 |         uts_namespaces[ns_id].used = 0;
+ 106 |         uts_namespaces[ns_id].ref_count = 0;
+ 107 |         memset(uts_namespaces[ns_id].hostname, 0, UTS_HOSTNAME_LEN);
+ 108 |     }
+ 109 |     release(&amp;uts_ns_lock);
+ 110 | }</pre></div>
+<div class='card'><h3>b-033 [S2/S2] <code>kernel/fs/file.c:475-491</code></h3><p><b>fileread 的 FD_BUSYBOX 分支在无锁下 copyout 固定零页</b></p><p>FD_BUSYBOX 分支直接 copyout(myproc()-&gt;pagetable, addr, zeros, ZERO_BYTES) 并返回 r=0，未校验 addr 用户态范围与 ZERO_BYTES 长度，也未像其他分支那样持有 f-&gt;f_lock；若 addr 非法或跨越未映射页，copyout 失败被忽略仍返回成功，且固定返回 0 字节与常规读语义不一致。</p><pre> 465 |                 r = vfs_ext4_read(f, 1, addr, n);
+ 466 |         }
+ 467 |         else if (f-&gt;f_data.f_vnode.fs-&gt;type == VFAT)
+ 468 |         {
+ 469 |             /* @todo 测例好像哪怕挂载了vfat，也是用ext4来读写的 */
+ 470 |             // panic(&quot;我还没写(๑&gt;؂&lt;๑)\n&quot;);
+ 471 |             r = vfs_ext4_read(f, 1, addr, n);
+ 472 |         }
+ 473 |         else
+ 474 |         {
+ 475 |             release(&amp;f-&gt;f_lock);
+ 476 |             panic(&quot;fileread: unknown file type&quot;);
+ 477 |         }
+ 478 |         if (!holding(&amp;f-&gt;f_lock) &amp;&amp; lock)
+ 479 |             acquire(&amp;f-&gt;f_lock); // 重新获取VFS层锁
+ 480 |     }
+ 481 |     else if (f-&gt;f_type == FD_BUSYBOX)
+ 482 |     {
+ 483 |         copyout(myproc()-&gt;pagetable, addr, zeros, ZERO_BYTES);
+ 484 |         r = 0;
+ 485 |     }
+ 486 |     else if (f-&gt;f_type == FD_PROCFS)
+ 487 |     {
+ 488 |         char statbuf[256];
+ 489 |         int len = 0;
+ 490 |         switch (f-&gt;f_data.pti-&gt;type)
+ 491 |         {
+ 492 |         case FD_PROC_STAT:
+ 493 |             len = generate_proc_stat_content(f-&gt;f_data.pti-&gt;pid, statbuf, sizeof(statbuf));
+ 494 |             break;
+ 495 |         case FD_PROC_STATUS:
+ 496 |             len = generate_proc_status_content(f-&gt;f_data.pti-&gt;pid, statbuf, sizeof(statbuf));
+ 497 |             break;
+ 498 |         case FD_PROC_PIDMAX:
+ 499 |             len = snprintf(statbuf, sizeof(statbuf), &quot;10000&quot;);
+ 500 |             break;
+ 501 |         case FD_PROC_TAINTED:</pre></div>
+<div class='card'><h3>b-034 [S3/S3] <code>kernel/fs/file.c:481-485</code></h3><p><b>FD_BUSYBOX 读分支忽略请求长度恒写 ZERO_BYTES 并返回 0</b></p><p>FD_BUSYBOX 分支无条件 copyout ZERO_BYTES 字节零并令 r=0，完全忽略调用方传入的 n 与 addr 有效范围，既不按请求长度截断也不校验用户缓冲区大小，可能越界写用户内存且返回值语义与常规 read 不一致。</p><pre> 471 |             r = vfs_ext4_read(f, 1, addr, n);
+ 472 |         }
+ 473 |         else
+ 474 |         {
+ 475 |             release(&amp;f-&gt;f_lock);
+ 476 |             panic(&quot;fileread: unknown file type&quot;);
+ 477 |         }
+ 478 |         if (!holding(&amp;f-&gt;f_lock) &amp;&amp; lock)
+ 479 |             acquire(&amp;f-&gt;f_lock); // 重新获取VFS层锁
+ 480 |     }
+ 481 |     else if (f-&gt;f_type == FD_BUSYBOX)
+ 482 |     {
+ 483 |         copyout(myproc()-&gt;pagetable, addr, zeros, ZERO_BYTES);
+ 484 |         r = 0;
+ 485 |     }
+ 486 |     else if (f-&gt;f_type == FD_PROCFS)
+ 487 |     {
+ 488 |         char statbuf[256];
+ 489 |         int len = 0;
+ 490 |         switch (f-&gt;f_data.pti-&gt;type)
+ 491 |         {
+ 492 |         case FD_PROC_STAT:
+ 493 |             len = generate_proc_stat_content(f-&gt;f_data.pti-&gt;pid, statbuf, sizeof(statbuf));
+ 494 |             break;
+ 495 |         case FD_PROC_STATUS:</pre></div>
+<div class='card'><h3>b-035 [S3/S3] <code>kernel/fs/file.c:774-782</code></h3><p><b>pipe/fifo POLLHUP 判定依赖打开标志而非端点状态</b></p><p>filepoll 中 POLLHUP 仅在 f_flags 含 O_RDONLY/O_WRONLY 时置位，O_RDWR 打开的管道在写端/读端全部关闭时不会报告 POLLHUP；且 POLLIN 在 writeopen==0 时置位与 POLLHUP 语义混用，与 Linux 管道 poll 行为不一致。</p><pre> 764 |         }
+ 765 | 
+ 766 |         if (events &amp; POLLOUT)
+ 767 |         {
+ 768 |             if (pi-&gt;nwrite &lt; pi-&gt;nread + pi-&gt;size)
+ 769 |             {
+ 770 |                 revents |= POLLOUT;
+ 771 |             }
+ 772 |         }
+ 773 | 
+ 774 |         if (pi-&gt;readopen == 0 &amp;&amp; (f-&gt;f_flags &amp; O_RDONLY))
+ 775 |         {
+ 776 |             revents |= POLLHUP;
+ 777 |         }
+ 778 | 
+ 779 |         if (pi-&gt;writeopen == 0 &amp;&amp; (f-&gt;f_flags &amp; O_WRONLY))
+ 780 |         {
+ 781 |             revents |= POLLHUP;
+ 782 |         }
+ 783 | 
+ 784 |         release(&amp;pi-&gt;lock);
+ 785 |     }
+ 786 |     else if (f-&gt;f_type == FD_FIFO)
+ 787 |     {
+ 788 |         struct fifo *fi = f-&gt;f_data.f_fifo;
+ 789 |         acquire(&amp;fi-&gt;lock);
+ 790 | 
+ 791 |         if (events &amp; POLLIN)
+ 792 |         {</pre></div>
+<div class='card'><h3>b-036 [S3/S3] <code>kernel/fs/file.c:171-272</code></h3><p><b>fileclose按路径isdir判断关闭函数且VFAT重复逻辑</b></p><p>fileclose 用 vfs_ext4_is_dir(ff.f_path) 的返回值决定调用 dirclose 还是 fclose，依赖路径重新解析而非 vnode 类型，路径被并发重命名/删除时可能误判；VFAT 分支与 EXT4 分支代码完全重复，维护性差且未区分文件系统后端。</p><pre> 161 | }
+ 162 | 
+ 163 | /**
+ 164 |  * @brief 减少文件描述符引用计数，如果引用计数为0，彻底关闭
+ 165 |  *
+ 166 |  * Close file f.  (Decrement ref count, close when reaches 0.)
+ 167 |  *
+ 168 |  * @param f
+ 169 |  */
+ 170 | 
+ 171 | int fileclose(struct file *f)
+ 172 | {
+ 173 |     struct file ff;
+ 174 | 
+ 175 |     acquire(&amp;ftable.lock);
+ 176 |     if (f-&gt;f_count &lt; 1)
+ 177 |     {
+ 178 |         panic(&quot;fileclose&quot;);
+ 179 |         return -1;
+ 180 |     }
+ 181 |     if (--f-&gt;f_count &gt; 0)
+ 182 |     {
+ 183 |         release(&amp;ftable.lock);
+ 184 |         return 0;
+ 185 |     }
+ 186 |     ff = *f;
+ 187 |     // 在关闭文件时，确保没有其他线程正在访问该文件
+ 188 |     acquire(&amp;ff.f_lock);
+ 189 |     f-&gt;f_count = -1; // 标记为&quot;关闭中&quot;
+ 190 |     release(&amp;ff.f_lock);
+ 191 |     release(&amp;ftable.lock);
+ 192 | 
+ 193 |     if (ff.f_type == FD_PIPE)
+ 194 |     {
+ 195 |         pipeclose(ff.f_data.f_pipe, get_file_ops()-&gt;writable(&amp;ff));
+ 196 |     }
+ 197 |     else if (ff.f_type == FD_FIFO)
+ 198 |     {
+ 199 |         fifo_close(ff.f_data.f_fifo, ff.f_flags);
+ 200 |     }
+ 201 |     else if (ff.f_type == FD_REG || ff.f_type == FD_DEVICE)
+ 202 |     {
+ 203 |         if (ff.f_data.f_vnode.fs-&gt;type == EXT4)
+ 204 |         {
+ 205 |             if (vfs_ext4_is_dir(ff.f_path) == 0)
+ 206 |                 vfs_ext4_dirclose(&amp;ff);
+ 207 |             else
+ 208 |                 vfs_ext4_fclose(&amp;ff);
+ 209 |             if (ff.removed)
+ 210 |             {
+ 211 |                 vfs_ext4_rm(ff.f_path);
+ 212 |                 ff.removed = 0;
+ 213 |             }
+ 214 |             // 处理临时文件：如果是临时文件且没有被链接，则删除
+ 215 |             if (ff.f_tmpfile)
+ 216 |             {
+ 217 |                 // 检查文件的链接数
+ 218 |                 struct kstat st;
+ 219 |                 if (vfs_ext4_stat(ff.f_path, &amp;st) == 0 &amp;&amp; st.st_nlink &lt;= 1)
+ 220 |                 {
+ 221 |                     DEBUG_LOG_LEVEL(LOG_DEBUG, &quot;[O_TMPFILE] Removing tmpfile: %s\n&quot;, ff.f_path);
+ 222 |                     vfs_ext4_rm(ff.f_path);
+ 223 |                 }
+ 224 |             }
+ 225 |         }
+ 226 |         else if (ff.f_data.f_vnode.fs-&gt;type == VFAT)
+ 227 |         {
+ 228 |             // panic(&quot;我还没写(๑&gt;؂&lt;๑)\n&quot;);
+ 229 |             /* @todo 测例好像哪怕挂载了vfat，也是用ext4来读写的 */
+ 230 |             if (vfs_ext4_is_dir(ff.f_path) == 0)
+ 231 |                 vfs_ext4_dirclose(&amp;ff);
+ 232 |             else
+ 233 |                 vfs_ext4_fclose(&amp;ff);
+ 234 |             if (ff.removed)
+ 235 |             {
+ 236 |                 vfs_ext4_rm(ff.f_path);
+ 237 |                 ff.removed = 0;
+ 238 |             }
+ 239 |         }
+ 240 |         else
+ 241 |             panic(&quot;fileclose: %s unknown filesystem type!&quot;, ff.f_path);
+ 242 |     }
+ 243 |     else if (ff.f_type == FD_BUSYBOX)
+ 244 |     {
+ 245 | #if DEBUG
+ 246 |         LOG_LEVEL(LOG_DEBUG, &quot;close file or dir %s for busybox\n&quot;, ff.f_path);
+ 247 | #endif
+ 248 |     }
+ 249 |     else if (ff.f_type == FD_SOCKET)
+ 250 |     {
+ 251 |         DEBUG_LOG_LEVEL(LOG_WARNING, &quot;[todo] 释放socket资源\n&quot;);
+ 252 |     }
+ 253 |     else if (ff.f_type == FD_PROCFS)
+ 254 |     {
+ 255 |         freeprthinfo(ff.f_data.pti);
+ 256 |     }
+ 257 |     else
+ 258 |         DEBUG_LOG_LEVEL(LOG_ERROR, &quot;fileclose: %s unknown file type!&quot;, ff.f_path);
+ 259 | 
+ 260 |     // 安全标记结构体为可用
+ 261 |     acquire(&amp;ftable.lock);
+ 262 |     f-&gt;f_count = 0; // 重置为可分配状态
+ 263 |     f-&gt;f_type = FD_NONE;
+ 264 |     f-&gt;removed = 0;
+ 265 |     f-&gt;f_tmpfile = 0;                        // 重置临时文件标记
+ 266 |     memset(f-&gt;f_path, 0, sizeof(f-&gt;f_path)); // 清理文件路径
+ 267 |     f-&gt;f_flags = 0;                          // 重置文件标志
+ 268 |     f-&gt;f_mode = 0;                           // 重置文件模式
+ 269 |     f-&gt;f_pos = 0;                            // 重置文件位置
+ 270 |     release(&amp;ftable.lock);
+ 271 |     return 0;
+ 272 | }
+ 273 | 
+ 274 | /**
+ 275 |  * @brief 得到文件描述符f的metadata到addr(用户地址)
+ 276 |  *
+ 277 |  * Get metadata about file f.
+ 278 |  * addr is a user virtual address, pointing to a struct stat.
+ 279 |  *
+ 280 |  * @param f
+ 281 |  * @param addr
+ 282 |  * @return int 标准</pre></div>
+<div class='card'><h3>b-037 [S3/S3] <code>kernel/fs/file.c:1163-1199</code></h3><p><b>check_parent_path 以路径尾斜杠与 O_DIRECTORY 猜测目录</b></p><p>该函数通过 f_path 是否以 &#x27;/&#x27; 结尾或是否带 O_DIRECTORY 标志来判定 fd 是否为目录，而非检查 vnode 的 S_ISDIR；普通文件以 O_DIRECTORY 打开或目录路径无尾斜杠时判定错误，可能放行非目录 fd 作为 dirfd 或误拒合法目录 fd。</p><pre>1153 |         component_len = path_ptr - component_start;
+1154 | 
+1155 |         if (component_len &gt; NAME_MAX)
+1156 |         {
+1157 |             return -ENAMETOOLONG;
+1158 |         }
+1159 |     }
+1160 |     return 0;
+1161 | }
+1162 | 
+1163 | int check_parent_path(int fd)
+1164 | {
+1165 |     proc_t *p = myproc();
+1166 |     if (fd != AT_FDCWD &amp;&amp; (fd &lt; 0 || fd &gt;= NOFILE))
+1167 |         return -EBADF;
+1168 |     /* 如果fd不是AT_FDCWD，需要验证fd是否为有效的目录文件描述符 */
+1169 |     if (fd != AT_FDCWD)
+1170 |     {
+1171 |         if (p-&gt;ofile[fd] == NULL)
+1172 |         {
+1173 |             return -EBADF;
+1174 |         }
+1175 |         /*
+1176 |          * 简单检查：如果文件路径以&#x27;/&#x27;结尾，通常是目录；
+1177 |          * 或者检查文件是否是用O_DIRECTORY标志打开的
+1178 |          */
+1179 |         struct file *dir_file = p-&gt;ofile[fd];
+1180 |         /* 如果不是正常的文件系统文件，直接返回ENOTDIR */
+1181 |         if (dir_file-&gt;f_type != FD_REG)
+1182 |         {
+1183 |             return -ENOTDIR;
+1184 |         }
+1185 |         /* 检查文件路径是否表明这是一个目录 */
+1186 |         int path_len = strlen(dir_file-&gt;f_path);
+1187 |         if (path_len == 0 || dir_file-&gt;f_path[path_len - 1] != &#x27;/&#x27;)
+1188 |         {
+1189 |             /*
+1190 |              * 路径不以&#x27;/&#x27;结尾，可能不是目录，需要进一步检查
+1191 |              * 这里可以通过文件的打开标志来判断
+1192 |              */
+1193 |             if (!(dir_file-&gt;f_flags &amp; O_DIRECTORY))
+1194 |             {
+1195 |                 return -ENOTDIR;
+1196 |             }
+1197 |         }
+1198 |     }
+1199 |     return 0;
+1200 | }</pre></div>
+<div class='card'><h3>b-038 [S3/S3] <code>kernel/fs/file.c:129-142</code></h3><p><b>fdalloc2未检查rlim_cur且无锁保护ofile</b></p><p>fdalloc2 从 begin 起遍历至 NOFILE，未像 fdalloc 那样受 ofn.rlim_cur 限制，可分配超出软限制的 fd；且两函数均未持锁修改 p-&gt;ofile，多线程并发 dup2/fcntl 时存在竞态。</p><pre> 119 |     {
+ 120 |         if (p-&gt;ofile[fd] == 0)
+ 121 |         {
+ 122 |             p-&gt;ofile[fd] = f;
+ 123 |             return fd;
+ 124 |         }
+ 125 |     }
+ 126 |     return -1;
+ 127 | }
+ 128 | 
+ 129 | int fdalloc2(struct file *f, int begin)
+ 130 | {
+ 131 |     int fd;
+ 132 |     proc_t *p = myproc();
+ 133 |     for (fd = begin; fd &lt; NOFILE; fd++)
+ 134 |     {
+ 135 |         if (p-&gt;ofile[fd] == 0)
+ 136 |         {
+ 137 |             p-&gt;ofile[fd] = f;
+ 138 |             return fd;
+ 139 |         }
+ 140 |     }
+ 141 |     return -1;
+ 142 | };
+ 143 | 
+ 144 | /**
+ 145 |  * @brief 增加文件描述符的引用计数
+ 146 |  *
+ 147 |  * Increment ref count for file f.
+ 148 |  *
+ 149 |  * @param f
+ 150 |  * @return struct file*
+ 151 |  */
+ 152 | struct file *</pre></div>
+<div class='card'><h3>b-039 [S1/S1-B] <code>kernel/fs/vfs_vfat.c:44-76</code></h3><p><b>VFAT 文件系统挂载/卸载/statfs 全为空桩</b></p><p>vfs_vfat_mount 仅给 fatiface 赋 bread/bwrite 函数指针后返回 EOK，未解析任何 FAT 引导扇区/BPB/FAT 表；vfs_vfat_umount 与 vfs_vfat_statfs 直接 return EOK，未做任何卸载清理或填充 statfs 字段。VFAT_FS_OP 在 fs.c:61 注册为真实文件系统操作表，fs_mount 会调用该 mount，构成对外宣称支持 VFAT 但核心逻辑完全缺失的伪实现。</p><pre>  34 | };
+  35 | 
+  36 | /**
+  37 |  * @brief VFAT文件系统挂载函数
+  38 |  * @todo: not implemented yet
+  39 |  * @param fs 文件系统
+  40 |  * @param rwflag 标志
+  41 |  * @param data 额外数据
+  42 |  * @return int 成功0，失败-1
+  43 |  */
+  44 | int 
+  45 | vfs_vfat_mount(struct filesystem *fs, uint64_t rwflag, const void *data) 
+  46 | {
+  47 |     struct vfat_blockdev_iface *pfatiface = &amp;fatiface;
+  48 |     pfatiface-&gt;bread = vfat_blockdev_read;
+  49 |     pfatiface-&gt;bwrite = vfat_blockdev_write;
+  50 |     return EOK;
+  51 | }
+  52 | 
+  53 | /**
+  54 |  * @brief VFAT文件系统卸载函数
+  55 |  * @todo: not implemented yet
+  56 |  * @param fs 文件系统
+  57 |  * @return int 成功0，失败-1
+  58 |  */
+  59 | int
+  60 | vfs_vfat_umount(struct filesystem *fs) 
+  61 | {
+  62 |     return EOK;
+  63 | }
+  64 | 
+  65 | /**
+  66 |  * @brief VFAT文件系统状态函数
+  67 |  * @todo: not implemented yet
+  68 |  * @param fs 文件系统
+  69 |  * @param buf 状态缓冲区
+  70 |  * @return int 成功0，失败-1
+  71 |  */
+  72 | int
+  73 | vfs_vfat_statfs(struct filesystem *fs, struct statfs *buf) 
+  74 | {
+  75 |     return EOK;
+  76 | }
+  77 | 
+  78 | /**
+  79 |  * @brief 读取物理块设备上的数据
+  80 |  * @todo 根据真正的设备编号读写
+  81 |  * @param bdev 物理块设备
+  82 |  * @param buf 
+  83 |  * @param blk_id 
+  84 |  * @param blk_cnt 
+  85 |  * @return int 状态码，成功返回0
+  86 |  */</pre></div>
+<div class='card'><h3>b-040 [S2/S2-Race] <code>kernel/fs/file.c:391-403</code></h3><p><b>fileread 目录分支对已释放锁二次 release</b></p><p>fileread 在 340 行 acquire(&amp;f-&gt;f_lock) 后，FD_REG 分支 394-398 因 holding 为真而 release 并置 lock=1；随后 399 若路径为目录（vfs_ext4_is_dir 返回 0）进入 400，401 再次 release(&amp;f-&gt;f_lock)。spinlock.c:56-59 的 release 在未持有时直接 panic，故对目录 fd 调用 read 会触发内核 panic。</p><pre> 381 |         int lock = 0;
+ 382 |         if (holding(&amp;f-&gt;f_lock))
+ 383 |         {
+ 384 |             lock = 1;
+ 385 |             release(&amp;f-&gt;f_lock); // 新增：释放VFS层锁
+ 386 |         }
+ 387 |         r = devsw[f-&gt;f_major].read(1, addr, n);
+ 388 |         if (!holding(&amp;f-&gt;f_lock) &amp;&amp; lock)
+ 389 |             acquire(&amp;f-&gt;f_lock); // 新增：释放VFS层锁
+ 390 |     }
+ 391 |     else if (f-&gt;f_type == FD_REG)
+ 392 |     {
+ 393 |         int lock = 0;
+ 394 |         if (holding(&amp;f-&gt;f_lock))
+ 395 |         {
+ 396 |             release(&amp;f-&gt;f_lock);
+ 397 |             lock = 1;
+ 398 |         }
+ 399 |         if (!vfs_ext4_is_dir(f-&gt;f_path))
+ 400 |         {
+ 401 |             release(&amp;f-&gt;f_lock);
+ 402 |             return -EISDIR;
+ 403 |         }
+ 404 |         if (f-&gt;f_data.f_vnode.fs-&gt;type == EXT4)
+ 405 |         {
+ 406 |             /* 如果是符号链接，读取实际文件内容返回 */
+ 407 |             if (get_filetype_of_path(f-&gt;f_path) == 2)
+ 408 |             {
+ 409 |                 char target_path[MAXPATH] = {0};
+ 410 |                 char final_path[MAXPATH] = {0};
+ 411 | 
+ 412 |                 // Read the content of the symbolic link file, which is the target path.
+ 413 |                 int read_len = vfs_ext4_read(f, 0, (uint64)target_path, sizeof(target_path) - 1);</pre></div>
+<div class='card'><h3>b-041 [S2/S2] <code>kernel/fs/file.c:525-535</code></h3><p><b>procfs 读取 tocopy 计算未防负偏移越界</b></p><p>FD_PROCFS 分支计算 tocopy = (n &lt; len - f-&gt;f_pos) ? n : (len - f-&gt;f_pos)，若 f-&gt;f_pos 已大于 len（例如 lseek 到末尾之后），len - f-&gt;f_pos 为负，tocopy 取负值，随后 copyout(..., statbuf + f-&gt;f_pos, tocopy) 中源指针越过 statbuf 栈缓冲区且长度参数为负被转为巨大无符号值，可导致内核栈越界读并泄露内核内存。</p><pre> 515 |             break;
+ 516 |         default:
+ 517 |             break;
+ 518 |         }
+ 519 | 
+ 520 |         if (len &lt; 0)
+ 521 |         {
+ 522 |             release(&amp;f-&gt;f_lock);
+ 523 |             return 0;
+ 524 |         }
+ 525 |         int tocopy = (n &lt; len - f-&gt;f_pos) ? n : (len - f-&gt;f_pos);
+ 526 |         if (tocopy &gt; 0)
+ 527 |         {
+ 528 |             if (copyout(myproc()-&gt;pagetable, addr, statbuf + f-&gt;f_pos, tocopy) &lt; 0)
+ 529 |             {
+ 530 |                 release(&amp;f-&gt;f_lock);
+ 531 |                 return 0;
+ 532 |             }
+ 533 |             f-&gt;f_pos += tocopy;
+ 534 |             r = tocopy;
+ 535 |         }
+ 536 |         else
+ 537 |         {
+ 538 |             r = 0;
+ 539 |         }
+ 540 |         release(&amp;f-&gt;f_lock);
+ 541 |         return r;
+ 542 |     }
+ 543 |     else
+ 544 |     {
+ 545 |         release(&amp;f-&gt;f_lock);</pre></div>
+<div class='card'><h3>b-042 [S3/S3] <code>kernel/fs/file.c:774-815</code></h3><p><b>管道 POLLHUP 判定方向与打开端语义错位</b></p><p>filepoll 中 POLLHUP 判定使用 f-&gt;f_flags &amp; O_RDONLY 对应 readopen==0、O_WRONLY 对应 writeopen==0，但 O_RDONLY 为 0 值，未显式带 O_WRONLY 的读写打开也会命中 O_RDONLY 分支；且管道读端关闭应对写端报 POLLERR/POLLHUP 的语义与 Linux 相反，可能导致 poll 永久挂起或误唤醒。</p><pre> 764 |         }
+ 765 | 
+ 766 |         if (events &amp; POLLOUT)
+ 767 |         {
+ 768 |             if (pi-&gt;nwrite &lt; pi-&gt;nread + pi-&gt;size)
+ 769 |             {
+ 770 |                 revents |= POLLOUT;
+ 771 |             }
+ 772 |         }
+ 773 | 
+ 774 |         if (pi-&gt;readopen == 0 &amp;&amp; (f-&gt;f_flags &amp; O_RDONLY))
+ 775 |         {
+ 776 |             revents |= POLLHUP;
+ 777 |         }
+ 778 | 
+ 779 |         if (pi-&gt;writeopen == 0 &amp;&amp; (f-&gt;f_flags &amp; O_WRONLY))
+ 780 |         {
+ 781 |             revents |= POLLHUP;
+ 782 |         }
+ 783 | 
+ 784 |         release(&amp;pi-&gt;lock);
+ 785 |     }
+ 786 |     else if (f-&gt;f_type == FD_FIFO)
+ 787 |     {
+ 788 |         struct fifo *fi = f-&gt;f_data.f_fifo;
+ 789 |         acquire(&amp;fi-&gt;lock);
+ 790 | 
+ 791 |         if (events &amp; POLLIN)
+ 792 |         {
+ 793 |             if (fi-&gt;nread != fi-&gt;nwrite || fi-&gt;writeopen == 0)
+ 794 |             {
+ 795 |                 revents |= POLLIN;
+ 796 |             }
+ 797 |         }
+ 798 | 
+ 799 |         if (events &amp; POLLOUT)
+ 800 |         {
+ 801 |             if (fi-&gt;nwrite &lt; fi-&gt;nread + FIFO_SIZE)
+ 802 |             {
+ 803 |                 revents |= POLLOUT;
+ 804 |             }
+ 805 |         }
+ 806 | 
+ 807 |         if (fi-&gt;readopen == 0 &amp;&amp; (f-&gt;f_flags &amp; O_RDONLY))
+ 808 |         {
+ 809 |             revents |= POLLHUP;
+ 810 |         }
+ 811 | 
+ 812 |         if (fi-&gt;writeopen == 0 &amp;&amp; (f-&gt;f_flags &amp; O_WRONLY))
+ 813 |         {
+ 814 |             revents |= POLLHUP;
+ 815 |         }
+ 816 | 
+ 817 |         release(&amp;fi-&gt;lock);
+ 818 |     }
+ 819 |     else if (f-&gt;f_type == FD_REG)
+ 820 |     {
+ 821 |         // 对于普通文件，总是可读可写
+ 822 |         if (events &amp; POLLIN)
+ 823 |         {
+ 824 |             revents |= POLLIN;
+ 825 |         }</pre></div>
+<div class='card'><h3>b-043 [S1/S1-A] <code>kernel/fs/file.c:226-239</code></h3><p><b>VFAT 分支按测例行为转调 ext4 实现</b></p><p>fileclose/fileread/filereadat/filewrite 中 VFAT 分支均直接调用 vfs_ext4_* 系列函数，并附注释&quot;测例好像哪怕挂载了vfat，也是用ext4来读写&quot;。这是按测试套件实际行为特化：挂载 VFAT 后仍走 ext4 路径，而非实现真正的 VFAT 读写，属于面向测试的硬编码分支。</p><pre> 216 |             {
+ 217 |                 // 检查文件的链接数
+ 218 |                 struct kstat st;
+ 219 |                 if (vfs_ext4_stat(ff.f_path, &amp;st) == 0 &amp;&amp; st.st_nlink &lt;= 1)
+ 220 |                 {
+ 221 |                     DEBUG_LOG_LEVEL(LOG_DEBUG, &quot;[O_TMPFILE] Removing tmpfile: %s\n&quot;, ff.f_path);
+ 222 |                     vfs_ext4_rm(ff.f_path);
+ 223 |                 }
+ 224 |             }
+ 225 |         }
+ 226 |         else if (ff.f_data.f_vnode.fs-&gt;type == VFAT)
+ 227 |         {
+ 228 |             // panic(&quot;我还没写(๑&gt;؂&lt;๑)\n&quot;);
+ 229 |             /* @todo 测例好像哪怕挂载了vfat，也是用ext4来读写的 */
+ 230 |             if (vfs_ext4_is_dir(ff.f_path) == 0)
+ 231 |                 vfs_ext4_dirclose(&amp;ff);
+ 232 |             else
+ 233 |                 vfs_ext4_fclose(&amp;ff);
+ 234 |             if (ff.removed)
+ 235 |             {
+ 236 |                 vfs_ext4_rm(ff.f_path);
+ 237 |                 ff.removed = 0;
+ 238 |             }
+ 239 |         }
+ 240 |         else
+ 241 |             panic(&quot;fileclose: %s unknown filesystem type!&quot;, ff.f_path);
+ 242 |     }
+ 243 |     else if (ff.f_type == FD_BUSYBOX)
+ 244 |     {
+ 245 | #if DEBUG
+ 246 |         LOG_LEVEL(LOG_DEBUG, &quot;close file or dir %s for busybox\n&quot;, ff.f_path);
+ 247 | #endif
+ 248 |     }
+ 249 |     else if (ff.f_type == FD_SOCKET)</pre></div>
+<div class='card'><h3>b-044 [S3/S3-Logic] <code>kernel/fs/pipe.c:139-157</code></h3><p><b>管道 nread/nwrite 无界增长可回绕致满判失效</b></p><p>pipewrite/piperead 用 uint 型 nread/nwrite 单调递增并取模索引，满判断为 nwrite == nread + size。当累计读写量接近 UINT_MAX 时 nwrite 回绕，nread+size 亦可能回绕，导致满/空判断错误，出现覆盖未读数据或误判阻塞。pipeset_size 中 nread = nwrite - size 在 nwrite&lt;size 时同样下溢。</p><pre> 129 |   while(i &lt; n)
+ 130 |   {
+ 131 |     /* 已经不让读/线程已经死掉了 */
+ 132 |     if(pi-&gt;readopen == 0 || killed(pr))
+ 133 |     {
+ 134 |       release(&amp;pi-&gt;lock);
+ 135 |       kill(myproc()-&gt;pid,SIGPIPE);
+ 136 |       return -EPIPE;
+ 137 |     }
+ 138 |     /* 满了 */
+ 139 |     if(pi-&gt;nwrite == pi-&gt;nread + pi-&gt;size){ //DOC: pipewrite-full
+ 140 |       // 检查非阻塞模式
+ 141 |       int nonblock = (f &amp;&amp; (f-&gt;f_flags &amp; O_NONBLOCK));
+ 142 |       if(nonblock) {
+ 143 |         release(&amp;pi-&gt;lock);
+ 144 |         if (i == 0) {
+ 145 |           return -EAGAIN;  // 一个字节都没写入，返回EAGAIN
+ 146 |         }
+ 147 |         return i;  // 已经写入了一些字节，返回已写入的字节数
+ 148 |       }
+ 149 |       wakeup(&amp;pi-&gt;nread);
+ 150 |       sleep_on_chan(&amp;pi-&gt;nwrite, &amp;pi-&gt;lock);
+ 151 |     } else {
+ 152 |       char ch;
+ 153 |       /* 用户地址无效 */
+ 154 |       if(copyin(pr-&gt;pagetable, &amp;ch, addr + i, 1) == -1)
+ 155 |         break;
+ 156 |       /* 写入1 byte的数据 */
+ 157 |       pi-&gt;data[pi-&gt;nwrite++ % pi-&gt;size] = ch;
+ 158 |       i++;
+ 159 |     }
+ 160 |   }
+ 161 |   wakeup(&amp;pi-&gt;nread);
+ 162 |   release(&amp;pi-&gt;lock);
+ 163 | 
+ 164 |   return i;
+ 165 | }
+ 166 | 
+ 167 | /**</pre></div>
+<div class='card'><h3>b-045 [S3/S3] <code>kernel/fs/pipe.c:198-216</code></h3><p><b>pipeset_size环形缓冲复制与索引重算逻辑错误</b></p><p>复制时用(pi-&gt;nread+i)%pi-&gt;size读取旧缓冲区，但随后无条件将nread置0、nwrite置data_size，丢弃了原nread偏移；当data_size被截断为size时先改nread再复制导致源偏移错乱；且未处理nwrite&lt;nread的环绕情形，数据顺序与内容可能损坏。</p><pre> 188 |   // 分配新的缓冲区
+ 189 |   char *new_data = (char*)kalloc();
+ 190 |   if(new_data == 0) {
+ 191 |     release(&amp;pi-&gt;lock);
+ 192 |     return -1;
+ 193 |   }
+ 194 |   // 清空新缓冲区
+ 195 |   memset(new_data, 0, size);
+ 196 |   
+ 197 |   // 复制现有数据到新缓冲区
+ 198 |   uint data_size = 0;
+ 199 |   if(pi-&gt;nwrite &gt; pi-&gt;nread) {
+ 200 |     data_size = pi-&gt;nwrite - pi-&gt;nread;
+ 201 |     if(data_size &gt; size) {
+ 202 |       // 如果新缓冲区太小，只保留最后的数据
+ 203 |       data_size = size;
+ 204 |       pi-&gt;nread = pi-&gt;nwrite - size;
+ 205 |     }
+ 206 |     for(uint i = 0; i &lt; data_size; i++) {
+ 207 |       new_data[i] = pi-&gt;data[(pi-&gt;nread + i) % pi-&gt;size];
+ 208 |     }
+ 209 |   }
+ 210 |   
+ 211 |   // 释放旧缓冲区并更新管道
+ 212 |   kfree(pi-&gt;data);
+ 213 |   pi-&gt;data = new_data;
+ 214 |   pi-&gt;size = size;
+ 215 |   pi-&gt;nread = 0;
+ 216 |   pi-&gt;nwrite = data_size;
+ 217 |   
+ 218 |   release(&amp;pi-&gt;lock);
+ 219 |   return 0;
+ 220 | }
+ 221 | 
+ 222 | /**
+ 223 |  * @brief 获取管道缓冲区大小
+ 224 |  * 
+ 225 |  * @param pi 管道
+ 226 |  * @return uint 管道缓冲区大小</pre></div>
+<div class='card'><h3>b-046 [S1/S1-C] <code>kernel/fs/vfs_vfat.c:87-123</code></h3><p><b>VFAT块设备读写硬编码设备号0且忽略bdev参数</b></p><p>vfat_blockdev_read/write均忽略传入的bdev参数，固定以bread(0,...)/bget(0,...)访问设备0，且注释自承『根据真正的设备编号读写』未实现。多块设备场景下所有VFAT IO都会错误落到设备0，属核心块设备适配逻辑退化。</p><pre>  77 | 
+  78 | /**
+  79 |  * @brief 读取物理块设备上的数据
+  80 |  * @todo 根据真正的设备编号读写
+  81 |  * @param bdev 物理块设备
+  82 |  * @param buf 
+  83 |  * @param blk_id 
+  84 |  * @param blk_cnt 
+  85 |  * @return int 状态码，成功返回0
+  86 |  */
+  87 | int 
+  88 | vfat_blockdev_read (int bdev, void *buf, uint64_t blk_id, uint32_t blk_cnt) 
+  89 | {
+  90 |     uint64 buf_ptr = (uint64)buf;
+  91 |     for(int i = 0; i &lt; blk_cnt; i++) 
+  92 |     {
+  93 |         struct buf *b = bread(0, blk_id + i);
+  94 |         memmove((void*)buf_ptr, b-&gt;data, BSIZE);
+  95 |         buf_ptr += BSIZE;
+  96 |         brelse(b);
+  97 |     }
+  98 |     return EOK;
+  99 | }
+ 100 | 
+ 101 | /**
+ 102 |  * @brief 写到物理块设备上
+ 103 |  * @todo 根据真正的设备编号读写
+ 104 |  * @param bdev 
+ 105 |  * @param buf 
+ 106 |  * @param blk_id 
+ 107 |  * @param blk_cnt 
+ 108 |  * @return int 状态码，成功返回0
+ 109 |  */
+ 110 | int 
+ 111 | vfat_blockdev_write(int bdev, const void *buf, uint64_t blk_id, uint32_t blk_cnt) 
+ 112 | {
+ 113 | 	uint64 buf_ptr = (uint64)buf;
+ 114 | 	for(int i = 0; i &lt; blk_cnt; i++) 
+ 115 |     {
+ 116 | 		struct buf *b = bget(0, blk_id + i);
+ 117 | 		memmove(b-&gt;data, (void*)buf_ptr, BSIZE);
+ 118 | 		bwrite(b);
+ 119 | 		buf_ptr += BSIZE;
+ 120 | 		brelse(b);
+ 121 | 	}
+ 122 | 	return EOK;
+ 123 | }</pre></div>
+<div class='card'><h3>b-047 [S3/S3] <code>kernel/thread.c:152-162</code></h3><p><b>thread_should_cancel 忽略 PTHREAD_CANCEL_DEFERRED 类型语义</b></p><p>thread_should_cancel 仅判断 cancel_state==ENABLE 且 cancel_requested，未区分 cancel_type 的 DEFERRED/ASYNC 语义；而 thread_check_cancellation 在任意关键点调用即触发退出，使 DEFERRED 取消被当作 ASYNC 立即生效，违背 POSIX 取消类型契约。</p><pre> 142 |     release(&amp;t-&gt;lock);
+ 143 |     
+ 144 |     return old_type;
+ 145 | }
+ 146 | 
+ 147 | /**
+ 148 |  * @brief 检查线程是否应该被取消
+ 149 |  * @param t 目标线程
+ 150 |  * @return 1表示应该取消，0表示不应该取消
+ 151 |  */
+ 152 | int thread_should_cancel(thread_t *t)
+ 153 | {
+ 154 |     if (!t) return 0;
+ 155 |     
+ 156 |     acquire(&amp;t-&gt;lock);
+ 157 |     int should_cancel = (t-&gt;cancel_state == PTHREAD_CANCEL_ENABLE &amp;&amp; 
+ 158 |                         t-&gt;cancel_requested);
+ 159 |     release(&amp;t-&gt;lock);
+ 160 |     
+ 161 |     return should_cancel;
+ 162 | }
+ 163 | 
+ 164 | /**
+ 165 |  * @brief 在关键点检查线程取消状态
+ 166 |  * 这个函数应该在系统调用、信号处理等关键点被调用
+ 167 |  * @param t 目标线程
+ 168 |  * @return 1表示线程应该退出，0表示继续执行
+ 169 |  */
+ 170 | int thread_check_cancellation(thread_t *t)
+ 171 | {
+ 172 |     if (!t) return 0;</pre></div>
+<div class='card'><h3>b-048 [S3/S3] <code>kernel/fs/file.c:994-1006</code></h3><p><b>file_exists==0 分支仅检查符号链接，忽略其余标志</b></p><p>vfs_check_flag_with_stat_path 在 file_exists==0 时只处理 O_NOFOLLOW 与符号链接，完全跳过 O_DIRECTORY、O_NOATIME、目录写检查等逻辑；同一函数两个分支语义不一致，新建路径下 O_DIRECTORY 指向非目录不会返回 ENOTDIR。</p><pre> 984 |             file_vnode_table.valid[i] = 0;
+ 985 |             kfree(file_vnode_table.vnodes[i].data);
+ 986 |             file_vnode_table.vnodes[i].data = NULL;
+ 987 |             release(&amp;file_vnode_table.lock);
+ 988 |             return;
+ 989 |         }
+ 990 |     }
+ 991 |     release(&amp;file_vnode_table.lock);
+ 992 | }
+ 993 | 
+ 994 | int vfs_check_flag_with_stat_path(int flags, struct kstat *st, const char *path, int file_exists)
+ 995 | {
+ 996 |     if (file_exists == 0)
+ 997 |     {
+ 998 |         if (S_ISLNK(st-&gt;st_mode))
+ 999 |         {
+1000 |             if (flags &amp; O_NOFOLLOW)
+1001 |             {
+1002 |                 DEBUG_LOG_LEVEL(LOG_DEBUG, &quot;O_NOFOLLOW: symlink detected, returning ELOOP\n&quot;);
+1003 |                 return -ELOOP;
+1004 |             }
+1005 |         }
+1006 |     }
+1007 |     else
+1008 |     {
+1009 |         if (flags &amp; O_NOATIME)
+1010 |         {
+1011 |             proc_t *p = myproc();
+1012 |             /* 只有文件所有者或特权用户才能使用 O_NOATIME或进程具有CAP_FOWNER能力 */
+1013 |             if (p-&gt;euid != 0 &amp;&amp; p-&gt;euid != st-&gt;st_uid)
+1014 |             {
+1015 |                 return -EPERM;
+1016 |             }</pre></div>
+<div class='card'><h3>b-049 [S2/S2] <code>kernel/namespace.c:80-88</code></h3><p><b>uts_namespace_get 在锁外读取 used 后再加锁递增引用计数</b></p><p>uts_namespace_get 先在 uts_ns_lock 之外检查 uts_namespaces[ns_id].used，随后才 acquire 并 ref_count++。若并发 uts_namespace_put 在检查与加锁之间将 ref_count 减至 0 并置 used=0，则 get 会对已释放槽位递增引用计数，形成引用计数复活/悬挂，后续 put 可能二次释放或泄漏槽位。</p><pre>  70 |     }
+  71 | 
+  72 |     release(&amp;uts_ns_lock);
+  73 |     return new_id;
+  74 | }
+  75 | 
+  76 | /**
+  77 |  * @brief 增加UTS命名空间的引用计数
+  78 |  * @param ns_id 命名空间ID
+  79 |  */
+  80 | void uts_namespace_get(int ns_id)
+  81 | {
+  82 |     if (ns_id &gt;= 0 &amp;&amp; ns_id &lt; MAX_UTS_NAMESPACES &amp;&amp; uts_namespaces[ns_id].used)
+  83 |     {
+  84 |         acquire(&amp;uts_ns_lock);
+  85 |         uts_namespaces[ns_id].ref_count++;
+  86 |         release(&amp;uts_ns_lock);
+  87 |     }
+  88 | }
+  89 | 
+  90 | /**
+  91 |  * @brief 减少UTS命名空间的引用计数，如果计数为0则释放
+  92 |  * @param ns_id 命名空间ID
+  93 |  */
+  94 | void uts_namespace_put(int ns_id)
+  95 | {
+  96 |     if (ns_id &lt;= 0 || ns_id &gt;= MAX_UTS_NAMESPACES || !uts_namespaces[ns_id].used)
+  97 |     {
+  98 |         return; ///&lt; 默认命名空间(ID=0)不释放</pre></div>
+<div class='card'><h3>b-050 [S3/S3] <code>kernel/fs/fifo.c:155-168</code></h3><p><b>is_fifo_readopen_by_path 读 readopen 未持 fi-&gt;lock 存在竞态</b></p><p>该函数仅持 fifo_table_lock 读取 fifo_table[i].readopen，而 readopen 的增减在 fifo_open/fifo_close 中由 fi-&gt;lock 保护，两把锁不同，读取可能观察到撕裂/过期值，影响打开判定。</p><pre> 145 |   
+ 146 |   release(&amp;fi-&gt;lock);
+ 147 | }
+ 148 | 
+ 149 | /**
+ 150 |  * @brief 检查指定路径的 FIFO 是否有读者
+ 151 |  * 
+ 152 |  * @param path FIFO 文件路径
+ 153 |  * @return int 1表示有读者，0表示没有读者
+ 154 |  */
+ 155 | int is_fifo_readopen_by_path(const char* path) {
+ 156 |   acquire(&amp;fifo_table_lock);
+ 157 |   
+ 158 |   for (int i = 0; i &lt; MAX_FIFOS; i++) {
+ 159 |     if (fifo_table[i].in_use &amp;&amp; strcmp(fifo_table[i].path, path) == 0) {
+ 160 |       int readopen = fifo_table[i].readopen;
+ 161 |       release(&amp;fifo_table_lock);
+ 162 |       return readopen &gt; 0;
+ 163 |     }
+ 164 |   }
+ 165 |   
+ 166 |   release(&amp;fifo_table_lock);
+ 167 |   return 0; // 没找到或没有读者
+ 168 | }
+ 169 | 
+ 170 | /**
+ 171 |  * @brief FIFO设备读取函数
+ 172 |  * 
+ 173 |  * @param f 文件结构体指针
+ 174 |  * @param user_dst 是否是用户空间地址
+ 175 |  * @param dst 目标地址
+ 176 |  * @param n 要读取的字节数
+ 177 |  * @return int 实际读取的字节数，错误返回负数
+ 178 |  */</pre></div>
+<div class='card'><h3>b-051 [S1/S1-B] <code>kernel/fs/fifo.c:79-110</code></h3><p><b>FIFO 打开缺少阻塞语义与写者等待，仅计数打开者</b></p><p>fifo_open 仅对 O_NONBLOCK 写无读者返回 NULL，未实现阻塞打开语义：阻塞 O_WRONLY 无读者时应睡眠等待读者，阻塞 O_RDONLY 应等待写者；且 O_RDWR 同时递增读写计数，与 Linux 语义偏差。核心 FIFO 打开状态机被简化为计数，属伪实现。</p><pre>  69 |   return NULL; // 没有空闲槽位
+  70 | }
+  71 | 
+  72 | /**
+  73 |  * @brief 打开 FIFO，类似于 pipe 的处理方式
+  74 |  * 
+  75 |  * @param path FIFO 文件路径
+  76 |  * @param flags 打开标志
+  77 |  * @return struct fifo* 成功返回 FIFO 指针，失败返回 NULL
+  78 |  */
+  79 | struct fifo* fifo_open(const char* path, int flags) {
+  80 |   struct fifo* fi = find_or_create_fifo(path);
+  81 |   if (!fi) return NULL;
+  82 |   
+  83 |   acquire(&amp;fi-&gt;lock);
+  84 |   
+  85 |   int access_mode = flags &amp; O_ACCMODE;
+  86 |   
+  87 |   // 检查非阻塞模式下的特殊情况
+  88 |   if (flags &amp; O_NONBLOCK) {
+  89 |     if (access_mode == O_WRONLY) {
+  90 |       // 如果是非阻塞写模式，但没有读者，应该返回错误
+  91 |       if (fi-&gt;readopen == 0) {
+  92 |         release(&amp;fi-&gt;lock);
+  93 |         return NULL; // 返回 NULL 表示应该返回 ENXIO
+  94 |       }
+  95 |     }
+  96 |     // 对于非阻塞读模式，即使没有写者也可以成功打开
+  97 |     // 只是后续读取时可能立即返回EOF或EAGAIN
+  98 |   }
+  99 |   
+ 100 |   // 更新打开状态
+ 101 |   if (access_mode == O_RDONLY || access_mode == O_RDWR) {
+ 102 |     fi-&gt;readopen++;
+ 103 |   }
+ 104 |   if (access_mode == O_WRONLY || access_mode == O_RDWR) {
+ 105 |     fi-&gt;writeopen++;
+ 106 |   }
+ 107 |   
+ 108 |   release(&amp;fi-&gt;lock);
+ 109 |   return fi;
+ 110 | }
+ 111 | 
+ 112 | /**
+ 113 |  * @brief 关闭 FIFO，类似于 pipeclose
+ 114 |  * 
+ 115 |  * @param fi FIFO 指针
+ 116 |  * @param flags 文件打开时的标志
+ 117 |  */
+ 118 | void fifo_close(struct fifo* fi, int flags) {
+ 119 |   if (!fi) return;
+ 120 |   </pre></div>
+<div class='card'><h3>b-052 [S3/S3] <code>kernel/fs/file.c:307-319</code></h3><p><b>filestatx忽略vfs_ext4_statx返回值直接copyout</b></p><p>filestatx 调用 vfs_ext4_statx(f-&gt;f_path,&amp;st) 后未检查其返回值，即使 statx 失败仍将未初始化/部分填充的 st copyout 给用户并返回 0，错误码语义丢失；与 filestat 检查 ret&lt;0 的做法不一致。</p><pre> 297 |     return -1;
+ 298 | }
+ 299 | 
+ 300 | /**
+ 301 |  * @brief 得到文件描述符f的拓展的metadata到addr(用户地址)
+ 302 |  *
+ 303 |  * @param f
+ 304 |  * @param addr
+ 305 |  * @return int 状态码，0成功，-1失败
+ 306 |  */
+ 307 | int filestatx(struct file *f, uint64 addr)
+ 308 | {
+ 309 |     struct proc *p = myproc();
+ 310 |     struct statx st;
+ 311 |     if (f-&gt;f_type == FD_REG || f-&gt;f_type == FD_DEVICE || f-&gt;f_type == FD_BUSYBOX)
+ 312 |     {
+ 313 |         vfs_ext4_statx(f-&gt;f_path, &amp;st);
+ 314 |         if (copyout(p-&gt;pagetable, addr, (char *)(&amp;st), sizeof(st)) &lt; 0)
+ 315 |             return -1;
+ 316 |         return 0;
+ 317 |     }
+ 318 |     return -1;
+ 319 | }
+ 320 | 
+ 321 | /**
+ 322 |  * @brief 从文件f中读取n字节数据到addr(用户地址)
+ 323 |  *
+ 324 |  * Read from file f.
+ 325 |  * addr is a user virtual address.
+ 326 |  *
+ 327 |  * @param f
+ 328 |  * @param addr
+ 329 |  * @param n</pre></div>
+<div class='card'><h3>b-053 [S3/S3] <code>kernel/namespace.c:80-88</code></h3><p><b>uts_namespace_get 在锁外读取 used 字段形成竞态</b></p><p>uts_namespace_get 在 acquire(&amp;uts_ns_lock) 之前就读取 uts_namespaces[ns_id].used 做判断，随后才加锁自增 ref_count。若并发 uts_namespace_put 在判断与加锁之间将 used 清零并 memset hostname，则 get 会对已释放槽位自增引用计数，造成引用计数复活/悬挂命名空间。</p><pre>  70 |     }
+  71 | 
+  72 |     release(&amp;uts_ns_lock);
+  73 |     return new_id;
+  74 | }
+  75 | 
+  76 | /**
+  77 |  * @brief 增加UTS命名空间的引用计数
+  78 |  * @param ns_id 命名空间ID
+  79 |  */
+  80 | void uts_namespace_get(int ns_id)
+  81 | {
+  82 |     if (ns_id &gt;= 0 &amp;&amp; ns_id &lt; MAX_UTS_NAMESPACES &amp;&amp; uts_namespaces[ns_id].used)
+  83 |     {
+  84 |         acquire(&amp;uts_ns_lock);
+  85 |         uts_namespaces[ns_id].ref_count++;
+  86 |         release(&amp;uts_ns_lock);
+  87 |     }
+  88 | }
+  89 | 
+  90 | /**
+  91 |  * @brief 减少UTS命名空间的引用计数，如果计数为0则释放
+  92 |  * @param ns_id 命名空间ID
+  93 |  */
+  94 | void uts_namespace_put(int ns_id)
+  95 | {
+  96 |     if (ns_id &lt;= 0 || ns_id &gt;= MAX_UTS_NAMESPACES || !uts_namespaces[ns_id].used)
+  97 |     {
+  98 |         return; ///&lt; 默认命名空间(ID=0)不释放</pre></div>
+<div class='card'><h3>b-054 [S1/S1-A] <code>kernel/fs/file.c:583-585</code></h3><p><b>注释显式按测例行为特化 VFAT 读写</b></p><p>两处 @todo 注释『测例好像哪怕挂载了vfat，也是用ext4来读写的』直接表明实现依据测试套件可观测行为而非通用文件系统语义进行分支选择，属面向测试的特化捷径，与 S1-B 伪实现互为佐证。</p><pre> 573 |     if (f-&gt;f_type == FD_REG)
+ 574 |     {
+ 575 |         if (f-&gt;f_data.f_vnode.fs-&gt;type == EXT4)
+ 576 |         {
+ 577 |             release(&amp;f-&gt;f_lock);
+ 578 |             r = vfs_ext4_readat(f, 0, addr, n, offset);
+ 579 |             acquire(&amp;f-&gt;f_lock);
+ 580 |         }
+ 581 |         else if (f-&gt;f_data.f_vnode.fs-&gt;type == VFAT)
+ 582 |         {
+ 583 |             /* @todo 测例好像哪怕挂载了vfat，也是用ext4来读写的 */
+ 584 |             r = vfs_ext4_readat(f, 0, addr, n, offset);
+ 585 |             // panic(&quot;我还没写(๑&gt;؂&lt;๑)\n&quot;);
+ 586 |         }
+ 587 |         else
+ 588 |         {
+ 589 |             release(&amp;f-&gt;f_lock);
+ 590 |             panic(&quot;filereadat: unknown file type&quot;);
+ 591 |         }
+ 592 |     }
+ 593 |     else
+ 594 |     {
+ 595 |         release(&amp;f-&gt;f_lock);</pre></div>
+<div class='card'><h3>b-055 [S3/S3] <code>kernel/fs/pipe.c:129-164</code></h3><p><b>pipewrite在copyin失败时静默break返回部分字节</b></p><p>copyin失败时直接break跳出循环，随后wakeup并返回已写字节数i；若i==0则返回0，调用方无法区分『写入0字节』与『用户地址非法』，应返回-EFAULT。同时循环内copyin在持有自旋锁期间执行，存在缺页风险。</p><pre> 119 |  * @param n 写入字节数
+ 120 |  * @return int 实际写入的字节数
+ 121 |  */
+ 122 | int
+ 123 | pipewrite(struct pipe *pi, uint64 addr, int n, struct file *f)
+ 124 | {
+ 125 |   int i = 0;
+ 126 |   struct proc *pr = myproc();
+ 127 | 
+ 128 |   acquire(&amp;pi-&gt;lock);
+ 129 |   while(i &lt; n)
+ 130 |   {
+ 131 |     /* 已经不让读/线程已经死掉了 */
+ 132 |     if(pi-&gt;readopen == 0 || killed(pr))
+ 133 |     {
+ 134 |       release(&amp;pi-&gt;lock);
+ 135 |       kill(myproc()-&gt;pid,SIGPIPE);
+ 136 |       return -EPIPE;
+ 137 |     }
+ 138 |     /* 满了 */
+ 139 |     if(pi-&gt;nwrite == pi-&gt;nread + pi-&gt;size){ //DOC: pipewrite-full
+ 140 |       // 检查非阻塞模式
+ 141 |       int nonblock = (f &amp;&amp; (f-&gt;f_flags &amp; O_NONBLOCK));
+ 142 |       if(nonblock) {
+ 143 |         release(&amp;pi-&gt;lock);
+ 144 |         if (i == 0) {
+ 145 |           return -EAGAIN;  // 一个字节都没写入，返回EAGAIN
+ 146 |         }
+ 147 |         return i;  // 已经写入了一些字节，返回已写入的字节数
+ 148 |       }
+ 149 |       wakeup(&amp;pi-&gt;nread);
+ 150 |       sleep_on_chan(&amp;pi-&gt;nwrite, &amp;pi-&gt;lock);
+ 151 |     } else {
+ 152 |       char ch;
+ 153 |       /* 用户地址无效 */
+ 154 |       if(copyin(pr-&gt;pagetable, &amp;ch, addr + i, 1) == -1)
+ 155 |         break;
+ 156 |       /* 写入1 byte的数据 */
+ 157 |       pi-&gt;data[pi-&gt;nwrite++ % pi-&gt;size] = ch;
+ 158 |       i++;
+ 159 |     }
+ 160 |   }
+ 161 |   wakeup(&amp;pi-&gt;nread);
+ 162 |   release(&amp;pi-&gt;lock);
+ 163 | 
+ 164 |   return i;
+ 165 | }
+ 166 | 
+ 167 | /**
+ 168 |  * @brief 设置管道缓冲区大小
+ 169 |  * 
+ 170 |  * @param pi 管道
+ 171 |  * @param size 新的缓冲区大小
+ 172 |  * @return int 成功返回0，失败返回-1
+ 173 |  */
+ 174 | int</pre></div>
+<div class='card'><h3>b-056 [S3/S3] <code>kernel/fs/file.c:749-845</code></h3><p><b>filepoll 对普通文件与 socket 恒返回就绪</b></p><p>filepoll 对 FD_REG 无条件返回 POLLIN|POLLOUT，对 FD_SOCKET 注释『暂时返回可读可写』同样恒就绪，未反映真实可读写状态，poll/epoll 语义退化。</p><pre> 739 |     return writeable;
+ 740 | }
+ 741 | 
+ 742 | /**
+ 743 |  * @brief 文件poll操作
+ 744 |  *
+ 745 |  * @param f 文件对象
+ 746 |  * @param events 请求的事件
+ 747 |  * @return int 返回就绪的事件
+ 748 |  */
+ 749 | int filepoll(struct file *f, int events)
+ 750 | {
+ 751 |     int revents = 0;
+ 752 | 
+ 753 |     if (f-&gt;f_type == FD_PIPE)
+ 754 |     {
+ 755 |         struct pipe *pi = f-&gt;f_data.f_pipe;
+ 756 |         acquire(&amp;pi-&gt;lock);
+ 757 | 
+ 758 |         if (events &amp; POLLIN)
+ 759 |         {
+ 760 |             if (pi-&gt;nread != pi-&gt;nwrite || pi-&gt;writeopen == 0)
+ 761 |             {
+ 762 |                 revents |= POLLIN;
+ 763 |             }
+ 764 |         }
+ 765 | 
+ 766 |         if (events &amp; POLLOUT)
+ 767 |         {
+ 768 |             if (pi-&gt;nwrite &lt; pi-&gt;nread + pi-&gt;size)
+ 769 |             {
+ 770 |                 revents |= POLLOUT;
+ 771 |             }
+ 772 |         }
+ 773 | 
+ 774 |         if (pi-&gt;readopen == 0 &amp;&amp; (f-&gt;f_flags &amp; O_RDONLY))
+ 775 |         {
+ 776 |             revents |= POLLHUP;
+ 777 |         }
+ 778 | 
+ 779 |         if (pi-&gt;writeopen == 0 &amp;&amp; (f-&gt;f_flags &amp; O_WRONLY))
+ 780 |         {
+ 781 |             revents |= POLLHUP;
+ 782 |         }
+ 783 | 
+ 784 |         release(&amp;pi-&gt;lock);
+ 785 |     }
+ 786 |     else if (f-&gt;f_type == FD_FIFO)
+ 787 |     {
+ 788 |         struct fifo *fi = f-&gt;f_data.f_fifo;
+ 789 |         acquire(&amp;fi-&gt;lock);
+ 790 | 
+ 791 |         if (events &amp; POLLIN)
+ 792 |         {
+ 793 |             if (fi-&gt;nread != fi-&gt;nwrite || fi-&gt;writeopen == 0)
+ 794 |             {
+ 795 |                 revents |= POLLIN;
+ 796 |             }
+ 797 |         }
+ 798 | 
+ 799 |         if (events &amp; POLLOUT)
+ 800 |         {
+ 801 |             if (fi-&gt;nwrite &lt; fi-&gt;nread + FIFO_SIZE)
+ 802 |             {
+ 803 |                 revents |= POLLOUT;
+ 804 |             }
+ 805 |         }
+ 806 | 
+ 807 |         if (fi-&gt;readopen == 0 &amp;&amp; (f-&gt;f_flags &amp; O_RDONLY))
+ 808 |         {
+ 809 |             revents |= POLLHUP;
+ 810 |         }
+ 811 | 
+ 812 |         if (fi-&gt;writeopen == 0 &amp;&amp; (f-&gt;f_flags &amp; O_WRONLY))
+ 813 |         {
+ 814 |             revents |= POLLHUP;
+ 815 |         }
+ 816 | 
+ 817 |         release(&amp;fi-&gt;lock);
+ 818 |     }
+ 819 |     else if (f-&gt;f_type == FD_REG)
+ 820 |     {
+ 821 |         // 对于普通文件，总是可读可写
+ 822 |         if (events &amp; POLLIN)
+ 823 |         {
+ 824 |             revents |= POLLIN;
+ 825 |         }
+ 826 |         if (events &amp; POLLOUT)
+ 827 |         {
+ 828 |             revents |= POLLOUT;
+ 829 |         }
+ 830 |     }
+ 831 |     else if (f-&gt;f_type == FD_SOCKET)
+ 832 |     {
+ 833 |         // 对于socket，暂时返回可读可写
+ 834 |         if (events &amp; POLLIN)
+ 835 |         {
+ 836 |             revents |= POLLIN;
+ 837 |         }
+ 838 |         if (events &amp; POLLOUT)
+ 839 |         {
+ 840 |             revents |= POLLOUT;
+ 841 |         }
+ 842 |     }
+ 843 | 
+ 844 |     return revents;
+ 845 | }
+ 846 | 
+ 847 | struct file_operations FILE_OPS =
+ 848 |     {
+ 849 |         .dup = &amp;filedup,
+ 850 |         .close = &amp;fileclose,
+ 851 |         .read = &amp;fileread,
+ 852 |         .readat = &amp;filereadat,
+ 853 |         .write = &amp;filewrite,
+ 854 |         .fstat = &amp;filestat,
+ 855 |         .statx = &amp;filestatx,</pre></div>
+<div class='card'><h3>b-057 [S3/S3] <code>kernel/fs/fifo.c:263-266</code></h3><p><b>非阻塞写满判断用等式而非取模，环形缓冲满态漏判</b></p><p>fifowrite 用 &#x27;fi-&gt;nwrite == fi-&gt;nread + FIFO_SIZE&#x27; 判断满，但 nread/nwrite 为单调递增计数器，仅在恰好相差 FIFO_SIZE 时成立；一旦写者多次绕环（如 nwrite-nread 超过 FIFO_SIZE 后回绕），该等式不再成立，非阻塞写会继续覆盖未读数据。循环内 277 行同样使用该等式，存在数据覆盖与读写指针语义不一致风险。</p><pre> 253 |   acquire(&amp;fi-&gt;lock);
+ 254 |   
+ 255 |   // 检查读端是否关闭
+ 256 |   if(fi-&gt;readopen == 0) {
+ 257 |     release(&amp;fi-&gt;lock);
+ 258 |     kill(myproc()-&gt;pid, SIGPIPE);
+ 259 |     return -EPIPE;
+ 260 |   }
+ 261 |   
+ 262 |   // 如果是非阻塞模式且缓冲区已满，立即返回EAGAIN
+ 263 |   if ((f-&gt;f_flags &amp; O_NONBLOCK) &amp;&amp; (fi-&gt;nwrite == fi-&gt;nread + FIFO_SIZE)) {
+ 264 |     release(&amp;fi-&gt;lock);
+ 265 |     return -EAGAIN;
+ 266 |   }
+ 267 |   
+ 268 |   while(i &lt; n){
+ 269 |     // 检查读端是否关闭或进程是否被杀死
+ 270 |     if(fi-&gt;readopen == 0 || killed(pr)){
+ 271 |       release(&amp;fi-&gt;lock);
+ 272 |       kill(myproc()-&gt;pid, SIGPIPE);
+ 273 |       return -EPIPE;
+ 274 |     }
+ 275 |     
+ 276 |     // 检查FIFO是否已满</pre></div>
+<div class='card'><h3>b-058 [S3/S3] <code>kernel/fs/fifo.c:88-98</code></h3><p><b>非阻塞写打开无读者返回 NULL 未区分 ENXIO 与其它错误</b></p><p>fifo_open 在 O_NONBLOCK|O_WRONLY 且 readopen==0 时返回 NULL（注释称应返回 ENXIO），但调用方无法区分『无空闲槽位』与『无读者』两种 NULL 来源，且该路径未对已创建但未使用的槽位做回滚，可能留下 in_use=1 的空 FIFO 槽位永久占用。</p><pre>  78 |  */
+  79 | struct fifo* fifo_open(const char* path, int flags) {
+  80 |   struct fifo* fi = find_or_create_fifo(path);
+  81 |   if (!fi) return NULL;
+  82 |   
+  83 |   acquire(&amp;fi-&gt;lock);
+  84 |   
+  85 |   int access_mode = flags &amp; O_ACCMODE;
+  86 |   
+  87 |   // 检查非阻塞模式下的特殊情况
+  88 |   if (flags &amp; O_NONBLOCK) {
+  89 |     if (access_mode == O_WRONLY) {
+  90 |       // 如果是非阻塞写模式，但没有读者，应该返回错误
+  91 |       if (fi-&gt;readopen == 0) {
+  92 |         release(&amp;fi-&gt;lock);
+  93 |         return NULL; // 返回 NULL 表示应该返回 ENXIO
+  94 |       }
+  95 |     }
+  96 |     // 对于非阻塞读模式，即使没有写者也可以成功打开
+  97 |     // 只是后续读取时可能立即返回EOF或EAGAIN
+  98 |   }
+  99 |   
+ 100 |   // 更新打开状态
+ 101 |   if (access_mode == O_RDONLY || access_mode == O_RDWR) {
+ 102 |     fi-&gt;readopen++;
+ 103 |   }
+ 104 |   if (access_mode == O_WRONLY || access_mode == O_RDWR) {
+ 105 |     fi-&gt;writeopen++;
+ 106 |   }
+ 107 |   
+ 108 |   release(&amp;fi-&gt;lock);</pre></div>
+<div class='card'><h3>b-059 [M1/M1-A] <code>kernel/fs/fifo.c:41-229</code></h3><p><b>实现命名管道 FIFO 子系统</b></p><p>fifo.c 实现按路径索引的 FIFO 表（find_or_create_fifo）、打开计数 readopen/writeopen、非阻塞 O_NONBLOCK 语义（无读者写返回 ENXIO、空读返回 EAGAIN）、写端关闭触发 SIGPIPE、读写阻塞唤醒与 poll 就绪判定，并由 vfs_ext4.c:718-729 在打开 FIFO inode 时真实接线为 FD_FIFO。</p><pre>  31 |     memset(fifo_table[i].path, 0, sizeof(fifo_table[i].path));
+  32 |   }
+  33 | }
+  34 | 
+  35 | /**
+  36 |  * @brief 根据路径查找或创建 FIFO
+  37 |  * 
+  38 |  * @param path FIFO 文件路径
+  39 |  * @return struct fifo* 返回 FIFO 结构指针，失败返回 NULL
+  40 |  */
+  41 | struct fifo* find_or_create_fifo(const char* path) {
+  42 |   acquire(&amp;fifo_table_lock);
+  43 |   
+  44 |   // 先查找是否已存在
+  45 |   for (int i = 0; i &lt; MAX_FIFOS; i++) {
+  46 |     if (fifo_table[i].in_use &amp;&amp; strcmp(fifo_table[i].path, path) == 0) {
+  47 |       release(&amp;fifo_table_lock);
+  48 |       return &amp;fifo_table[i];
+  49 |     }
+  50 |   }
+  51 |   
+  52 |   // 没找到，创建新的
+  53 |   for (int i = 0; i &lt; MAX_FIFOS; i++) {
+  54 |     if (!fifo_table[i].in_use) {
+  55 |       fifo_table[i].in_use = 1;
+  56 |       strncpy(fifo_table[i].path, path, sizeof(fifo_table[i].path) - 1);
+  57 |       fifo_table[i].path[sizeof(fifo_table[i].path) - 1] = &#x27;\0&#x27;;
+  58 |       fifo_table[i].readopen = 0;
+  59 |       fifo_table[i].writeopen = 0;
+  60 |       fifo_table[i].nread = 0;
+  61 |       fifo_table[i].nwrite = 0;
+  62 |       initlock(&amp;fifo_table[i].lock, &quot;fifo&quot;);
+  63 |       release(&amp;fifo_table_lock);
+  64 |       return &amp;fifo_table[i];
+  65 |     }
+  66 |   }
+  67 |   
+  68 |   release(&amp;fifo_table_lock);
+  69 |   return NULL; // 没有空闲槽位
+  70 | }
+  71 | 
+  72 | /**
+  73 |  * @brief 打开 FIFO，类似于 pipe 的处理方式
+  74 |  * 
+  75 |  * @param path FIFO 文件路径
+  76 |  * @param flags 打开标志
+  77 |  * @return struct fifo* 成功返回 FIFO 指针，失败返回 NULL
+  78 |  */
+  79 | struct fifo* fifo_open(const char* path, int flags) {
+  80 |   struct fifo* fi = find_or_create_fifo(path);
+  81 |   if (!fi) return NULL;
+  82 |   
+  83 |   acquire(&amp;fi-&gt;lock);
+  84 |   
+  85 |   int access_mode = flags &amp; O_ACCMODE;
+  86 |   
+  87 |   // 检查非阻塞模式下的特殊情况
+  88 |   if (flags &amp; O_NONBLOCK) {
+  89 |     if (access_mode == O_WRONLY) {
+  90 |       // 如果是非阻塞写模式，但没有读者，应该返回错误
+  91 |       if (fi-&gt;readopen == 0) {
+  92 |         release(&amp;fi-&gt;lock);
+  93 |         return NULL; // 返回 NULL 表示应该返回 ENXIO
+  94 |       }
+  95 |     }
+  96 |     // 对于非阻塞读模式，即使没有写者也可以成功打开
+  97 |     // 只是后续读取时可能立即返回EOF或EAGAIN
+  98 |   }
+  99 |   
+ 100 |   // 更新打开状态
+ 101 |   if (access_mode == O_RDONLY || access_mode == O_RDWR) {
+ 102 |     fi-&gt;readopen++;
+ 103 |   }
+ 104 |   if (access_mode == O_WRONLY || access_mode == O_RDWR) {
+ 105 |     fi-&gt;writeopen++;
+ 106 |   }
+ 107 |   
+ 108 |   release(&amp;fi-&gt;lock);
+ 109 |   return fi;
+ 110 | }
+ 111 | 
+ 112 | /**
+ 113 |  * @brief 关闭 FIFO，类似于 pipeclose
+ 114 |  * 
+ 115 |  * @param fi FIFO 指针
+ 116 |  * @param flags 文件打开时的标志
+ 117 |  */
+ 118 | void fifo_close(struct fifo* fi, int flags) {
+ 119 |   if (!fi) return;
+ 120 |   
+ 121 |   acquire(&amp;fi-&gt;lock);
+ 122 |   
+ 123 |   int access_mode = flags &amp; O_ACCMODE;
+ 124 |   
+ 125 |   if (access_mode == O_RDONLY || access_mode == O_RDWR) {
+ 126 |     if (fi-&gt;readopen &gt; 0) {
+ 127 |       fi-&gt;readopen--;
+ 128 |       wakeup(&amp;fi-&gt;nwrite); // 唤醒等待的写者
+ 129 |     }
+ 130 |   }
+ 131 |   if (access_mode == O_WRONLY || access_mode == O_RDWR) {
+ 132 |     if (fi-&gt;writeopen &gt; 0) {
+ 133 |       fi-&gt;writeopen--;
+ 134 |       wakeup(&amp;fi-&gt;nread); // 唤醒等待的读者
+ 135 |     }
+ 136 |   }
+ 137 |   
+ 138 |   // 如果没有读者和写者了，清理这个 FIFO
+ 139 |   if (fi-&gt;readopen == 0 &amp;&amp; fi-&gt;writeopen == 0) {
+ 140 |     acquire(&amp;fifo_table_lock);
+ 141 |     fi-&gt;in_use = 0;
+ 142 |     memset(fi-&gt;path, 0, sizeof(fi-&gt;path));
+ 143 |     release(&amp;fifo_table_lock);
+ 144 |   }
+ 145 |   
+ 146 |   release(&amp;fi-&gt;lock);
+ 147 | }
+ 148 | 
+ 149 | /**
+ 150 |  * @brief 检查指定路径的 FIFO 是否有读者
+ 151 |  * 
+ 152 |  * @param path FIFO 文件路径
+ 153 |  * @return int 1表示有读者，0表示没有读者
+ 154 |  */
+ 155 | int is_fifo_readopen_by_path(const char* path) {
+ 156 |   acquire(&amp;fifo_table_lock);
+ 157 |   
+ 158 |   for (int i = 0; i &lt; MAX_FIFOS; i++) {
+ 159 |     if (fifo_table[i].in_use &amp;&amp; strcmp(fifo_table[i].path, path) == 0) {
+ 160 |       int readopen = fifo_table[i].readopen;
+ 161 |       release(&amp;fifo_table_lock);
+ 162 |       return readopen &gt; 0;
+ 163 |     }
+ 164 |   }
+ </pre></div>
+<div class='card'><h3>b-060 [S1/S1-A] <code>kernel/fs/file.c:481-485</code></h3><p><b>FD_BUSYBOX 伪文件读取返回全零数据</b></p><p>fileread 对 FD_BUSYBOX 类型直接 copyout zeros 并返回 r=0，不读取任何真实文件内容；fileclose 对 FD_BUSYBOX 仅打日志不释放；filestatx 走 ext4 statx。该类型由 openat 对 /proc/mounts、/proc、/dev/misc/rtc 等 busybox 命令路径特化构造，属面向测试的硬编码伪实现。</p><pre> 471 |             r = vfs_ext4_read(f, 1, addr, n);
+ 472 |         }
+ 473 |         else
+ 474 |         {
+ 475 |             release(&amp;f-&gt;f_lock);
+ 476 |             panic(&quot;fileread: unknown file type&quot;);
+ 477 |         }
+ 478 |         if (!holding(&amp;f-&gt;f_lock) &amp;&amp; lock)
+ 479 |             acquire(&amp;f-&gt;f_lock); // 重新获取VFS层锁
+ 480 |     }
+ 481 |     else if (f-&gt;f_type == FD_BUSYBOX)
+ 482 |     {
+ 483 |         copyout(myproc()-&gt;pagetable, addr, zeros, ZERO_BYTES);
+ 484 |         r = 0;
+ 485 |     }
+ 486 |     else if (f-&gt;f_type == FD_PROCFS)
+ 487 |     {
+ 488 |         char statbuf[256];
+ 489 |         int len = 0;
+ 490 |         switch (f-&gt;f_data.pti-&gt;type)
+ 491 |         {
+ 492 |         case FD_PROC_STAT:
+ 493 |             len = generate_proc_stat_content(f-&gt;f_data.pti-&gt;pid, statbuf, sizeof(statbuf));
+ 494 |             break;
+ 495 |         case FD_PROC_STATUS:</pre></div>
+<div class='card'><h3>b-061 [S1/S1-B] <code>kernel/fs/file.c:498-503</code></h3><p><b>procfs pid_max/tainted 硬编码常量</b></p><p>FD_PROC_PIDMAX 直接 snprintf 写死 &quot;10000&quot;，FD_PROC_TAINTED 写死 &quot;0&quot;，未反映内核真实 PID 上限配置与 taint 状态，属状态查询接口硬编码占位。</p><pre> 488 |         char statbuf[256];
+ 489 |         int len = 0;
+ 490 |         switch (f-&gt;f_data.pti-&gt;type)
+ 491 |         {
+ 492 |         case FD_PROC_STAT:
+ 493 |             len = generate_proc_stat_content(f-&gt;f_data.pti-&gt;pid, statbuf, sizeof(statbuf));
+ 494 |             break;
+ 495 |         case FD_PROC_STATUS:
+ 496 |             len = generate_proc_status_content(f-&gt;f_data.pti-&gt;pid, statbuf, sizeof(statbuf));
+ 497 |             break;
+ 498 |         case FD_PROC_PIDMAX:
+ 499 |             len = snprintf(statbuf, sizeof(statbuf), &quot;10000&quot;);
+ 500 |             break;
+ 501 |         case FD_PROC_TAINTED:
+ 502 |             len = snprintf(statbuf, sizeof(statbuf), &quot;0&quot;);
+ 503 |             break;
+ 504 |         case FD_PROC_INTERRUPTS:
+ 505 |             len = generate_proc_interrupts_content(statbuf, sizeof(statbuf));
+ 506 |             break;
+ 507 |         case FD_PROC_CPUINFO:
+ 508 |             len = generate_proc_cpuinfo_content(statbuf, sizeof(statbuf));
+ 509 |             break;
+ 510 |         case FD_PROC_TASK_DIR:
+ 511 |             len = generate_proc_task_dir_content(f-&gt;f_data.pti-&gt;pid, statbuf, sizeof(statbuf));
+ 512 |             break;
+ 513 |         case FD_PROC_TASK_STAT:</pre></div>
+<div class='card'><h3>b-062 [S3/S3] <code>kernel/fs/file.c:391-403</code></h3><p><b>FD_REG 分支先 release 锁再返回 EISDIR 导致锁状态错乱</b></p><p>FD_REG 分支在 `if (!vfs_ext4_is_dir(...))` 为真时先 release(&amp;f-&gt;f_lock) 再 return -EISDIR，但此前已 release 过一次（lock=1 分支），可能造成重复释放或未持锁释放；同时正常读取路径未在返回前重新 acquire，锁获取/释放对偶不闭合。</p><pre> 381 |         int lock = 0;
+ 382 |         if (holding(&amp;f-&gt;f_lock))
+ 383 |         {
+ 384 |             lock = 1;
+ 385 |             release(&amp;f-&gt;f_lock); // 新增：释放VFS层锁
+ 386 |         }
+ 387 |         r = devsw[f-&gt;f_major].read(1, addr, n);
+ 388 |         if (!holding(&amp;f-&gt;f_lock) &amp;&amp; lock)
+ 389 |             acquire(&amp;f-&gt;f_lock); // 新增：释放VFS层锁
+ 390 |     }
+ 391 |     else if (f-&gt;f_type == FD_REG)
+ 392 |     {
+ 393 |         int lock = 0;
+ 394 |         if (holding(&amp;f-&gt;f_lock))
+ 395 |         {
+ 396 |             release(&amp;f-&gt;f_lock);
+ 397 |             lock = 1;
+ 398 |         }
+ 399 |         if (!vfs_ext4_is_dir(f-&gt;f_path))
+ 400 |         {
+ 401 |             release(&amp;f-&gt;f_lock);
+ 402 |             return -EISDIR;
+ 403 |         }
+ 404 |         if (f-&gt;f_data.f_vnode.fs-&gt;type == EXT4)
+ 405 |         {
+ 406 |             /* 如果是符号链接，读取实际文件内容返回 */
+ 407 |             if (get_filetype_of_path(f-&gt;f_path) == 2)
+ 408 |             {
+ 409 |                 char target_path[MAXPATH] = {0};
+ 410 |                 char final_path[MAXPATH] = {0};
+ 411 | 
+ 412 |                 // Read the content of the symbolic link file, which is the target path.
+ 413 |                 int read_len = vfs_ext4_read(f, 0, (uint64)target_path, sizeof(target_path) - 1);</pre></div>
+<div class='card'><h3>b-063 [S3/S3] <code>kernel/fs/fifo.c:270-274</code></h3><p><b>写端 killed 时误发 SIGPIPE 并返回 EPIPE</b></p><p>fifowrite 循环内当 &#x27;killed(pr)&#x27; 为真时与 readopen==0 合并处理，统一 kill(SIGPIPE) 并返回 -EPIPE；进程被信号杀死并非管道破裂，应返回 -EINTR 或让上层处理，此处错误码与信号语义背离，可能对已被杀进程重复投递 SIGPIPE。</p><pre> 260 |   }
+ 261 |   
+ 262 |   // 如果是非阻塞模式且缓冲区已满，立即返回EAGAIN
+ 263 |   if ((f-&gt;f_flags &amp; O_NONBLOCK) &amp;&amp; (fi-&gt;nwrite == fi-&gt;nread + FIFO_SIZE)) {
+ 264 |     release(&amp;fi-&gt;lock);
+ 265 |     return -EAGAIN;
+ 266 |   }
+ 267 |   
+ 268 |   while(i &lt; n){
+ 269 |     // 检查读端是否关闭或进程是否被杀死
+ 270 |     if(fi-&gt;readopen == 0 || killed(pr)){
+ 271 |       release(&amp;fi-&gt;lock);
+ 272 |       kill(myproc()-&gt;pid, SIGPIPE);
+ 273 |       return -EPIPE;
+ 274 |     }
+ 275 |     
+ 276 |     // 检查FIFO是否已满
+ 277 |     if(fi-&gt;nwrite == fi-&gt;nread + FIFO_SIZE){
+ 278 |       // 如果是非阻塞模式，返回EAGAIN
+ 279 |       if (f-&gt;f_flags &amp; O_NONBLOCK) {
+ 280 |         release(&amp;fi-&gt;lock);
+ 281 |         if (i == 0) {
+ 282 |           return -EAGAIN;  // 一个字节都没写入，返回EAGAIN
+ 283 |         }
+ 284 |         return i;  // 已经写入了一些字节，返回已写入的字节数</pre></div>
+<div class='card'><h3>b-064 [S2/S2-Mem] <code>kernel/fs/pipe.c:54-86</code></h3><p><b>pipealloc 失败路径释放未初始化的 pi-&gt;data</b></p><p>pipealloc 中 pi = kalloc() 后未对 pi-&gt;data 初始化，紧接着 pi-&gt;data = kalloc() 若失败则 goto bad；bad 标签执行 if(pi-&gt;data) kfree(pi-&gt;data)，此时 pi-&gt;data 是 kalloc 返回页中的残留垃圾值，非零时会对任意内核地址调用 kfree，造成堆破坏或崩溃。应在分配 pi 后立即置 pi-&gt;data = 0。</p><pre>  44 |  */
+  45 | int
+  46 | pipealloc(struct file **f0, struct file **f1)
+  47 | {
+  48 |   struct pipe *pi;
+  49 | 
+  50 |   pi = 0;
+  51 |   *f0 = *f1 = 0;
+  52 |   if((*f0 = filealloc()) == 0 || (*f1 = filealloc()) == 0)
+  53 |     goto bad;
+  54 |   if((pi = (struct pipe*)kalloc()) == 0)
+  55 |     goto bad;
+  56 |   if((pi-&gt;data = (char*)kalloc()) == 0)
+  57 |     goto bad;
+  58 |   pi-&gt;size = PIPESIZE;
+  59 |   pi-&gt;readopen = 1;
+  60 |   pi-&gt;writeopen = 1;
+  61 |   pi-&gt;nwrite = 0;
+  62 |   pi-&gt;nread = 0;
+  63 |   initlock(&amp;pi-&gt;lock, &quot;pipe&quot;);
+  64 |   (*f0)-&gt;f_type = FD_PIPE;
+  65 |   // (*f0)-&gt;readable = 1;
+  66 |   // (*f0)-&gt;writable = 0;
+  67 |   (*f0)-&gt;f_flags = O_RDONLY;
+  68 |   (*f0)-&gt;f_data.f_pipe = pi;
+  69 |   (*f1)-&gt;f_type = FD_PIPE;
+  70 |   // (*f1)-&gt;readable = 0;
+  71 |   // (*f1)-&gt;writable = 1;
+  72 |   (*f1)-&gt;f_flags = O_WRONLY;
+  73 |   (*f1)-&gt;f_data.f_pipe = pi;
+  74 |   return 0;
+  75 | 
+  76 |  bad:
+  77 |   if(pi) {
+  78 |     if(pi-&gt;data)
+  79 |       kfree(pi-&gt;data);
+  80 |     kfree((char*)pi);
+  81 |   }
+  82 |   if(*f0)
+  83 |     get_file_ops()-&gt;close(*f0);
+  84 |   if(*f1)
+  85 |     get_file_ops()-&gt;close(*f1);
+  86 |   return -1;
+  87 | }
+  88 | 
+  89 | /**
+  90 |  * @brief 关闭管道
+  91 |  * 
+  92 |  * @param pi 管道
+  93 |  * @param writable 是否可写
+  94 |  */
+  95 | void
+  96 | pipeclose(struct pipe *pi, int writable)</pre></div>
+<div class='card'><h3>b-065 [S3/S3] <code>kernel/fs/file.c:1032-1039</code></h3><p><b>符号链接跟随使用未校验的 readlink 长度写 target_path</b></p><p>ext4_readlink 返回的 link_size 未与 sizeof(target_path) 比较即执行 target_path[link_size]=&#x27;\0&#x27;，若链接目标长度等于或超过 MAXPATH 将越界写栈缓冲区；同时未检查 readlink 返回值即用 target_path 做 stat。</p><pre>1022 |             {
+1023 |                 DEBUG_LOG_LEVEL(LOG_DEBUG, &quot;O_NOFOLLOW: symlink detected, returning ELOOP\n&quot;);
+1024 |                 return -ELOOP;
+1025 |             }
+1026 |         }
+1027 |         /* 检查 O_CREAT | O_EXCL 组合 */
+1028 |         // if ((flags &amp; O_CREAT) &amp;&amp; (flags &amp; O_EXCL))
+1029 |         // {
+1030 |         //     return -EEXIST;
+1031 |         // }
+1032 |         if (S_ISLNK(st-&gt;st_mode))
+1033 |         {
+1034 |             char target_path[MAXPATH];
+1035 |             size_t link_size = 0;
+1036 |             ext4_readlink(path, target_path, sizeof(target_path), &amp;link_size);
+1037 |             target_path[link_size] = &#x27;\0&#x27;; // 确保字符串以 null 结尾
+1038 |             vfs_ext4_stat(target_path, st);
+1039 |         }
+1040 |         /* 检查 O_DIRECTORY 标志 */
+1041 |         if (flags &amp; O_DIRECTORY)
+1042 |         {
+1043 |             DEBUG_LOG_LEVEL(LOG_DEBUG, &quot;O_DIRECTORY flag detected, st_mode=0x%x, S_ISDIR=%d\n&quot;, st-&gt;st_mode, S_ISDIR(st-&gt;st_mode));
+1044 |             if (!S_ISDIR(st-&gt;st_mode))
+1045 |             {
+1046 |                 return -ENOTDIR;
+1047 |             }
+1048 |         }
+1049 |         /* 检查是否尝试写入目录 */</pre></div>
+<div class='card'><h3>b-066 [S3/S3-Leak] <code>kernel/fs/fifo.c:79-110</code></h3><p><b>fifo_open 非阻塞写无读者时泄漏 FIFO 槽位</b></p><p>find_or_create_fifo 创建新槽位时置 in_use=1，随后 fifo_open 在 O_NONBLOCK|O_WRONLY 且 readopen==0 时直接 return NULL，未回滚 in_use 与 path。该槽位无任何 file 持有，fifo_close 永不会被调用，槽位永久泄漏，反复打开可耗尽 MAX_FIFOS(16)。</p><pre>  69 |   return NULL; // 没有空闲槽位
+  70 | }
+  71 | 
+  72 | /**
+  73 |  * @brief 打开 FIFO，类似于 pipe 的处理方式
+  74 |  * 
+  75 |  * @param path FIFO 文件路径
+  76 |  * @param flags 打开标志
+  77 |  * @return struct fifo* 成功返回 FIFO 指针，失败返回 NULL
+  78 |  */
+  79 | struct fifo* fifo_open(const char* path, int flags) {
+  80 |   struct fifo* fi = find_or_create_fifo(path);
+  81 |   if (!fi) return NULL;
+  82 |   
+  83 |   acquire(&amp;fi-&gt;lock);
+  84 |   
+  85 |   int access_mode = flags &amp; O_ACCMODE;
+  86 |   
+  87 |   // 检查非阻塞模式下的特殊情况
+  88 |   if (flags &amp; O_NONBLOCK) {
+  89 |     if (access_mode == O_WRONLY) {
+  90 |       // 如果是非阻塞写模式，但没有读者，应该返回错误
+  91 |       if (fi-&gt;readopen == 0) {
+  92 |         release(&amp;fi-&gt;lock);
+  93 |         return NULL; // 返回 NULL 表示应该返回 ENXIO
+  94 |       }
+  95 |     }
+  96 |     // 对于非阻塞读模式，即使没有写者也可以成功打开
+  97 |     // 只是后续读取时可能立即返回EOF或EAGAIN
+  98 |   }
+  99 |   
+ 100 |   // 更新打开状态
+ 101 |   if (access_mode == O_RDONLY || access_mode == O_RDWR) {
+ 102 |     fi-&gt;readopen++;
+ 103 |   }
+ 104 |   if (access_mode == O_WRONLY || access_mode == O_RDWR) {
+ 105 |     fi-&gt;writeopen++;
+ 106 |   }
+ 107 |   
+ 108 |   release(&amp;fi-&gt;lock);
+ 109 |   return fi;
+ 110 | }
+ 111 | 
+ 112 | /**
+ 113 |  * @brief 关闭 FIFO，类似于 pipeclose
+ 114 |  * 
+ 115 |  * @param fi FIFO 指针
+ 116 |  * @param flags 文件打开时的标志
+ 117 |  */
+ 118 | void fifo_close(struct fifo* fi, int flags) {
+ 119 |   if (!fi) return;
+ 120 |   </pre></div>
+<div class='card'><h3>b-067 [S1/S1-B] <code>kernel/fs/file.c:481-485</code></h3><p><b>FD_BUSYBOX 读取返回零字节伪数据</b></p><p>fileread 对 FD_BUSYBOX 类型文件仅执行 copyout 将全局 zeros 缓冲区写入用户地址，随后 r=0 返回，完全不读取任何真实文件内容。该分支对外表现为可读文件却恒定返回零数据，属空桩/哑接口实现，且未检查 copyout 返回值。</p><pre> 471 |             r = vfs_ext4_read(f, 1, addr, n);
+ 472 |         }
+ 473 |         else
+ 474 |         {
+ 475 |             release(&amp;f-&gt;f_lock);
+ 476 |             panic(&quot;fileread: unknown file type&quot;);
+ 477 |         }
+ 478 |         if (!holding(&amp;f-&gt;f_lock) &amp;&amp; lock)
+ 479 |             acquire(&amp;f-&gt;f_lock); // 重新获取VFS层锁
+ 480 |     }
+ 481 |     else if (f-&gt;f_type == FD_BUSYBOX)
+ 482 |     {
+ 483 |         copyout(myproc()-&gt;pagetable, addr, zeros, ZERO_BYTES);
+ 484 |         r = 0;
+ 485 |     }
+ 486 |     else if (f-&gt;f_type == FD_PROCFS)
+ 487 |     {
+ 488 |         char statbuf[256];
+ 489 |         int len = 0;
+ 490 |         switch (f-&gt;f_data.pti-&gt;type)
+ 491 |         {
+ 492 |         case FD_PROC_STAT:
+ 493 |             len = generate_proc_stat_content(f-&gt;f_data.pti-&gt;pid, statbuf, sizeof(statbuf));
+ 494 |             break;
+ 495 |         case FD_PROC_STATUS:</pre></div>
+<div class='card'><h3>b-068 [S3/S3] <code>kernel/fs/file.c:1027-1031</code></h3><p><b>O_CREAT|O_EXCL 存在性检查被注释禁用</b></p><p>vfs_check_flag_with_stat_path 中检查 O_CREAT|O_EXCL 组合应返回 -EEXIST 的代码被整体注释，导致已存在文件在 O_CREAT|O_EXCL 下不会报错，破坏独占创建语义。</p><pre>1017 |         }
+1018 |         if ((flags &amp; O_NOFOLLOW))
+1019 |         {
+1020 |             /* 如果设置了 O_NOFOLLOW 标志且路径的最后组件是符号链接，返回 ELOOP */
+1021 |             if (S_ISLNK(st-&gt;st_mode))
+1022 |             {
+1023 |                 DEBUG_LOG_LEVEL(LOG_DEBUG, &quot;O_NOFOLLOW: symlink detected, returning ELOOP\n&quot;);
+1024 |                 return -ELOOP;
+1025 |             }
+1026 |         }
+1027 |         /* 检查 O_CREAT | O_EXCL 组合 */
+1028 |         // if ((flags &amp; O_CREAT) &amp;&amp; (flags &amp; O_EXCL))
+1029 |         // {
+1030 |         //     return -EEXIST;
+1031 |         // }
+1032 |         if (S_ISLNK(st-&gt;st_mode))
+1033 |         {
+1034 |             char target_path[MAXPATH];
+1035 |             size_t link_size = 0;
+1036 |             ext4_readlink(path, target_path, sizeof(target_path), &amp;link_size);
+1037 |             target_path[link_size] = &#x27;\0&#x27;; // 确保字符串以 null 结尾
+1038 |             vfs_ext4_stat(target_path, st);
+1039 |         }
+1040 |         /* 检查 O_DIRECTORY 标志 */
+1041 |         if (flags &amp; O_DIRECTORY)</pre></div>
+<div class='card'><h3>b-069 [S3/S3] <code>kernel/fs/pipe.c:132-137</code></h3><p><b>pipewrite 因 killed 返回 EPIPE 并误发 SIGPIPE</b></p><p>循环条件把『读端关闭』与『进程被 killed(pr)』合并处理，两者都 release 后 kill(myproc()-&gt;pid,SIGPIPE) 并返回 -EPIPE；进程被信号杀死时应返回 -EINTR 而非向自身再发 SIGPIPE，语义错误且可能干扰信号处理。fifowrite 同样问题。</p><pre> 122 | int
+ 123 | pipewrite(struct pipe *pi, uint64 addr, int n, struct file *f)
+ 124 | {
+ 125 |   int i = 0;
+ 126 |   struct proc *pr = myproc();
+ 127 | 
+ 128 |   acquire(&amp;pi-&gt;lock);
+ 129 |   while(i &lt; n)
+ 130 |   {
+ 131 |     /* 已经不让读/线程已经死掉了 */
+ 132 |     if(pi-&gt;readopen == 0 || killed(pr))
+ 133 |     {
+ 134 |       release(&amp;pi-&gt;lock);
+ 135 |       kill(myproc()-&gt;pid,SIGPIPE);
+ 136 |       return -EPIPE;
+ 137 |     }
+ 138 |     /* 满了 */
+ 139 |     if(pi-&gt;nwrite == pi-&gt;nread + pi-&gt;size){ //DOC: pipewrite-full
+ 140 |       // 检查非阻塞模式
+ 141 |       int nonblock = (f &amp;&amp; (f-&gt;f_flags &amp; O_NONBLOCK));
+ 142 |       if(nonblock) {
+ 143 |         release(&amp;pi-&gt;lock);
+ 144 |         if (i == 0) {
+ 145 |           return -EAGAIN;  // 一个字节都没写入，返回EAGAIN
+ 146 |         }
+ 147 |         return i;  // 已经写入了一些字节，返回已写入的字节数</pre></div>
+<div class='card'><h3>b-070 [M1/M1-A] <code>kernel/fs/file.c:1067-1122</code></h3><p><b>实现 O_TMPFILE 匿名临时文件语义</b></p><p>vfs_tmpfile 校验目标为目录并检查 W_OK 权限，生成含 pid/计数器/时间戳的唯一临时路径，分配 file 与 fd 后调用 vfs_ext4_openat 真实创建文件并标记 f_tmpfile；fileclose(214-224) 在关闭时按 st_nlink&lt;=1 删除未链接临时文件，形成完整生命周期闭环。</p><pre>1057 |             /* 检查 O_CREAT + 目录的情况 */
+1058 |             if (flags &amp; O_CREAT)
+1059 |             {
+1060 |                 return -EISDIR;
+1061 |             }
+1062 |         }
+1063 |     }
+1064 |     return 0;
+1065 | }
+1066 | 
+1067 | int vfs_tmpfile(const char *absolute_path, int flags, uint16 mode)
+1068 | {
+1069 |     /* O_TMPFILE 要求目标路径必须是目录 */
+1070 |     struct kstat dir_st;
+1071 |     if (vfs_ext4_stat(absolute_path, &amp;dir_st) != 0 || !S_ISDIR(dir_st.st_mode))
+1072 |     {
+1073 |         return -ENOTDIR;
+1074 |     }
+1075 | 
+1076 |     /* 检查目录权限 */
+1077 |     if (!check_file_access(&amp;dir_st, W_OK))
+1078 |     {
+1079 |         return -EACCES;
+1080 |     }
+1081 | 
+1082 |     /* 生成唯一的临时文件路径 */
+1083 |     char temp_path[MAXPATH];
+1084 |     static int tmpfile_counter = 0;
+1085 |     timeval_t tv = timer_get_time();
+1086 |     snprintf(temp_path, sizeof(temp_path), &quot;%s/.tmp_%d_%d_%lu&quot;,
+1087 |              absolute_path, myproc()-&gt;pid, ++tmpfile_counter, tv.sec * 1000000 + tv.usec);
+1088 | 
+1089 |     /* 检查生成的临时文件路径长度 */
+1090 |     if (strlen(temp_path) &gt;= MAXPATH)
+1091 |     {
+1092 |         return -ENAMETOOLONG;
+1093 |     }
+1094 | 
+1095 |     struct file *f = filealloc();
+1096 |     if (!f)
+1097 |         return -ENFILE;
+1098 | 
+1099 |     int newfd = fdalloc(f);
+1100 |     if (newfd &lt; 0)
+1101 |     {
+1102 |         f-&gt;f_count = 0;
+1103 |         return -EMFILE;
+1104 |     }
+1105 | 
+1106 |     f-&gt;f_flags = flags;
+1107 |     f-&gt;f_mode = (mode &amp; ~myproc()-&gt;umask) &amp; 07777;
+1108 |     strcpy(f-&gt;f_path, temp_path);
+1109 |     f-&gt;f_tmpfile = 1; ///&lt; 标记为临时文件
+1110 | 
+1111 |     /* 创建临时文件 */
+1112 |     int ret = vfs_ext4_openat(f);
+1113 |     if (ret &lt; 0)
+1114 |     {
+1115 |         myproc()-&gt;ofile[newfd] = 0;
+1116 |         f-&gt;f_count = 0;
+1117 |         return ret;
+1118 |     }
+1119 | 
+1120 |     DEBUG_LOG_LEVEL(LOG_DEBUG, &quot;[O_TMPFILE] Created tmpfile: %s -&gt; fd %d\n&quot;, temp_path, newfd);
+1121 |     return newfd;
+1122 | }
+1123 | 
+1124 | int vfs_check_len(const char *absolute_path)
+1125 | {
+1126 |     if (strlen(absolute_path) &gt;= MAXPATH)
+1127 |     {
+1128 |         return -ENAMETOOLONG;
+1129 |     }
+1130 | 
+1131 |     /* 检查路径中每个目录项的长度 */
+1132 |     const char *path_ptr = absolute_path;</pre></div>
+<div class='card'><h3>b-071 [S2/S2-Race] <code>kernel/thread.c:44-50</code></h3><p><b>free_thread 空闲线程链表无锁并发访问</b></p><p>alloc_thread 直接对全局 free_thread 链表执行 list_empty/list_pop_front，未持有任何保护该链表的锁；process.c:373 的 freeproc 同样在仅持 p-&gt;lock 下 list_push_front(&amp;free_thread, e)。多核上并发创建/销毁线程会同时修改同一链表指针，造成链表断裂、线程结构重复分配或丢失。</p><pre>  34 | 
+  35 | /**
+  36 |  * @brief 分配一个新的线程
+  37 |  *
+  38 |  * 分配一个新的线程，返回一个指向新线程的指针。
+  39 |  * 如果没有可用的线程，程序将会panic。
+  40 |  * 主要是分配了一个trapframe，并将其地址赋值给新线程的trapframe指针。
+  41 |  * 同时对变量进行必要的初始化
+  42 |  * @return thread_t* 指向新分配的线程的指针
+  43 |  */
+  44 | thread_t *
+  45 | alloc_thread(void)
+  46 | {
+  47 |     if (list_empty(&amp;free_thread))
+  48 |         panic(&quot;No free thread available&quot;);
+  49 | 
+  50 |     thread_t *t = list_entry(list_pop_front(&amp;free_thread), thread_t, elem);
+  51 | 
+  52 |     acquire(&amp;t-&gt;lock); ///&lt; 获取线程锁，确保线程的状态安全
+  53 |     if ((t-&gt;trapframe = (struct trapframe *)kalloc()) == NULL)
+  54 |         panic(&quot;Can not allocate trapframe for thread&quot;);
+  55 |     if (t-&gt;trapframe == NULL)
+  56 |     {
+  57 |         release(&amp;t-&gt;lock);
+  58 |         panic(&quot;alloc_thread: kalloc failed for trapframe&quot;);
+  59 |     }
+  60 |     t-&gt;state = t_USED;</pre></div>
+<div class='card'><h3>b-072 [S3/S3] <code>kernel/fs/file.c:1032-1039</code></h3><p><b>符号链接跟随逻辑在 O_NOFOLLOW 检查后仍无条件执行</b></p><p>在 file_exists 分支中，先对 S_ISLNK 且带 O_NOFOLLOW 返回 ELOOP，随后又对任意 S_ISLNK 无条件 readlink 并 stat 目标覆盖 st。若未带 O_NOFOLLOW 则行为正确，但该段未校验 readlink 返回值即用 link_size 索引写 &#x27;\0&#x27;，link_size 等于缓冲区大小时会越界写。</p><pre>1022 |             {
+1023 |                 DEBUG_LOG_LEVEL(LOG_DEBUG, &quot;O_NOFOLLOW: symlink detected, returning ELOOP\n&quot;);
+1024 |                 return -ELOOP;
+1025 |             }
+1026 |         }
+1027 |         /* 检查 O_CREAT | O_EXCL 组合 */
+1028 |         // if ((flags &amp; O_CREAT) &amp;&amp; (flags &amp; O_EXCL))
+1029 |         // {
+1030 |         //     return -EEXIST;
+1031 |         // }
+1032 |         if (S_ISLNK(st-&gt;st_mode))
+1033 |         {
+1034 |             char target_path[MAXPATH];
+1035 |             size_t link_size = 0;
+1036 |             ext4_readlink(path, target_path, sizeof(target_path), &amp;link_size);
+1037 |             target_path[link_size] = &#x27;\0&#x27;; // 确保字符串以 null 结尾
+1038 |             vfs_ext4_stat(target_path, st);
+1039 |         }
+1040 |         /* 检查 O_DIRECTORY 标志 */
+1041 |         if (flags &amp; O_DIRECTORY)
+1042 |         {
+1043 |             DEBUG_LOG_LEVEL(LOG_DEBUG, &quot;O_DIRECTORY flag detected, st_mode=0x%x, S_ISDIR=%d\n&quot;, st-&gt;st_mode, S_ISDIR(st-&gt;st_mode));
+1044 |             if (!S_ISDIR(st-&gt;st_mode))
+1045 |             {
+1046 |                 return -ENOTDIR;
+1047 |             }
+1048 |         }
+1049 |         /* 检查是否尝试写入目录 */</pre></div>
+<div class='card'><h3>b-073 [S1/S1-B] <code>kernel/fs/file.c:467-586</code></h3><p><b>VFAT 分支伪实现直接复用 ext4 读取</b></p><p>当 f_data.f_vnode.fs-&gt;type == VFAT 时，代码注释『测例好像哪怕挂载了vfat，也是用ext4来读写的』并直接调用 vfs_ext4_read，未实现任何 VFAT 读取逻辑，属于面向测试的伪实现/退化处理，VFAT 挂载文件读取语义不真实。</p><pre> 457 | 
+ 458 |                 if (r &gt; 0)
+ 459 |                 {
+ 460 |                     f-&gt;f_pos += r;
+ 461 |                 }
+ 462 |                 vfs_ext4_fclose(&amp;temp_f);
+ 463 |             }
+ 464 |             else
+ 465 |                 r = vfs_ext4_read(f, 1, addr, n);
+ 466 |         }
+ 467 |         else if (f-&gt;f_data.f_vnode.fs-&gt;type == VFAT)
+ 468 |         {
+ 469 |             /* @todo 测例好像哪怕挂载了vfat，也是用ext4来读写的 */
+ 470 |             // panic(&quot;我还没写(๑&gt;؂&lt;๑)\n&quot;);
+ 471 |             r = vfs_ext4_read(f, 1, addr, n);
+ 472 |         }
+ 473 |         else
+ 474 |         {
+ 475 |             release(&amp;f-&gt;f_lock);
+ 476 |             panic(&quot;fileread: unknown file type&quot;);
+ 477 |         }
+ 478 |         if (!holding(&amp;f-&gt;f_lock) &amp;&amp; lock)
+ 479 |             acquire(&amp;f-&gt;f_lock); // 重新获取VFS层锁
+ 480 |     }
+ 481 |     else if (f-&gt;f_type == FD_BUSYBOX)
+ 482 |     {
+ 483 |         copyout(myproc()-&gt;pagetable, addr, zeros, ZERO_BYTES);
+ 484 |         r = 0;
+ 485 |     }
+ 486 |     else if (f-&gt;f_type == FD_PROCFS)
+ 487 |     {
+ 488 |         char statbuf[256];
+ 489 |         int len = 0;
+ 490 |         switch (f-&gt;f_data.pti-&gt;type)
+ 491 |         {
+ 492 |         case FD_PROC_STAT:
+ 493 |             len = generate_proc_stat_content(f-&gt;f_data.pti-&gt;pid, statbuf, sizeof(statbuf));
+ 494 |             break;
+ 495 |         case FD_PROC_STATUS:
+ 496 |             len = generate_proc_status_content(f-&gt;f_data.pti-&gt;pid, statbuf, sizeof(statbuf));
+ 497 |             break;
+ 498 |         case FD_PROC_PIDMAX:
+ 499 |             len = snprintf(statbuf, sizeof(statbuf), &quot;10000&quot;);
+ 500 |             break;
+ 501 |         case FD_PROC_TAINTED:
+ 502 |             len = snprintf(statbuf, sizeof(statbuf), &quot;0&quot;);
+ 503 |             break;
+ 504 |         case FD_PROC_INTERRUPTS:
+ 505 |             len = generate_proc_interrupts_content(statbuf, sizeof(statbuf));
+ 506 |             break;
+ 507 |         case FD_PROC_CPUINFO:
+ 508 |             len = generate_proc_cpuinfo_content(statbuf, sizeof(statbuf));
+ 509 |             break;
+ 510 |         case FD_PROC_TASK_DIR:
+ 511 |             len = generate_proc_task_dir_content(f-&gt;f_data.pti-&gt;pid, statbuf, sizeof(statbuf));
+ 512 |             break;
+ 513 |         case FD_PROC_TASK_STAT:
+ 514 |             len = generate_proc_task_tid_stat_content(f-&gt;f_data.pti-&gt;pid, f-&gt;f_data.pti-&gt;tid, statbuf, sizeof(statbuf));
+ 515 |             break;
+ 516 |         default:
+ 517 |             break;
+ 518 |         }
+ 519 | 
+ 520 |         if (len &lt; 0)
+ 521 |         {
+ 522 |             release(&amp;f-&gt;f_lock);
+ 523 |             return 0;
+ 524 |         }
+ 525 |         int tocopy = (n &lt; len - f-&gt;f_pos) ? n : (len - f-&gt;f_pos);
+ 526 |         if (tocopy &gt; 0)
+ 527 |         {
+ 528 |             if (copyout(myproc()-&gt;pagetable, addr, statbuf + f-&gt;f_pos, tocopy) &lt; 0)
+ 529 |             {
+ 530 |                 release(&amp;f-&gt;f_lock);
+ 531 |                 return 0;
+ 532 |             }
+ 533 |             f-&gt;f_pos += tocopy;
+ 534 |             r = tocopy;
+ 535 |         }
+ 536 |         else
+ 537 |         {
+ 538 |             r = 0;
+ 539 |         }
+ 540 |         release(&amp;f-&gt;f_lock);
+ 541 |         return r;
+ 542 |     }
+ 543 |     else
+ 544 |     {
+ 545 |         release(&amp;f-&gt;f_lock);
+ 546 |         panic(&quot;fileread&quot;);
+ 547 |     }
+ 548 | 
+ 549 |     // 释放文件锁
+ 550 |     release(&amp;f-&gt;f_lock);
+ 551 |     return r;
+ 552 | }
+ 553 | 
+ 554 | /**
+ 555 |  * @brief 从指定偏移读文件f的n个字节到addr(内核地址)
+ 556 |  *
+ 557 |  * @param f
+ 558 |  * @param addr
+ 559 |  * @param n
+ 560 |  * @param offset
+ 561 |  * @return int 状态码，0成功，-1失败
+ 562 |  */
+ 563 | int filereadat(struct file *f, uint64 addr, int n, uint64 offset)
+ 564 | {
+ 565 |     int r = 0;
+ 566 | 
+ 567 |     if (get_file_ops()-&gt;readable(f) == 0)
+ 568 |         return -1;
+ 569 | 
+ 570 |     // 获取文件锁，保护文件读取操作
+ 571 |     acquire(&amp;f-&gt;f_lock);
+ 572 | 
+ 573 |     if (f-&gt;f_type == FD_REG)
+ 574 |     {
+ 575 |         if (f-&gt;f_data.f_vnode.fs-&gt;type == EXT4)
+ 576 |         {
+ 577 |             release(&amp;f-&gt;f_</pre></div>
+<div class='card'><h3>b-074 [S3/S3] <code>kernel/fs/fifo.c:218-224</code></h3><p><b>读循环 either_copyout 失败静默 break 返回部分字节</b></p><p>fiforead 在 either_copyout 返回 -1（用户地址非法）时直接 break 并返回已读字节数 i，未返回 -EFAULT；若 i==0 则返回 0 被上层误判为 EOF，掩盖了用户指针错误，与 Linux 读语义（EFAULT）背离。</p><pre> 208 |     // 非阻塞模式下不应该到这里，但为了安全起见再检查一次
+ 209 |     if (f-&gt;f_flags &amp; O_NONBLOCK) {
+ 210 |       release(&amp;fi-&gt;lock);
+ 211 |       return -EAGAIN;
+ 212 |     }
+ 213 |     
+ 214 |     sleep_on_chan(&amp;fi-&gt;nread, &amp;fi-&gt;lock);
+ 215 |   }
+ 216 |   
+ 217 |   // 读取数据
+ 218 |   for(i = 0; i &lt; n; i++){
+ 219 |     if(fi-&gt;nread == fi-&gt;nwrite)
+ 220 |       break;
+ 221 |     ch = fi-&gt;data[fi-&gt;nread++ % FIFO_SIZE];
+ 222 |     if(either_copyout(user_dst, dst + i, &amp;ch, 1) == -1)
+ 223 |       break;
+ 224 |   }
+ 225 |   
+ 226 |   wakeup(&amp;fi-&gt;nwrite);
+ 227 |   release(&amp;fi-&gt;lock);
+ 228 |   return i;
+ 229 | }
+ 230 | 
+ 231 | /**
+ 232 |  * @brief FIFO设备写入函数
+ 233 |  * 
+ 234 |  * @param f 文件结构体指针</pre></div>
+<div class='card'><h3>b-075 [S3/S3] <code>kernel/fs/file.c:563-602</code></h3><p><b>filereadat 对非 FD_REG 直接返回 -1 且未处理符号链接</b></p><p>filereadat 仅支持 FD_REG，其余类型一律返回 -1；且 FD_REG 的 EXT4 分支未像 fileread 那样处理符号链接（get_filetype_of_path==2）解析，直接对符号链接 inode 调用 vfs_ext4_readat。同级实现 fileread 具备符号链接解析而 filereadat 缺失，导致 pread 语义与 read 不一致。</p><pre> 553 | 
+ 554 | /**
+ 555 |  * @brief 从指定偏移读文件f的n个字节到addr(内核地址)
+ 556 |  *
+ 557 |  * @param f
+ 558 |  * @param addr
+ 559 |  * @param n
+ 560 |  * @param offset
+ 561 |  * @return int 状态码，0成功，-1失败
+ 562 |  */
+ 563 | int filereadat(struct file *f, uint64 addr, int n, uint64 offset)
+ 564 | {
+ 565 |     int r = 0;
+ 566 | 
+ 567 |     if (get_file_ops()-&gt;readable(f) == 0)
+ 568 |         return -1;
+ 569 | 
+ 570 |     // 获取文件锁，保护文件读取操作
+ 571 |     acquire(&amp;f-&gt;f_lock);
+ 572 | 
+ 573 |     if (f-&gt;f_type == FD_REG)
+ 574 |     {
+ 575 |         if (f-&gt;f_data.f_vnode.fs-&gt;type == EXT4)
+ 576 |         {
+ 577 |             release(&amp;f-&gt;f_lock);
+ 578 |             r = vfs_ext4_readat(f, 0, addr, n, offset);
+ 579 |             acquire(&amp;f-&gt;f_lock);
+ 580 |         }
+ 581 |         else if (f-&gt;f_data.f_vnode.fs-&gt;type == VFAT)
+ 582 |         {
+ 583 |             /* @todo 测例好像哪怕挂载了vfat，也是用ext4来读写的 */
+ 584 |             r = vfs_ext4_readat(f, 0, addr, n, offset);
+ 585 |             // panic(&quot;我还没写(๑&gt;؂&lt;๑)\n&quot;);
+ 586 |         }
+ 587 |         else
+ 588 |         {
+ 589 |             release(&amp;f-&gt;f_lock);
+ 590 |             panic(&quot;filereadat: unknown file type&quot;);
+ 591 |         }
+ 592 |     }
+ 593 |     else
+ 594 |     {
+ 595 |         release(&amp;f-&gt;f_lock);
+ 596 |         return -1;
+ 597 |     }
+ 598 | 
+ 599 |     // 释放文件锁
+ 600 |     release(&amp;f-&gt;f_lock);
+ 601 |     return r;
+ 602 | }
+ 603 | 
+ 604 | /**
+ 605 |  * @brief 从addr(用户地址)写n字节数据到文件f
+ 606 |  *
+ 607 |  * Write to file f.
+ 608 |  * addr is a user virtual address.
+ 609 |  *
+ 610 |  * @param f
+ 611 |  * @param addr
+ 612 |  * @param n</pre></div>
+<div class='card'><h3>b-076 [S1/S1-B] <code>kernel/fs/file.c:249-252</code></h3><p><b>FD_SOCKET关闭仅打印todo不释放资源</b></p><p>fileclose 对 FD_SOCKET 类型仅输出『[todo] 释放socket资源』日志，未执行任何 socket 资源释放动作，属空桩；若 socket 子系统对外暴露，则关闭路径存在资源泄漏与伪实现。</p><pre> 239 |         }
+ 240 |         else
+ 241 |             panic(&quot;fileclose: %s unknown filesystem type!&quot;, ff.f_path);
+ 242 |     }
+ 243 |     else if (ff.f_type == FD_BUSYBOX)
+ 244 |     {
+ 245 | #if DEBUG
+ 246 |         LOG_LEVEL(LOG_DEBUG, &quot;close file or dir %s for busybox\n&quot;, ff.f_path);
+ 247 | #endif
+ 248 |     }
+ 249 |     else if (ff.f_type == FD_SOCKET)
+ 250 |     {
+ 251 |         DEBUG_LOG_LEVEL(LOG_WARNING, &quot;[todo] 释放socket资源\n&quot;);
+ 252 |     }
+ 253 |     else if (ff.f_type == FD_PROCFS)
+ 254 |     {
+ 255 |         freeprthinfo(ff.f_data.pti);
+ 256 |     }
+ 257 |     else
+ 258 |         DEBUG_LOG_LEVEL(LOG_ERROR, &quot;fileclose: %s unknown file type!&quot;, ff.f_path);
+ 259 | 
+ 260 |     // 安全标记结构体为可用
+ 261 |     acquire(&amp;ftable.lock);
+ 262 |     f-&gt;f_count = 0; // 重置为可分配状态</pre></div>
+<div class='card'><h3>b-077 [S3/S3] <code>kernel/namespace.c:80-110</code></h3><p><b>uts_namespace_put 在锁外读取 used 与 ref_count 判定</b></p><p>uts_namespace_put 在 acquire(&amp;uts_ns_lock) 之前读取 uts_namespaces[ns_id].used 做早退判断，与 create_uts_namespace 的槽位分配及 get 的递增存在竞态：可能在 used 仍为 1 时通过检查，但加锁后槽位已被他人释放并复用，导致对新命名空间错误递减引用计数。</p><pre>  70 |     }
+  71 | 
+  72 |     release(&amp;uts_ns_lock);
+  73 |     return new_id;
+  74 | }
+  75 | 
+  76 | /**
+  77 |  * @brief 增加UTS命名空间的引用计数
+  78 |  * @param ns_id 命名空间ID
+  79 |  */
+  80 | void uts_namespace_get(int ns_id)
+  81 | {
+  82 |     if (ns_id &gt;= 0 &amp;&amp; ns_id &lt; MAX_UTS_NAMESPACES &amp;&amp; uts_namespaces[ns_id].used)
+  83 |     {
+  84 |         acquire(&amp;uts_ns_lock);
+  85 |         uts_namespaces[ns_id].ref_count++;
+  86 |         release(&amp;uts_ns_lock);
+  87 |     }
+  88 | }
+  89 | 
+  90 | /**
+  91 |  * @brief 减少UTS命名空间的引用计数，如果计数为0则释放
+  92 |  * @param ns_id 命名空间ID
+  93 |  */
+  94 | void uts_namespace_put(int ns_id)
+  95 | {
+  96 |     if (ns_id &lt;= 0 || ns_id &gt;= MAX_UTS_NAMESPACES || !uts_namespaces[ns_id].used)
+  97 |     {
+  98 |         return; ///&lt; 默认命名空间(ID=0)不释放
+  99 |     }
+ 100 | 
+ 101 |     acquire(&amp;uts_ns_lock);
+ 102 |     uts_namespaces[ns_id].ref_count--;
+ 103 |     if (uts_namespaces[ns_id].ref_count &lt;= 0)
+ 104 |     {
+ 105 |         uts_namespaces[ns_id].used = 0;
+ 106 |         uts_namespaces[ns_id].ref_count = 0;
+ 107 |         memset(uts_namespaces[ns_id].hostname, 0, UTS_HOSTNAME_LEN);
+ 108 |     }
+ 109 |     release(&amp;uts_ns_lock);
+ 110 | }</pre></div>
+<div class='card'><h3>b-078 [S3/S3] <code>kernel/fs/file.c:1095-1118</code></h3><p><b>vfs_tmpfile 失败路径未释放 filealloc 所得 file 槽</b></p><p>filealloc 成功后若 fdalloc 失败仅置 f-&gt;f_count=0 而未调用 fileclose 或释放 ftable 槽位；vfs_ext4_openat 失败时同样只清 ofile[newfd] 与 f_count，未回收 file 结构及已分配的 vnode，重复失败将永久泄漏文件表槽位。</p><pre>1085 |     timeval_t tv = timer_get_time();
+1086 |     snprintf(temp_path, sizeof(temp_path), &quot;%s/.tmp_%d_%d_%lu&quot;,
+1087 |              absolute_path, myproc()-&gt;pid, ++tmpfile_counter, tv.sec * 1000000 + tv.usec);
+1088 | 
+1089 |     /* 检查生成的临时文件路径长度 */
+1090 |     if (strlen(temp_path) &gt;= MAXPATH)
+1091 |     {
+1092 |         return -ENAMETOOLONG;
+1093 |     }
+1094 | 
+1095 |     struct file *f = filealloc();
+1096 |     if (!f)
+1097 |         return -ENFILE;
+1098 | 
+1099 |     int newfd = fdalloc(f);
+1100 |     if (newfd &lt; 0)
+1101 |     {
+1102 |         f-&gt;f_count = 0;
+1103 |         return -EMFILE;
+1104 |     }
+1105 | 
+1106 |     f-&gt;f_flags = flags;
+1107 |     f-&gt;f_mode = (mode &amp; ~myproc()-&gt;umask) &amp; 07777;
+1108 |     strcpy(f-&gt;f_path, temp_path);
+1109 |     f-&gt;f_tmpfile = 1; ///&lt; 标记为临时文件
+1110 | 
+1111 |     /* 创建临时文件 */
+1112 |     int ret = vfs_ext4_openat(f);
+1113 |     if (ret &lt; 0)
+1114 |     {
+1115 |         myproc()-&gt;ofile[newfd] = 0;
+1116 |         f-&gt;f_count = 0;
+1117 |         return ret;
+1118 |     }
+1119 | 
+1120 |     DEBUG_LOG_LEVEL(LOG_DEBUG, &quot;[O_TMPFILE] Created tmpfile: %s -&gt; fd %d\n&quot;, temp_path, newfd);
+1121 |     return newfd;
+1122 | }
+1123 | 
+1124 | int vfs_check_len(const char *absolute_path)
+1125 | {
+1126 |     if (strlen(absolute_path) &gt;= MAXPATH)
+1127 |     {
+1128 |         return -ENAMETOOLONG;</pre></div>
+<div class='card'><h3>d-01 [S1/S1-D] <code>kernel/fs/file.c:284-298</code></h3><p><b>filestat仅支持REG/DEVICE，其余类型返回-1</b></p><p>filestat注释声明获取文件metadata到用户struct stat，但实现仅对FD_REG/FD_DEVICE调用vfs_ext4_fstat，对FD_PIPE/FD_FIFO/FD_SOCKET/FD_PROCFS等一律返回-1，与POSIX fstat对管道/套接字也应返回有效stat的语义背离。</p><pre> 274 | /**
+ 275 |  * @brief 得到文件描述符f的metadata到addr(用户地址)
+ 276 |  *
+ 277 |  * Get metadata about file f.
+ 278 |  * addr is a user virtual address, pointing to a struct stat.
+ 279 |  *
+ 280 |  * @param f
+ 281 |  * @param addr
+ 282 |  * @return int 标准错误码负数
+ 283 |  */
+ 284 | int filestat(struct file *f, uint64 addr)
+ 285 | {
+ 286 |     struct proc *p = myproc();
+ 287 |     struct kstat st;
+ 288 |     if (f-&gt;f_type == FD_REG || f-&gt;f_type == FD_DEVICE)
+ 289 |     {
+ 290 |         int ret = vfs_ext4_fstat(f, &amp;st);
+ 291 |         if (ret &lt; 0)
+ 292 |             return ret;
+ 293 |         if (copyout(p-&gt;pagetable, addr, (char *)(&amp;st), sizeof(st)) &lt; 0)
+ 294 |             return -EFAULT;
+ 295 |         return 0;
+ 296 |     }
+ 297 |     return -1;
+ 298 | }
+ 299 | 
+ 300 | /**
+ 301 |  * @brief 得到文件描述符f的拓展的metadata到addr(用户地址)
+ 302 |  *
+ 303 |  * @param f
+ 304 |  * @param addr
+ 305 |  * @return int 状态码，0成功，-1失败
+ 306 |  */
+ 307 | int filestatx(struct file *f, uint64 addr)
+ 308 | {</pre></div>
+<div class='card'><h3>d-02 [S3/S3] <code>kernel/fs/file.c:819-842</code></h3><p><b>普通文件与 socket 的 poll 恒返回就绪且忽略错误状态</b></p><p>FD_REG 与 FD_SOCKET 分支无条件按请求事件置 POLLIN/POLLOUT，既不检查文件是否可读（如 O_WRONLY 打开仍报 POLLIN），也不返回 POLLERR/POLLHUP，socket 注释自认『暂时返回可读可写』，属退化实现，会使 poll/select 忙轮询。</p><pre> 809 |             revents |= POLLHUP;
+ 810 |         }
+ 811 | 
+ 812 |         if (fi-&gt;writeopen == 0 &amp;&amp; (f-&gt;f_flags &amp; O_WRONLY))
+ 813 |         {
+ 814 |             revents |= POLLHUP;
+ 815 |         }
+ 816 | 
+ 817 |         release(&amp;fi-&gt;lock);
+ 818 |     }
+ 819 |     else if (f-&gt;f_type == FD_REG)
+ 820 |     {
+ 821 |         // 对于普通文件，总是可读可写
+ 822 |         if (events &amp; POLLIN)
+ 823 |         {
+ 824 |             revents |= POLLIN;
+ 825 |         }
+ 826 |         if (events &amp; POLLOUT)
+ 827 |         {
+ 828 |             revents |= POLLOUT;
+ 829 |         }
+ 830 |     }
+ 831 |     else if (f-&gt;f_type == FD_SOCKET)
+ 832 |     {
+ 833 |         // 对于socket，暂时返回可读可写
+ 834 |         if (events &amp; POLLIN)
+ 835 |         {
+ 836 |             revents |= POLLIN;
+ 837 |         }
+ 838 |         if (events &amp; POLLOUT)
+ 839 |         {
+ 840 |             revents |= POLLOUT;
+ 841 |         }
+ 842 |     }
+ 843 | 
+ 844 |     return revents;
+ 845 | }
+ 846 | 
+ 847 | struct file_operations FILE_OPS =
+ 848 |     {
+ 849 |         .dup = &amp;filedup,
+ 850 |         .close = &amp;fileclose,
+ 851 |         .read = &amp;fileread,
+ 852 |         .readat = &amp;filereadat,</pre></div>
+<div class='card'><h3>d-03 [S3/S3] <code>kernel/fs/file.c:284-298</code></h3><p><b>filestat 对非 REG/DEVICE 类型返回 -1 而非 -EINVAL</b></p><p>filestat 仅处理 FD_REG/FD_DEVICE，其余类型（管道、FIFO、PROCFS、BUSYBOX 等）直接 return -1，未返回标准错误码 -EINVAL/-EBADF，与注释『标准错误码负数』契约背离，且 FD_BUSYBOX 在 filestatx 中支持却在 filestat 中不支持，同级语义不一致。</p><pre> 274 | /**
+ 275 |  * @brief 得到文件描述符f的metadata到addr(用户地址)
+ 276 |  *
+ 277 |  * Get metadata about file f.
+ 278 |  * addr is a user virtual address, pointing to a struct stat.
+ 279 |  *
+ 280 |  * @param f
+ 281 |  * @param addr
+ 282 |  * @return int 标准错误码负数
+ 283 |  */
+ 284 | int filestat(struct file *f, uint64 addr)
+ 285 | {
+ 286 |     struct proc *p = myproc();
+ 287 |     struct kstat st;
+ 288 |     if (f-&gt;f_type == FD_REG || f-&gt;f_type == FD_DEVICE)
+ 289 |     {
+ 290 |         int ret = vfs_ext4_fstat(f, &amp;st);
+ 291 |         if (ret &lt; 0)
+ 292 |             return ret;
+ 293 |         if (copyout(p-&gt;pagetable, addr, (char *)(&amp;st), sizeof(st)) &lt; 0)
+ 294 |             return -EFAULT;
+ 295 |         return 0;
+ 296 |     }
+ 297 |     return -1;
+ 298 | }
+ 299 | 
+ 300 | /**
+ 301 |  * @brief 得到文件描述符f的拓展的metadata到addr(用户地址)
+ 302 |  *
+ 303 |  * @param f
+ 304 |  * @param addr
+ 305 |  * @return int 状态码，0成功，-1失败
+ 306 |  */
+ 307 | int filestatx(struct file *f, uint64 addr)
+ 308 | {</pre></div>
+<div class='card'><h3>d-04 [S3/S3] <code>kernel/fs/file.c:994-1065</code></h3><p><b>vfs_check_flag_with_stat_path 对符号链接二次 stat 忽略返回值</b></p><p>当 st 为符号链接时调用 ext4_readlink 与 vfs_ext4_stat 均未检查返回值，readlink 失败时 target_path 未初始化即被 vfs_ext4_stat 使用；且 link_size 未与缓冲区上限比较，target_path[link_size] 可能越界写。</p><pre> 984 |             file_vnode_table.valid[i] = 0;
+ 985 |             kfree(file_vnode_table.vnodes[i].data);
+ 986 |             file_vnode_table.vnodes[i].data = NULL;
+ 987 |             release(&amp;file_vnode_table.lock);
+ 988 |             return;
+ 989 |         }
+ 990 |     }
+ 991 |     release(&amp;file_vnode_table.lock);
+ 992 | }
+ 993 | 
+ 994 | int vfs_check_flag_with_stat_path(int flags, struct kstat *st, const char *path, int file_exists)
+ 995 | {
+ 996 |     if (file_exists == 0)
+ 997 |     {
+ 998 |         if (S_ISLNK(st-&gt;st_mode))
+ 999 |         {
+1000 |             if (flags &amp; O_NOFOLLOW)
+1001 |             {
+1002 |                 DEBUG_LOG_LEVEL(LOG_DEBUG, &quot;O_NOFOLLOW: symlink detected, returning ELOOP\n&quot;);
+1003 |                 return -ELOOP;
+1004 |             }
+1005 |         }
+1006 |     }
+1007 |     else
+1008 |     {
+1009 |         if (flags &amp; O_NOATIME)
+1010 |         {
+1011 |             proc_t *p = myproc();
+1012 |             /* 只有文件所有者或特权用户才能使用 O_NOATIME或进程具有CAP_FOWNER能力 */
+1013 |             if (p-&gt;euid != 0 &amp;&amp; p-&gt;euid != st-&gt;st_uid)
+1014 |             {
+1015 |                 return -EPERM;
+1016 |             }
+1017 |         }
+1018 |         if ((flags &amp; O_NOFOLLOW))
+1019 |         {
+1020 |             /* 如果设置了 O_NOFOLLOW 标志且路径的最后组件是符号链接，返回 ELOOP */
+1021 |             if (S_ISLNK(st-&gt;st_mode))
+1022 |             {
+1023 |                 DEBUG_LOG_LEVEL(LOG_DEBUG, &quot;O_NOFOLLOW: symlink detected, returning ELOOP\n&quot;);
+1024 |                 return -ELOOP;
+1025 |             }
+1026 |         }
+1027 |         /* 检查 O_CREAT | O_EXCL 组合 */
+1028 |         // if ((flags &amp; O_CREAT) &amp;&amp; (flags &amp; O_EXCL))
+1029 |         // {
+1030 |         //     return -EEXIST;
+1031 |         // }
+1032 |         if (S_ISLNK(st-&gt;st_mode))
+1033 |         {
+1034 |             char target_path[MAXPATH];
+1035 |             size_t link_size = 0;
+1036 |             ext4_readlink(path, target_path, sizeof(target_path), &amp;link_size);
+1037 |             target_path[link_size] = &#x27;\0&#x27;; // 确保字符串以 null 结尾
+1038 |             vfs_ext4_stat(target_path, st);
+1039 |         }
+1040 |         /* 检查 O_DIRECTORY 标志 */
+1041 |         if (flags &amp; O_DIRECTORY)
+1042 |         {
+1043 |             DEBUG_LOG_LEVEL(LOG_DEBUG, &quot;O_DIRECTORY flag detected, st_mode=0x%x, S_ISDIR=%d\n&quot;, st-&gt;st_mode, S_ISDIR(st-&gt;st_mode));
+1044 |             if (!S_ISDIR(st-&gt;st_mode))
+1045 |             {
+1046 |                 return -ENOTDIR;
+1047 |             }
+1048 |         }
+1049 |         /* 检查是否尝试写入目录 */
+1050 |         if (S_ISDIR(st-&gt;st_mode))
+1051 |         {
+1052 |             int file_mode = flags &amp; O_ACCMODE;
+1053 |             if (file_mode == O_WRONLY || file_mode == O_RDWR)
+1054 |             {
+1055 |                 return -EISDIR;
+1056 |             }
+1057 |             /* 检查 O_CREAT + 目录的情况 */
+1058 |             if (flags &amp; O_CREAT)
+1059 |             {
+1060 |                 return -EISDIR;
+1061 |             }
+1062 |         }
+1063 |     }
+1064 |     return 0;
+1065 | }
+1066 | 
+1067 | int vfs_tmpfile(const char *absolute_path, int flags, uint16 mode)
+1068 | {
+1069 |     /* O_TMPFILE 要求目标路径必须是目录 */
+1070 |     struct kstat dir_st;
+1071 |     if (vfs_ext4_stat(absolute_path, &amp;dir_st) != 0 || !S_ISDIR(dir_st.st_mode))
+1072 |     {
+1073 |         return -ENOTDIR;
+1074 |     }
+1075 | </pre></div>
+<div class='card'><h3>d-05 [S1/S1-B] <code>kernel/fs/file.c:581-586</code></h3><p><b>filereadat的VFAT分支同样复用EXT4读取</b></p><p>filereadat中VFAT分支注释与fileread一致，直接调用vfs_ext4_readat，未走VFAT专用路径，与fileread构成同一伪实现模式，说明VFAT适配层整体缺失。</p><pre> 571 |     acquire(&amp;f-&gt;f_lock);
+ 572 | 
+ 573 |     if (f-&gt;f_type == FD_REG)
+ 574 |     {
+ 575 |         if (f-&gt;f_data.f_vnode.fs-&gt;type == EXT4)
+ 576 |         {
+ 577 |             release(&amp;f-&gt;f_lock);
+ 578 |             r = vfs_ext4_readat(f, 0, addr, n, offset);
+ 579 |             acquire(&amp;f-&gt;f_lock);
+ 580 |         }
+ 581 |         else if (f-&gt;f_data.f_vnode.fs-&gt;type == VFAT)
+ 582 |         {
+ 583 |             /* @todo 测例好像哪怕挂载了vfat，也是用ext4来读写的 */
+ 584 |             r = vfs_ext4_readat(f, 0, addr, n, offset);
+ 585 |             // panic(&quot;我还没写(๑&gt;؂&lt;๑)\n&quot;);
+ 586 |         }
+ 587 |         else
+ 588 |         {
+ 589 |             release(&amp;f-&gt;f_lock);
+ 590 |             panic(&quot;filereadat: unknown file type&quot;);
+ 591 |         }
+ 592 |     }
+ 593 |     else
+ 594 |     {
+ 595 |         release(&amp;f-&gt;f_lock);
+ 596 |         return -1;</pre></div>
+<div class='card'><h3>d-06 [S2/S2] <code>kernel/fs/pipe.c:174-220</code></h3><p><b>pipeset_size按用户size memset单页缓冲区越界写</b></p><p>kalloc()仅分配一页(PIPESIZE=512远小于页)，但memset(new_data,0,size)与后续new_data[i]写入均以调用者传入的size为界，未校验size&lt;=页大小。若size&gt;页容量则内核堆越界写；且pi-&gt;size被设为size，后续data[nwrite%size]访问同样越界。</p><pre> 164 |   return i;
+ 165 | }
+ 166 | 
+ 167 | /**
+ 168 |  * @brief 设置管道缓冲区大小
+ 169 |  * 
+ 170 |  * @param pi 管道
+ 171 |  * @param size 新的缓冲区大小
+ 172 |  * @return int 成功返回0，失败返回-1
+ 173 |  */
+ 174 | int
+ 175 | pipeset_size(struct pipe *pi, uint size)
+ 176 | {
+ 177 |   if(size == 0)
+ 178 |     return -1;
+ 179 |   
+ 180 |   acquire(&amp;pi-&gt;lock);
+ 181 |   
+ 182 |   // 如果新大小与当前大小相同，直接返回
+ 183 |   if(pi-&gt;size == size) {
+ 184 |     release(&amp;pi-&gt;lock);
+ 185 |     return 0;
+ 186 |   }
+ 187 |   
+ 188 |   // 分配新的缓冲区
+ 189 |   char *new_data = (char*)kalloc();
+ 190 |   if(new_data == 0) {
+ 191 |     release(&amp;pi-&gt;lock);
+ 192 |     return -1;
+ 193 |   }
+ 194 |   // 清空新缓冲区
+ 195 |   memset(new_data, 0, size);
+ 196 |   
+ 197 |   // 复制现有数据到新缓冲区
+ 198 |   uint data_size = 0;
+ 199 |   if(pi-&gt;nwrite &gt; pi-&gt;nread) {
+ 200 |     data_size = pi-&gt;nwrite - pi-&gt;nread;
+ 201 |     if(data_size &gt; size) {
+ 202 |       // 如果新缓冲区太小，只保留最后的数据
+ 203 |       data_size = size;
+ 204 |       pi-&gt;nread = pi-&gt;nwrite - size;
+ 205 |     }
+ 206 |     for(uint i = 0; i &lt; data_size; i++) {
+ 207 |       new_data[i] = pi-&gt;data[(pi-&gt;nread + i) % pi-&gt;size];
+ 208 |     }
+ 209 |   }
+ 210 |   
+ 211 |   // 释放旧缓冲区并更新管道
+ 212 |   kfree(pi-&gt;data);
+ 213 |   pi-&gt;data = new_data;
+ 214 |   pi-&gt;size = size;
+ 215 |   pi-&gt;nread = 0;
+ 216 |   pi-&gt;nwrite = data_size;
+ 217 |   
+ 218 |   release(&amp;pi-&gt;lock);
+ 219 |   return 0;
+ 220 | }
+ 221 | 
+ 222 | /**
+ 223 |  * @brief 获取管道缓冲区大小
+ 224 |  * 
+ 225 |  * @param pi 管道
+ 226 |  * @return uint 管道缓冲区大小
+ 227 |  */
+ 228 | uint
+ 229 | pipeget_size(struct pipe *pi)
+ 230 | {</pre></div>
+<div class='card'><h3>d-07 [S3/S3] <code>kernel/fs/file.c:994-1064</code></h3><p><b>O_NOFOLLOW 与符号链接处理分支逻辑颠倒</b></p><p>file_exists==0 分支只检查 O_NOFOLLOW，不解析符号链接；file_exists!=0 分支在未设 O_NOFOLLOW 时仍对符号链接调用 ext4_readlink 并覆盖 st，且 O_NOATIME 权限检查在解析前用链接自身 st_uid 判定。语义与 Linux open 对 O_NOFOLLOW/O_NOATIME 的处理不一致，可能导致 ELOOP/EPERM 误判或权限绕过。</p><pre> 984 |             file_vnode_table.valid[i] = 0;
+ 985 |             kfree(file_vnode_table.vnodes[i].data);
+ 986 |             file_vnode_table.vnodes[i].data = NULL;
+ 987 |             release(&amp;file_vnode_table.lock);
+ 988 |             return;
+ 989 |         }
+ 990 |     }
+ 991 |     release(&amp;file_vnode_table.lock);
+ 992 | }
+ 993 | 
+ 994 | int vfs_check_flag_with_stat_path(int flags, struct kstat *st, const char *path, int file_exists)
+ 995 | {
+ 996 |     if (file_exists == 0)
+ 997 |     {
+ 998 |         if (S_ISLNK(st-&gt;st_mode))
+ 999 |         {
+1000 |             if (flags &amp; O_NOFOLLOW)
+1001 |             {
+1002 |                 DEBUG_LOG_LEVEL(LOG_DEBUG, &quot;O_NOFOLLOW: symlink detected, returning ELOOP\n&quot;);
+1003 |                 return -ELOOP;
+1004 |             }
+1005 |         }
+1006 |     }
+1007 |     else
+1008 |     {
+1009 |         if (flags &amp; O_NOATIME)
+1010 |         {
+1011 |             proc_t *p = myproc();
+1012 |             /* 只有文件所有者或特权用户才能使用 O_NOATIME或进程具有CAP_FOWNER能力 */
+1013 |             if (p-&gt;euid != 0 &amp;&amp; p-&gt;euid != st-&gt;st_uid)
+1014 |             {
+1015 |                 return -EPERM;
+1016 |             }
+1017 |         }
+1018 |         if ((flags &amp; O_NOFOLLOW))
+1019 |         {
+1020 |             /* 如果设置了 O_NOFOLLOW 标志且路径的最后组件是符号链接，返回 ELOOP */
+1021 |             if (S_ISLNK(st-&gt;st_mode))
+1022 |             {
+1023 |                 DEBUG_LOG_LEVEL(LOG_DEBUG, &quot;O_NOFOLLOW: symlink detected, returning ELOOP\n&quot;);
+1024 |                 return -ELOOP;
+1025 |             }
+1026 |         }
+1027 |         /* 检查 O_CREAT | O_EXCL 组合 */
+1028 |         // if ((flags &amp; O_CREAT) &amp;&amp; (flags &amp; O_EXCL))
+1029 |         // {
+1030 |         //     return -EEXIST;
+1031 |         // }
+1032 |         if (S_ISLNK(st-&gt;st_mode))
+1033 |         {
+1034 |             char target_path[MAXPATH];
+1035 |             size_t link_size = 0;
+1036 |             ext4_readlink(path, target_path, sizeof(target_path), &amp;link_size);
+1037 |             target_path[link_size] = &#x27;\0&#x27;; // 确保字符串以 null 结尾
+1038 |             vfs_ext4_stat(target_path, st);
+1039 |         }
+1040 |         /* 检查 O_DIRECTORY 标志 */
+1041 |         if (flags &amp; O_DIRECTORY)
+1042 |         {
+1043 |             DEBUG_LOG_LEVEL(LOG_DEBUG, &quot;O_DIRECTORY flag detected, st_mode=0x%x, S_ISDIR=%d\n&quot;, st-&gt;st_mode, S_ISDIR(st-&gt;st_mode));
+1044 |             if (!S_ISDIR(st-&gt;st_mode))
+1045 |             {
+1046 |                 return -ENOTDIR;
+1047 |             }
+1048 |         }
+1049 |         /* 检查是否尝试写入目录 */
+1050 |         if (S_ISDIR(st-&gt;st_mode))
+1051 |         {
+1052 |             int file_mode = flags &amp; O_ACCMODE;
+1053 |             if (file_mode == O_WRONLY || file_mode == O_RDWR)
+1054 |             {
+1055 |                 return -EISDIR;
+1056 |             }
+1057 |             /* 检查 O_CREAT + 目录的情况 */
+1058 |             if (flags &amp; O_CREAT)
+1059 |             {
+1060 |                 return -EISDIR;
+1061 |             }
+1062 |         }
+1063 |     }
+1064 |     return 0;
+1065 | }
+1066 | 
+1067 | int vfs_tmpfile(const char *absolute_path, int flags, uint16 mode)
+1068 | {
+1069 |     /* O_TMPFILE 要求目标路径必须是目录 */
+1070 |     struct kstat dir_st;
+1071 |     if (vfs_ext4_stat(absolute_path, &amp;dir_st) != 0 || !S_ISDIR(dir_st.st_mode))
+1072 |     {
+1073 |         return -ENOTDIR;
+1074 |     }</pre></div>
+<div class='card'><h3>d-08 [S3/S3] <code>kernel/fs/file.c:249-252</code></h3><p><b>FD_SOCKET 关闭仅打印 todo 未释放 socket 资源</b></p><p>fileclose 对 FD_SOCKET 类型仅输出『[todo] 释放socket资源』日志，不执行任何 socket 关闭/释放动作，随后将 f_count 重置为 0 使槽位可复用；若 socket 对象持有独立分配的内存或引用计数，将造成永久泄漏。属同级 close 实现中唯一未做资源回收的分支，与 FD_PIPE/FD_FIFO/FD_PROCFS 的对称释放形成明显差异。</p><pre> 239 |         }
+ 240 |         else
+ 241 |             panic(&quot;fileclose: %s unknown filesystem type!&quot;, ff.f_path);
+ 242 |     }
+ 243 |     else if (ff.f_type == FD_BUSYBOX)
+ 244 |     {
+ 245 | #if DEBUG
+ 246 |         LOG_LEVEL(LOG_DEBUG, &quot;close file or dir %s for busybox\n&quot;, ff.f_path);
+ 247 | #endif
+ 248 |     }
+ 249 |     else if (ff.f_type == FD_SOCKET)
+ 250 |     {
+ 251 |         DEBUG_LOG_LEVEL(LOG_WARNING, &quot;[todo] 释放socket资源\n&quot;);
+ 252 |     }
+ 253 |     else if (ff.f_type == FD_PROCFS)
+ 254 |     {
+ 255 |         freeprthinfo(ff.f_data.pti);
+ 256 |     }
+ 257 |     else
+ 258 |         DEBUG_LOG_LEVEL(LOG_ERROR, &quot;fileclose: %s unknown file type!&quot;, ff.f_path);
+ 259 | 
+ 260 |     // 安全标记结构体为可用
+ 261 |     acquire(&amp;ftable.lock);
+ 262 |     f-&gt;f_count = 0; // 重置为可分配状态</pre></div>
+<div class='card'><h3>d-09 [S3/S3] <code>kernel/fs/fifo.c:88-98</code></h3><p><b>阻塞模式 O_WRONLY 打开无读者时不等待直接成功</b></p><p>fifo_open 仅在 O_NONBLOCK 且 O_WRONLY 且无读者时返回 NULL；阻塞模式 O_WRONLY 无读者时直接递增 writeopen 成功返回，未按 POSIX 阻塞等待读者出现，导致后续写立即触发 SIGPIPE/EPIPE 而非阻塞。</p><pre>  78 |  */
+  79 | struct fifo* fifo_open(const char* path, int flags) {
+  80 |   struct fifo* fi = find_or_create_fifo(path);
+  81 |   if (!fi) return NULL;
+  82 |   
+  83 |   acquire(&amp;fi-&gt;lock);
+  84 |   
+  85 |   int access_mode = flags &amp; O_ACCMODE;
+  86 |   
+  87 |   // 检查非阻塞模式下的特殊情况
+  88 |   if (flags &amp; O_NONBLOCK) {
+  89 |     if (access_mode == O_WRONLY) {
+  90 |       // 如果是非阻塞写模式，但没有读者，应该返回错误
+  91 |       if (fi-&gt;readopen == 0) {
+  92 |         release(&amp;fi-&gt;lock);
+  93 |         return NULL; // 返回 NULL 表示应该返回 ENXIO
+  94 |       }
+  95 |     }
+  96 |     // 对于非阻塞读模式，即使没有写者也可以成功打开
+  97 |     // 只是后续读取时可能立即返回EOF或EAGAIN
+  98 |   }
+  99 |   
+ 100 |   // 更新打开状态
+ 101 |   if (access_mode == O_RDONLY || access_mode == O_RDWR) {
+ 102 |     fi-&gt;readopen++;
+ 103 |   }
+ 104 |   if (access_mode == O_WRONLY || access_mode == O_RDWR) {
+ 105 |     fi-&gt;writeopen++;
+ 106 |   }
+ 107 |   
+ 108 |   release(&amp;fi-&gt;lock);</pre></div>
+<div class='card'><h3>d-10 [S3/S3] <code>kernel/fs/fifo.c:203-206</code></h3><p><b>读被信号杀死返回 -1 而非 -ERESTARTSYS/EINTR</b></p><p>fiforead 在 killed(pr) 时返回裸 -1，而其他错误路径返回 -EBADF/-EAGAIN 等规范 errno；fifowrite 在 killed 时却返回 -EPIPE 并发送 SIGPIPE，两处被杀语义不一致，上层无法正确区分中断与管道错误。</p><pre> 193 |   acquire(&amp;fi-&gt;lock);
+ 194 |   
+ 195 |   // 检查是否为非阻塞模式且没有数据可读
+ 196 |   if ((f-&gt;f_flags &amp; O_NONBLOCK) &amp;&amp; fi-&gt;nread == fi-&gt;nwrite &amp;&amp; fi-&gt;writeopen &gt; 0) {
+ 197 |     release(&amp;fi-&gt;lock);
+ 198 |     return -EAGAIN;
+ 199 |   }
+ 200 |   
+ 201 |   // 等待有数据可读或写端关闭
+ 202 |   while(fi-&gt;nread == fi-&gt;nwrite &amp;&amp; fi-&gt;writeopen &gt; 0){
+ 203 |     if(killed(pr)){
+ 204 |       release(&amp;fi-&gt;lock);
+ 205 |       return -1;
+ 206 |     }
+ 207 |     
+ 208 |     // 非阻塞模式下不应该到这里，但为了安全起见再检查一次
+ 209 |     if (f-&gt;f_flags &amp; O_NONBLOCK) {
+ 210 |       release(&amp;fi-&gt;lock);
+ 211 |       return -EAGAIN;
+ 212 |     }
+ 213 |     
+ 214 |     sleep_on_chan(&amp;fi-&gt;nread, &amp;fi-&gt;lock);
+ 215 |   }
+ 216 |   </pre></div>
+<div class='card'><h3>d-11 [S3/S3] <code>kernel/fs/file.c:631-641</code></h3><p><b>filewrite 管道/FIFO 分支锁处理不一致</b></p><p>FD_PIPE 分支先 release f_lock 再 pipewrite 后 acquire；而 FD_FIFO 分支在持有 f_lock 情况下直接调用 fifowrite，未释放 VFS 锁，与 fileread 中 FIFO 释放锁的做法不一致，可能导致 fifowrite 内部再取锁死锁或阻塞持锁。</p><pre> 621 | 
+ 622 |     // 检查是否为只读的procfs文件
+ 623 |     if (f-&gt;f_type == FD_PROCFS)
+ 624 |     {
+ 625 |         return -EACCES; // 拒绝写入
+ 626 |     }
+ 627 | 
+ 628 |     // 获取文件锁，保护文件写入操作
+ 629 |     acquire(&amp;f-&gt;f_lock);
+ 630 | 
+ 631 |     if (f-&gt;f_type == FD_PIPE)
+ 632 |     {
+ 633 |         release(&amp;f-&gt;f_lock);
+ 634 |         ret = pipewrite(f-&gt;f_data.f_pipe, addr, n, f);
+ 635 |         acquire(&amp;f-&gt;f_lock);
+ 636 |     }
+ 637 |     else if (f-&gt;f_type == FD_FIFO)
+ 638 |     {
+ 639 |         // 调用 fifo.c 中的写入函数
+ 640 |         ret = fifowrite(f, 1, addr, n);
+ 641 |     }
+ 642 |     else if (f-&gt;f_type == FD_DEVICE)
+ 643 |     {
+ 644 |         if (f-&gt;f_major &lt; 0 || f-&gt;f_major &gt;= NDEV || !devsw[f-&gt;f_major].write)
+ 645 |         {
+ 646 |             release(&amp;f-&gt;f_lock);
+ 647 |             return -1;
+ 648 |         }
+ 649 | 
+ 650 |         ret = devsw[f-&gt;f_major].write(1, addr, n);
+ 651 |     }</pre></div>
+<div class='card'><h3>d-12 [S3/S3] <code>kernel/fs/fifo.c:293-294</code></h3><p><b>fifowrite 拷贝失败静默 break 返回部分字节</b></p><p>fifowrite 在 either_copyin 返回 -1 时仅 break 退出循环，最终返回已写入字节数 i；当 i==0 时返回 0 而非 -EFAULT，与 pipewrite 同样静默处理，但 FIFO 语义下用户地址无效应报错，调用方无法区分零字节成功与拷贝失败。</p><pre> 283 |         }
+ 284 |         return i;  // 已经写入了一些字节，返回已写入的字节数
+ 285 |       }
+ 286 |       
+ 287 |       // 阻塞模式：唤醒读者并等待
+ 288 |       wakeup(&amp;fi-&gt;nread);
+ 289 |       sleep_on_chan(&amp;fi-&gt;nwrite, &amp;fi-&gt;lock);
+ 290 |     } else {
+ 291 |       char ch;
+ 292 |       // 从用户空间读取一个字节
+ 293 |       if(either_copyin(&amp;ch, user_src, src + i, 1) == -1)
+ 294 |         break;
+ 295 |       // 写入FIFO
+ 296 |       fi-&gt;data[fi-&gt;nwrite++ % FIFO_SIZE] = ch;
+ 297 |       i++;
+ 298 |     }
+ 299 |   }
+ 300 |   
+ 301 |   wakeup(&amp;fi-&gt;nread);
+ 302 |   release(&amp;fi-&gt;lock);
+ 303 |   return i;
+ 304 | }</pre></div>
+<div class='card'><h3>d-13 [S3/S3] <code>kernel/fs/pipe.c:280-286</code></h3><p><b>piperead先自增nread再copyout失败丢字节</b></p><p>循环中先执行ch=pi-&gt;data[pi-&gt;nread++ % pi-&gt;size]自增nread，再copyout；若copyout失败break，该字节已从管道消费但未送达用户，造成数据丢失。应先copyout成功再推进nread。</p><pre> 270 |     }
+ 271 |     sleep_on_chan(&amp;pi-&gt;nread, &amp;pi-&gt;lock); //DOC: piperead-sleep
+ 272 |   }
+ 273 |   
+ 274 |   // 再次检查管道关闭状态：可能在睡眠期间写端被关闭
+ 275 |   if(pi-&gt;nread == pi-&gt;nwrite &amp;&amp; !pi-&gt;writeopen) {
+ 276 |     release(&amp;pi-&gt;lock);
+ 277 |     return 0; // EOF
+ 278 |   }
+ 279 |   
+ 280 |   for(i = 0; i &lt; n; i++){  //DOC: piperead-copy
+ 281 |     if(pi-&gt;nread == pi-&gt;nwrite)
+ 282 |       break;
+ 283 |     ch = pi-&gt;data[pi-&gt;nread++ % pi-&gt;size];
+ 284 |     if(copyout(pr-&gt;pagetable, addr + i, &amp;ch, 1) == -1)
+ 285 |       break;
+ 286 |   }
+ 287 |   wakeup(&amp;pi-&gt;nwrite);  //DOC: piperead-wakeup
+ 288 |   release(&amp;pi-&gt;lock);
+ 289 |   return i;
+ 290 | }</pre></div>
+<div class='card'><h3>d-14 [S2/S2] <code>kernel/fs/pipe.c:280-289</code></h3><p><b>piperead持自旋锁期间逐字节copyout用户内存</b></p><p>piperead在持有pi-&gt;lock时循环调用copyout写用户地址，若copyout触发缺页或睡眠将违反自旋锁约束；且copyout失败时已递增nread，数据被丢弃但返回i不含该字节，造成数据丢失。</p><pre> 270 |     }
+ 271 |     sleep_on_chan(&amp;pi-&gt;nread, &amp;pi-&gt;lock); //DOC: piperead-sleep
+ 272 |   }
+ 273 |   
+ 274 |   // 再次检查管道关闭状态：可能在睡眠期间写端被关闭
+ 275 |   if(pi-&gt;nread == pi-&gt;nwrite &amp;&amp; !pi-&gt;writeopen) {
+ 276 |     release(&amp;pi-&gt;lock);
+ 277 |     return 0; // EOF
+ 278 |   }
+ 279 |   
+ 280 |   for(i = 0; i &lt; n; i++){  //DOC: piperead-copy
+ 281 |     if(pi-&gt;nread == pi-&gt;nwrite)
+ 282 |       break;
+ 283 |     ch = pi-&gt;data[pi-&gt;nread++ % pi-&gt;size];
+ 284 |     if(copyout(pr-&gt;pagetable, addr + i, &amp;ch, 1) == -1)
+ 285 |       break;
+ 286 |   }
+ 287 |   wakeup(&amp;pi-&gt;nwrite);  //DOC: piperead-wakeup
+ 288 |   release(&amp;pi-&gt;lock);
+ 289 |   return i;
+ 290 | }</pre></div>
+<div class='card'><h3>d-15 [S3/S3] <code>kernel/fs/fifo.c:256-299</code></h3><p><b>写循环 killed 时误发 SIGPIPE 并返回 EPIPE</b></p><p>fifowrite 循环内 &#x27;readopen==0 || killed(pr)&#x27; 合并判断，进程被普通信号杀死时也执行 kill(pid,SIGPIPE) 并返回 -EPIPE，将中断错误误报为管道破裂，语义错误。</p><pre> 246 |   if (!f || f-&gt;f_type != FD_FIFO) {
+ 247 |     return -EBADF;
+ 248 |   }
+ 249 |   
+ 250 |   struct fifo* fi = f-&gt;f_data.f_fifo;
+ 251 |   if (!fi) return -EBADF;
+ 252 | 
+ 253 |   acquire(&amp;fi-&gt;lock);
+ 254 |   
+ 255 |   // 检查读端是否关闭
+ 256 |   if(fi-&gt;readopen == 0) {
+ 257 |     release(&amp;fi-&gt;lock);
+ 258 |     kill(myproc()-&gt;pid, SIGPIPE);
+ 259 |     return -EPIPE;
+ 260 |   }
+ 261 |   
+ 262 |   // 如果是非阻塞模式且缓冲区已满，立即返回EAGAIN
+ 263 |   if ((f-&gt;f_flags &amp; O_NONBLOCK) &amp;&amp; (fi-&gt;nwrite == fi-&gt;nread + FIFO_SIZE)) {
+ 264 |     release(&amp;fi-&gt;lock);
+ 265 |     return -EAGAIN;
+ 266 |   }
+ 267 |   
+ 268 |   while(i &lt; n){
+ 269 |     // 检查读端是否关闭或进程是否被杀死
+ 270 |     if(fi-&gt;readopen == 0 || killed(pr)){
+ 271 |       release(&amp;fi-&gt;lock);
+ 272 |       kill(myproc()-&gt;pid, SIGPIPE);
+ 273 |       return -EPIPE;
+ 274 |     }
+ 275 |     
+ 276 |     // 检查FIFO是否已满
+ 277 |     if(fi-&gt;nwrite == fi-&gt;nread + FIFO_SIZE){
+ 278 |       // 如果是非阻塞模式，返回EAGAIN
+ 279 |       if (f-&gt;f_flags &amp; O_NONBLOCK) {
+ 280 |         release(&amp;fi-&gt;lock);
+ 281 |         if (i == 0) {
+ 282 |           return -EAGAIN;  // 一个字节都没写入，返回EAGAIN
+ 283 |         }
+ 284 |         return i;  // 已经写入了一些字节，返回已写入的字节数
+ 285 |       }
+ 286 |       
+ 287 |       // 阻塞模式：唤醒读者并等待
+ 288 |       wakeup(&amp;fi-&gt;nread);
+ 289 |       sleep_on_chan(&amp;fi-&gt;nwrite, &amp;fi-&gt;lock);
+ 290 |     } else {
+ 291 |       char ch;
+ 292 |       // 从用户空间读取一个字节
+ 293 |       if(either_copyin(&amp;ch, user_src, src + i, 1) == -1)
+ 294 |         break;
+ 295 |       // 写入FIFO
+ 296 |       fi-&gt;data[fi-&gt;nwrite++ % FIFO_SIZE] = ch;
+ 297 |       i++;
+ 298 |     }
+ 299 |   }
+ 300 |   
+ 301 |   wakeup(&amp;fi-&gt;nread);
+ 302 |   release(&amp;fi-&gt;lock);
+ 303 |   return i;
+ 304 | }</pre></div>
+<div class='card'><h3>d-16 [S2/S2] <code>kernel/fs/file.c:629-641</code></h3><p><b>FIFO 写路径持 f_lock 调用 fifowrite 并睡眠</b></p><p>filewrite 对 FD_PIPE 先释放 f_lock 再调 pipewrite，但对 FD_FIFO 却保持 f-&gt;f_lock 直接调用 fifowrite；fifowrite 内部会 acquire(&amp;fi-&gt;lock) 并在满时 sleep_on_chan 睡眠，形成持文件锁睡眠的锁序，与 pipe 分支不一致，易与关闭/释放路径形成死锁或锁悬挂。</p><pre> 619 |     if (get_file_ops()-&gt;writable(f) == 0)
+ 620 |         return -1;
+ 621 | 
+ 622 |     // 检查是否为只读的procfs文件
+ 623 |     if (f-&gt;f_type == FD_PROCFS)
+ 624 |     {
+ 625 |         return -EACCES; // 拒绝写入
+ 626 |     }
+ 627 | 
+ 628 |     // 获取文件锁，保护文件写入操作
+ 629 |     acquire(&amp;f-&gt;f_lock);
+ 630 | 
+ 631 |     if (f-&gt;f_type == FD_PIPE)
+ 632 |     {
+ 633 |         release(&amp;f-&gt;f_lock);
+ 634 |         ret = pipewrite(f-&gt;f_data.f_pipe, addr, n, f);
+ 635 |         acquire(&amp;f-&gt;f_lock);
+ 636 |     }
+ 637 |     else if (f-&gt;f_type == FD_FIFO)
+ 638 |     {
+ 639 |         // 调用 fifo.c 中的写入函数
+ 640 |         ret = fifowrite(f, 1, addr, n);
+ 641 |     }
+ 642 |     else if (f-&gt;f_type == FD_DEVICE)
+ 643 |     {
+ 644 |         if (f-&gt;f_major &lt; 0 || f-&gt;f_major &gt;= NDEV || !devsw[f-&gt;f_major].write)
+ 645 |         {
+ 646 |             release(&amp;f-&gt;f_lock);
+ 647 |             return -1;
+ 648 |         }
+ 649 | 
+ 650 |         ret = devsw[f-&gt;f_major].write(1, addr, n);
+ 651 |     }</pre></div>
+<div class='card'><h3>d-17 [S2/S2] <code>kernel/fs/fifo.c:218-224</code></h3><p><b>持 fi-&gt;lock 自旋锁期间执行 either_copyout 用户态拷贝</b></p><p>fiforead 在持有 fi-&gt;lock 自旋锁的循环内调用 either_copyout 向用户地址写，可能触发缺页/睡眠；fifowrite 同样在持锁循环内 either_copyin。持自旋锁期间访问用户内存是内核崩溃/死锁风险。</p><pre> 208 |     // 非阻塞模式下不应该到这里，但为了安全起见再检查一次
+ 209 |     if (f-&gt;f_flags &amp; O_NONBLOCK) {
+ 210 |       release(&amp;fi-&gt;lock);
+ 211 |       return -EAGAIN;
+ 212 |     }
+ 213 |     
+ 214 |     sleep_on_chan(&amp;fi-&gt;nread, &amp;fi-&gt;lock);
+ 215 |   }
+ 216 |   
+ 217 |   // 读取数据
+ 218 |   for(i = 0; i &lt; n; i++){
+ 219 |     if(fi-&gt;nread == fi-&gt;nwrite)
+ 220 |       break;
+ 221 |     ch = fi-&gt;data[fi-&gt;nread++ % FIFO_SIZE];
+ 222 |     if(either_copyout(user_dst, dst + i, &amp;ch, 1) == -1)
+ 223 |       break;
+ 224 |   }
+ 225 |   
+ 226 |   wakeup(&amp;fi-&gt;nwrite);
+ 227 |   release(&amp;fi-&gt;lock);
+ 228 |   return i;
+ 229 | }
+ 230 | 
+ 231 | /**
+ 232 |  * @brief FIFO设备写入函数
+ 233 |  * 
+ 234 |  * @param f 文件结构体指针</pre></div>
+<div class='card'><h3>d-18 [S3/S3] <code>kernel/fs/file.c:226-239</code></h3><p><b>VFAT 分支复用 ext4 关闭/删除接口且注释自认未实现</b></p><p>fileclose 对 VFAT 类型文件直接调用 vfs_ext4_is_dir/vfs_ext4_dirclose/vfs_ext4_fclose/vfs_ext4_rm，注释『测例好像哪怕挂载了vfat，也是用ext4来读写的』表明 VFAT 后端未真正实现，仅借道 ext4 接口；这与同级 EXT4 分支行为一致但语义上 VFAT 文件系统操作被硬编码为 ext4 路径，属跨层契约背离，可能导致 VFAT 挂载下删除/关闭作用于错误后端。</p><pre> 216 |             {
+ 217 |                 // 检查文件的链接数
+ 218 |                 struct kstat st;
+ 219 |                 if (vfs_ext4_stat(ff.f_path, &amp;st) == 0 &amp;&amp; st.st_nlink &lt;= 1)
+ 220 |                 {
+ 221 |                     DEBUG_LOG_LEVEL(LOG_DEBUG, &quot;[O_TMPFILE] Removing tmpfile: %s\n&quot;, ff.f_path);
+ 222 |                     vfs_ext4_rm(ff.f_path);
+ 223 |                 }
+ 224 |             }
+ 225 |         }
+ 226 |         else if (ff.f_data.f_vnode.fs-&gt;type == VFAT)
+ 227 |         {
+ 228 |             // panic(&quot;我还没写(๑&gt;؂&lt;๑)\n&quot;);
+ 229 |             /* @todo 测例好像哪怕挂载了vfat，也是用ext4来读写的 */
+ 230 |             if (vfs_ext4_is_dir(ff.f_path) == 0)
+ 231 |                 vfs_ext4_dirclose(&amp;ff);
+ 232 |             else
+ 233 |                 vfs_ext4_fclose(&amp;ff);
+ 234 |             if (ff.removed)
+ 235 |             {
+ 236 |                 vfs_ext4_rm(ff.f_path);
+ 237 |                 ff.removed = 0;
+ 238 |             }
+ 239 |         }
+ 240 |         else
+ 241 |             panic(&quot;fileclose: %s unknown filesystem type!&quot;, ff.f_path);
+ 242 |     }
+ 243 |     else if (ff.f_type == FD_BUSYBOX)
+ 244 |     {
+ 245 | #if DEBUG
+ 246 |         LOG_LEVEL(LOG_DEBUG, &quot;close file or dir %s for busybox\n&quot;, ff.f_path);
+ 247 | #endif
+ 248 |     }
+ 249 |     else if (ff.f_type == FD_SOCKET)</pre></div>
+<div class='card'><h3>d-19 [S3/S3] <code>kernel/fs/pipe.c:139-216</code></h3><p><b>pipeset_size环形缓冲区复制与索引重算错误</b></p><p>复制时用(pi-&gt;nread+i)%pi-&gt;size取旧数据，但随后无条件将nread置0、nwrite置data_size，丢弃了原环形偏移；且当data_size&gt;size时先改nread再按新nread取旧数据，索引错位导致复制内容错误或读到未初始化区。</p><pre> 129 |   while(i &lt; n)
+ 130 |   {
+ 131 |     /* 已经不让读/线程已经死掉了 */
+ 132 |     if(pi-&gt;readopen == 0 || killed(pr))
+ 133 |     {
+ 134 |       release(&amp;pi-&gt;lock);
+ 135 |       kill(myproc()-&gt;pid,SIGPIPE);
+ 136 |       return -EPIPE;
+ 137 |     }
+ 138 |     /* 满了 */
+ 139 |     if(pi-&gt;nwrite == pi-&gt;nread + pi-&gt;size){ //DOC: pipewrite-full
+ 140 |       // 检查非阻塞模式
+ 141 |       int nonblock = (f &amp;&amp; (f-&gt;f_flags &amp; O_NONBLOCK));
+ 142 |       if(nonblock) {
+ 143 |         release(&amp;pi-&gt;lock);
+ 144 |         if (i == 0) {
+ 145 |           return -EAGAIN;  // 一个字节都没写入，返回EAGAIN
+ 146 |         }
+ 147 |         return i;  // 已经写入了一些字节，返回已写入的字节数
+ 148 |       }
+ 149 |       wakeup(&amp;pi-&gt;nread);
+ 150 |       sleep_on_chan(&amp;pi-&gt;nwrite, &amp;pi-&gt;lock);
+ 151 |     } else {
+ 152 |       char ch;
+ 153 |       /* 用户地址无效 */
+ 154 |       if(copyin(pr-&gt;pagetable, &amp;ch, addr + i, 1) == -1)
+ 155 |         break;
+ 156 |       /* 写入1 byte的数据 */
+ 157 |       pi-&gt;data[pi-&gt;nwrite++ % pi-&gt;size] = ch;
+ 158 |       i++;
+ 159 |     }
+ 160 |   }
+ 161 |   wakeup(&amp;pi-&gt;nread);
+ 162 |   release(&amp;pi-&gt;lock);
+ 163 | 
+ 164 |   return i;
+ 165 | }
+ 166 | 
+ 167 | /**
+ 168 |  * @brief 设置管道缓冲区大小
+ 169 |  * 
+ 170 |  * @param pi 管道
+ 171 |  * @param size 新的缓冲区大小
+ 172 |  * @return int 成功返回0，失败返回-1
+ 173 |  */
+ 174 | int
+ 175 | pipeset_size(struct pipe *pi, uint size)
+ 176 | {
+ 177 |   if(size == 0)
+ 178 |     return -1;
+ 179 |   
+ 180 |   acquire(&amp;pi-&gt;lock);
+ 181 |   
+ 182 |   // 如果新大小与当前大小相同，直接返回
+ 183 |   if(pi-&gt;size == size) {
+ 184 |     release(&amp;pi-&gt;lock);
+ 185 |     return 0;
+ 186 |   }
+ 187 |   
+ 188 |   // 分配新的缓冲区
+ 189 |   char *new_data = (char*)kalloc();
+ 190 |   if(new_data == 0) {
+ 191 |     release(&amp;pi-&gt;lock);
+ 192 |     return -1;
+ 193 |   }
+ 194 |   // 清空新缓冲区
+ 195 |   memset(new_data, 0, size);
+ 196 |   
+ 197 |   // 复制现有数据到新缓冲区
+ 198 |   uint data_size = 0;
+ 199 |   if(pi-&gt;nwrite &gt; pi-&gt;nread) {
+ 200 |     data_size = pi-&gt;nwrite - pi-&gt;nread;
+ 201 |     if(data_size &gt; size) {
+ 202 |       // 如果新缓冲区太小，只保留最后的数据
+ 203 |       data_size = size;
+ 204 |       pi-&gt;nread = pi-&gt;nwrite - size;
+ 205 |     }
+ 206 |     for(uint i = 0; i &lt; data_size; i++) {
+ 207 |       new_data[i] = pi-&gt;data[(pi-&gt;nread + i) % pi-&gt;size];
+ 208 |     }
+ 209 |   }
+ 210 |   
+ 211 |   // 释放旧缓冲区并更新管道
+ 212 |   kfree(pi-&gt;data);
+ 213 |   pi-&gt;data = new_data;
+ 214 |   pi-&gt;size = size;
+ 215 |   pi-&gt;nread = 0;
+ 216 |   pi-&gt;nwrite = data_size;
+ 217 |   
+ 218 |   release(&amp;pi-&gt;lock);
+ 219 |   return 0;
+ 220 | }
+ 221 | 
+ 222 | /**
+ 223 |  * @brief 获取管道缓冲区大小
+ 224 |  * 
+ 225 |  * @param pi 管道
+ 226 |  * @return uint 管道缓冲区大小</pre></div>
+<div class='card'><h3>d-20 [S3/S3] <code>kernel/thread.c:170-190</code></h3><p><b>取消检查未校验 cancel_type 直接置退出标志</b></p><p>thread_check_cancellation 在 thread_should_cancel 为真时无条件设置 should_exit=1 与 exit_value=PTHREAD_CANCELED，未检查 t-&gt;cancel_type 是否为 ASYNCHRONOUS，也未在 DEFERRED 模式下等待到取消点。该实现使取消类型字段形同虚设，可能导致线程在非预期位置被终止。</p><pre> 160 |     
+ 161 |     return should_cancel;
+ 162 | }
+ 163 | 
+ 164 | /**
+ 165 |  * @brief 在关键点检查线程取消状态
+ 166 |  * 这个函数应该在系统调用、信号处理等关键点被调用
+ 167 |  * @param t 目标线程
+ 168 |  * @return 1表示线程应该退出，0表示继续执行
+ 169 |  */
+ 170 | int thread_check_cancellation(thread_t *t)
+ 171 | {
+ 172 |     if (!t) return 0;
+ 173 |     
+ 174 |     // 检查是否有取消请求
+ 175 |     if (thread_should_cancel(t))
+ 176 |     {
+ 177 |         DEBUG_LOG_LEVEL(LOG_DEBUG, &quot;thread_check_cancellation: 线程 %d 被取消\n&quot;, t-&gt;tid);
+ 178 |         
+ 179 |         // +++ 关键修复：设置线程退出标志 +++
+ 180 |         acquire(&amp;t-&gt;lock);
+ 181 |         t-&gt;should_exit = 1;
+ 182 |         t-&gt;exit_value = (void*)PTHREAD_CANCELED;
+ 183 |         t-&gt;exit_status = PTHREAD_CANCELED;
+ 184 |         release(&amp;t-&gt;lock);
+ 185 |         
+ 186 |         return 1; // 表示线程应该退出
+ 187 |     }
+ 188 |     
+ 189 |     return 0; // 表示继续执行
+ 190 | }</pre></div>
+<div class='card'><h3>d-21 [S3/S3] <code>kernel/fs/fifo.c:118-147</code></h3><p><b>FIFO 槽位清理与锁序存在竞态及残留数据未清</b></p><p>fifo_close 在持有 fi-&gt;lock 时再 acquire fifo_table_lock，而 find_or_create_fifo 先持 fifo_table_lock 再 initlock/返回后由 fifo_open 取 fi-&gt;lock，形成潜在锁序反转；且清理时未重置 nread/nwrite/data，槽位复用后残留旧数据可能被读出。</p><pre> 108 |   release(&amp;fi-&gt;lock);
+ 109 |   return fi;
+ 110 | }
+ 111 | 
+ 112 | /**
+ 113 |  * @brief 关闭 FIFO，类似于 pipeclose
+ 114 |  * 
+ 115 |  * @param fi FIFO 指针
+ 116 |  * @param flags 文件打开时的标志
+ 117 |  */
+ 118 | void fifo_close(struct fifo* fi, int flags) {
+ 119 |   if (!fi) return;
+ 120 |   
+ 121 |   acquire(&amp;fi-&gt;lock);
+ 122 |   
+ 123 |   int access_mode = flags &amp; O_ACCMODE;
+ 124 |   
+ 125 |   if (access_mode == O_RDONLY || access_mode == O_RDWR) {
+ 126 |     if (fi-&gt;readopen &gt; 0) {
+ 127 |       fi-&gt;readopen--;
+ 128 |       wakeup(&amp;fi-&gt;nwrite); // 唤醒等待的写者
+ 129 |     }
+ 130 |   }
+ 131 |   if (access_mode == O_WRONLY || access_mode == O_RDWR) {
+ 132 |     if (fi-&gt;writeopen &gt; 0) {
+ 133 |       fi-&gt;writeopen--;
+ 134 |       wakeup(&amp;fi-&gt;nread); // 唤醒等待的读者
+ 135 |     }
+ 136 |   }
+ 137 |   
+ 138 |   // 如果没有读者和写者了，清理这个 FIFO
+ 139 |   if (fi-&gt;readopen == 0 &amp;&amp; fi-&gt;writeopen == 0) {
+ 140 |     acquire(&amp;fifo_table_lock);
+ 141 |     fi-&gt;in_use = 0;
+ 142 |     memset(fi-&gt;path, 0, sizeof(fi-&gt;path));
+ 143 |     release(&amp;fifo_table_lock);
+ 144 |   }
+ 145 |   
+ 146 |   release(&amp;fi-&gt;lock);
+ 147 | }
+ 148 | 
+ 149 | /**
+ 150 |  * @brief 检查指定路径的 FIFO 是否有读者
+ 151 |  * 
+ 152 |  * @param path FIFO 文件路径
+ 153 |  * @return int 1表示有读者，0表示没有读者
+ 154 |  */
+ 155 | int is_fifo_readopen_by_path(const char* path) {
+ 156 |   acquire(&amp;fifo_table_lock);
+ 157 |   </pre></div>
+<div class='card'><h3>d-22 [S2/S2] <code>kernel/fs/file.c:1032-1039</code></h3><p><b>readlink 后按 link_size 写 target_path 可能越界</b></p><p>ext4_readlink 将链接目标写入 target_path 并回填 link_size，随后直接执行 target_path[link_size]=&#x27;\0&#x27;，未校验 link_size &lt; sizeof(target_path)。若链接目标长度达到或超过 MAXPATH，将发生栈上越界写；且未检查 ext4_readlink 返回值，失败时 link_size 可能未初始化。</p><pre>1022 |             {
+1023 |                 DEBUG_LOG_LEVEL(LOG_DEBUG, &quot;O_NOFOLLOW: symlink detected, returning ELOOP\n&quot;);
+1024 |                 return -ELOOP;
+1025 |             }
+1026 |         }
+1027 |         /* 检查 O_CREAT | O_EXCL 组合 */
+1028 |         // if ((flags &amp; O_CREAT) &amp;&amp; (flags &amp; O_EXCL))
+1029 |         // {
+1030 |         //     return -EEXIST;
+1031 |         // }
+1032 |         if (S_ISLNK(st-&gt;st_mode))
+1033 |         {
+1034 |             char target_path[MAXPATH];
+1035 |             size_t link_size = 0;
+1036 |             ext4_readlink(path, target_path, sizeof(target_path), &amp;link_size);
+1037 |             target_path[link_size] = &#x27;\0&#x27;; // 确保字符串以 null 结尾
+1038 |             vfs_ext4_stat(target_path, st);
+1039 |         }
+1040 |         /* 检查 O_DIRECTORY 标志 */
+1041 |         if (flags &amp; O_DIRECTORY)
+1042 |         {
+1043 |             DEBUG_LOG_LEVEL(LOG_DEBUG, &quot;O_DIRECTORY flag detected, st_mode=0x%x, S_ISDIR=%d\n&quot;, st-&gt;st_mode, S_ISDIR(st-&gt;st_mode));
+1044 |             if (!S_ISDIR(st-&gt;st_mode))
+1045 |             {
+1046 |                 return -ENOTDIR;
+1047 |             }
+1048 |         }
+1049 |         /* 检查是否尝试写入目录 */</pre></div>
+<div class='card'><h3>d-23 [S3/S3] <code>kernel/fs/file.c:698-711</code></h3><p><b>filewrite部分写失败返回-EINVAL而非已写字节数</b></p><p>filewrite循环中若vfs_ext4_write返回值r!=n1则break，最终ret=(i==n?n:-EINVAL)，丢弃已成功写入的i字节并返回-EINVAL，违背POSIX部分写应返回已写字节数的语义，调用方可能误判为完全失败。</p><pre> 688 |             {
+ 689 |                 /* @todo 测例好像哪怕挂载了vfat，也是用ext4来读写的 */
+ 690 |                 r = vfs_ext4_write(f, 1, addr + i, n1);
+ 691 |                 // panic(&quot;我还没写(๑&gt;؂&lt;๑)\n&quot;);
+ 692 |             }
+ 693 |             else
+ 694 |             {
+ 695 |                 release(&amp;f-&gt;f_lock);
+ 696 |                 panic(&quot;filewrite: unknown file type&quot;);
+ 697 |             }
+ 698 |             if (r != n1)
+ 699 |             {
+ 700 |                 // error from writei
+ 701 |                 break;
+ 702 |             }
+ 703 |             i += r;
+ 704 |         }
+ 705 |         ret = (i == n ? n : -EINVAL);
+ 706 |     }
+ 707 |     else
+ 708 |     {
+ 709 |         release(&amp;f-&gt;f_lock);
+ 710 |         panic(&quot;filewrite&quot;);
+ 711 |     }
+ 712 | 
+ 713 |     // 释放文件锁
+ 714 |     release(&amp;f-&gt;f_lock);
+ 715 |     return ret;
+ 716 | }
+ 717 | 
+ 718 | /**
+ 719 |  * @brief 文件是否可读
+ 720 |  *
+ 721 |  * @param f</pre></div>
+<div class='card'><h3>d-24 [S3/S3] <code>kernel/fs/file.c:1163-1200</code></h3><p><b>check_parent_path 以路径尾斜杠/O_DIRECTORY 判断目录不可靠</b></p><p>check_parent_path 对非 AT_FDCWD 的 fd 仅检查 f_type==FD_REG，再以 f_path 是否以 &#x27;/&#x27; 结尾或 f_flags 是否含 O_DIRECTORY 判断目录；普通文件路径以 &#x27;/&#x27; 结尾或误设 O_DIRECTORY 时会被当作目录，而真正以 O_DIRECTORY 打开的目录若 f_type 非 FD_REG 又直接返回 ENOTDIR，语义矛盾。</p><pre>1153 |         component_len = path_ptr - component_start;
+1154 | 
+1155 |         if (component_len &gt; NAME_MAX)
+1156 |         {
+1157 |             return -ENAMETOOLONG;
+1158 |         }
+1159 |     }
+1160 |     return 0;
+1161 | }
+1162 | 
+1163 | int check_parent_path(int fd)
+1164 | {
+1165 |     proc_t *p = myproc();
+1166 |     if (fd != AT_FDCWD &amp;&amp; (fd &lt; 0 || fd &gt;= NOFILE))
+1167 |         return -EBADF;
+1168 |     /* 如果fd不是AT_FDCWD，需要验证fd是否为有效的目录文件描述符 */
+1169 |     if (fd != AT_FDCWD)
+1170 |     {
+1171 |         if (p-&gt;ofile[fd] == NULL)
+1172 |         {
+1173 |             return -EBADF;
+1174 |         }
+1175 |         /*
+1176 |          * 简单检查：如果文件路径以&#x27;/&#x27;结尾，通常是目录；
+1177 |          * 或者检查文件是否是用O_DIRECTORY标志打开的
+1178 |          */
+1179 |         struct file *dir_file = p-&gt;ofile[fd];
+1180 |         /* 如果不是正常的文件系统文件，直接返回ENOTDIR */
+1181 |         if (dir_file-&gt;f_type != FD_REG)
+1182 |         {
+1183 |             return -ENOTDIR;
+1184 |         }
+1185 |         /* 检查文件路径是否表明这是一个目录 */
+1186 |         int path_len = strlen(dir_file-&gt;f_path);
+1187 |         if (path_len == 0 || dir_file-&gt;f_path[path_len - 1] != &#x27;/&#x27;)
+1188 |         {
+1189 |             /*
+1190 |              * 路径不以&#x27;/&#x27;结尾，可能不是目录，需要进一步检查
+1191 |              * 这里可以通过文件的打开标志来判断
+1192 |              */
+1193 |             if (!(dir_file-&gt;f_flags &amp; O_DIRECTORY))
+1194 |             {
+1195 |                 return -ENOTDIR;
+1196 |             }
+1197 |         }
+1198 |     }
+1199 |     return 0;
+1200 | }</pre></div>
+<div class='card'><h3>d-25 [S3/S3] <code>kernel/fs/pipe.c:198-216</code></h3><p><b>pipeset_size环形数据复制与nread重定位逻辑错误</b></p><p>复制循环使用已被修改的pi-&gt;nread作为源偏移：当data_size&gt;size时先置pi-&gt;nread=nwrite-size，随后new_data[i]=pi-&gt;data[(pi-&gt;nread+i)%pi-&gt;size]从新nread起读，但旧缓冲区有效数据起点应为原nread，导致复制内容错位；且复制后无条件pi-&gt;nread=0，丢弃了原nread语义。</p><pre> 188 |   // 分配新的缓冲区
+ 189 |   char *new_data = (char*)kalloc();
+ 190 |   if(new_data == 0) {
+ 191 |     release(&amp;pi-&gt;lock);
+ 192 |     return -1;
+ 193 |   }
+ 194 |   // 清空新缓冲区
+ 195 |   memset(new_data, 0, size);
+ 196 |   
+ 197 |   // 复制现有数据到新缓冲区
+ 198 |   uint data_size = 0;
+ 199 |   if(pi-&gt;nwrite &gt; pi-&gt;nread) {
+ 200 |     data_size = pi-&gt;nwrite - pi-&gt;nread;
+ 201 |     if(data_size &gt; size) {
+ 202 |       // 如果新缓冲区太小，只保留最后的数据
+ 203 |       data_size = size;
+ 204 |       pi-&gt;nread = pi-&gt;nwrite - size;
+ 205 |     }
+ 206 |     for(uint i = 0; i &lt; data_size; i++) {
+ 207 |       new_data[i] = pi-&gt;data[(pi-&gt;nread + i) % pi-&gt;size];
+ 208 |     }
+ 209 |   }
+ 210 |   
+ 211 |   // 释放旧缓冲区并更新管道
+ 212 |   kfree(pi-&gt;data);
+ 213 |   pi-&gt;data = new_data;
+ 214 |   pi-&gt;size = size;
+ 215 |   pi-&gt;nread = 0;
+ 216 |   pi-&gt;nwrite = data_size;
+ 217 |   
+ 218 |   release(&amp;pi-&gt;lock);
+ 219 |   return 0;
+ 220 | }
+ 221 | 
+ 222 | /**
+ 223 |  * @brief 获取管道缓冲区大小
+ 224 |  * 
+ 225 |  * @param pi 管道
+ 226 |  * @return uint 管道缓冲区大小</pre></div>
+<div class='card'><h3>d-26 [S3/S3] <code>kernel/fs/file.c:129-142</code></h3><p><b>fdalloc2忽略进程rlimit_cur上限</b></p><p>fdalloc仅遍历到myproc()-&gt;ofn.rlim_cur限制fd数量，而fdalloc2从begin遍历到NOFILE，未检查ofn.rlim_cur，同级实现间对RLIMIT_NOFILE语义不一致，可分配超出软限制的fd。</p><pre> 119 |     {
+ 120 |         if (p-&gt;ofile[fd] == 0)
+ 121 |         {
+ 122 |             p-&gt;ofile[fd] = f;
+ 123 |             return fd;
+ 124 |         }
+ 125 |     }
+ 126 |     return -1;
+ 127 | }
+ 128 | 
+ 129 | int fdalloc2(struct file *f, int begin)
+ 130 | {
+ 131 |     int fd;
+ 132 |     proc_t *p = myproc();
+ 133 |     for (fd = begin; fd &lt; NOFILE; fd++)
+ 134 |     {
+ 135 |         if (p-&gt;ofile[fd] == 0)
+ 136 |         {
+ 137 |             p-&gt;ofile[fd] = f;
+ 138 |             return fd;
+ 139 |         }
+ 140 |     }
+ 141 |     return -1;
+ 142 | };
+ 143 | 
+ 144 | /**
+ 145 |  * @brief 增加文件描述符的引用计数
+ 146 |  *
+ 147 |  * Increment ref count for file f.
+ 148 |  *
+ 149 |  * @param f
+ 150 |  * @return struct file*
+ 151 |  */
+ 152 | struct file *</pre></div>
+<div class='card'><h3>d-27 [S2/S2] <code>kernel/fs/fifo.c:118-147</code></h3><p><b>fifo_close 持 fi-&gt;lock 再取 fifo_table_lock 与创建路径锁序相反</b></p><p>find_or_create_fifo 在持有 fifo_table_lock 时对槽位调用 initlock 并返回，而 fifo_close 在持有 fi-&gt;lock 时再 acquire(&amp;fifo_table_lock) 并写 fi-&gt;in_use/path。两条路径对同一槽位形成相反锁序，多核并发 open/close 可死锁；且 in_use 清零与 find_or_create 复用槽位存在竞态。</p><pre> 108 |   release(&amp;fi-&gt;lock);
+ 109 |   return fi;
+ 110 | }
+ 111 | 
+ 112 | /**
+ 113 |  * @brief 关闭 FIFO，类似于 pipeclose
+ 114 |  * 
+ 115 |  * @param fi FIFO 指针
+ 116 |  * @param flags 文件打开时的标志
+ 117 |  */
+ 118 | void fifo_close(struct fifo* fi, int flags) {
+ 119 |   if (!fi) return;
+ 120 |   
+ 121 |   acquire(&amp;fi-&gt;lock);
+ 122 |   
+ 123 |   int access_mode = flags &amp; O_ACCMODE;
+ 124 |   
+ 125 |   if (access_mode == O_RDONLY || access_mode == O_RDWR) {
+ 126 |     if (fi-&gt;readopen &gt; 0) {
+ 127 |       fi-&gt;readopen--;
+ 128 |       wakeup(&amp;fi-&gt;nwrite); // 唤醒等待的写者
+ 129 |     }
+ 130 |   }
+ 131 |   if (access_mode == O_WRONLY || access_mode == O_RDWR) {
+ 132 |     if (fi-&gt;writeopen &gt; 0) {
+ 133 |       fi-&gt;writeopen--;
+ 134 |       wakeup(&amp;fi-&gt;nread); // 唤醒等待的读者
+ 135 |     }
+ 136 |   }
+ 137 |   
+ 138 |   // 如果没有读者和写者了，清理这个 FIFO
+ 139 |   if (fi-&gt;readopen == 0 &amp;&amp; fi-&gt;writeopen == 0) {
+ 140 |     acquire(&amp;fifo_table_lock);
+ 141 |     fi-&gt;in_use = 0;
+ 142 |     memset(fi-&gt;path, 0, sizeof(fi-&gt;path));
+ 143 |     release(&amp;fifo_table_lock);
+ 144 |   }
+ 145 |   
+ 146 |   release(&amp;fi-&gt;lock);
+ 147 | }
+ 148 | 
+ 149 | /**
+ 150 |  * @brief 检查指定路径的 FIFO 是否有读者
+ 151 |  * 
+ 152 |  * @param path FIFO 文件路径
+ 153 |  * @return int 1表示有读者，0表示没有读者
+ 154 |  */
+ 155 | int is_fifo_readopen_by_path(const char* path) {
+ 156 |   acquire(&amp;fifo_table_lock);
+ 157 |   </pre></div>
+<div class='card'><h3>d-28 [S3/S3] <code>kernel/fs/fifo.c:203-224</code></h3><p><b>fiforead 被杀死时返回 -1 而非 -EINTR</b></p><p>fiforead 在 killed(pr) 时 release 锁后返回 -1，而其他错误路径返回 -EBADF/-EAGAIN 等负 errno。返回裸 -1 与 Linux 语义（-EINTR）背离，调用方可能误判为成功读取 0 字节或错误码不一致。</p><pre> 193 |   acquire(&amp;fi-&gt;lock);
+ 194 |   
+ 195 |   // 检查是否为非阻塞模式且没有数据可读
+ 196 |   if ((f-&gt;f_flags &amp; O_NONBLOCK) &amp;&amp; fi-&gt;nread == fi-&gt;nwrite &amp;&amp; fi-&gt;writeopen &gt; 0) {
+ 197 |     release(&amp;fi-&gt;lock);
+ 198 |     return -EAGAIN;
+ 199 |   }
+ 200 |   
+ 201 |   // 等待有数据可读或写端关闭
+ 202 |   while(fi-&gt;nread == fi-&gt;nwrite &amp;&amp; fi-&gt;writeopen &gt; 0){
+ 203 |     if(killed(pr)){
+ 204 |       release(&amp;fi-&gt;lock);
+ 205 |       return -1;
+ 206 |     }
+ 207 |     
+ 208 |     // 非阻塞模式下不应该到这里，但为了安全起见再检查一次
+ 209 |     if (f-&gt;f_flags &amp; O_NONBLOCK) {
+ 210 |       release(&amp;fi-&gt;lock);
+ 211 |       return -EAGAIN;
+ 212 |     }
+ 213 |     
+ 214 |     sleep_on_chan(&amp;fi-&gt;nread, &amp;fi-&gt;lock);
+ 215 |   }
+ 216 |   
+ 217 |   // 读取数据
+ 218 |   for(i = 0; i &lt; n; i++){
+ 219 |     if(fi-&gt;nread == fi-&gt;nwrite)
+ 220 |       break;
+ 221 |     ch = fi-&gt;data[fi-&gt;nread++ % FIFO_SIZE];
+ 222 |     if(either_copyout(user_dst, dst + i, &amp;ch, 1) == -1)
+ 223 |       break;
+ 224 |   }
+ 225 |   
+ 226 |   wakeup(&amp;fi-&gt;nwrite);
+ 227 |   release(&amp;fi-&gt;lock);
+ 228 |   return i;
+ 229 | }
+ 230 | 
+ 231 | /**
+ 232 |  * @brief FIFO设备写入函数
+ 233 |  * 
+ 234 |  * @param f 文件结构体指针</pre></div>
+<div class='card'><h3>d-29 [S3/S3] <code>kernel/fs/vfs_vfat.c:87-99</code></h3><p><b>vfat_blockdev_read 忽略 bdev 参数且未校验 blk_cnt 越界</b></p><p>vfat_blockdev_read/write 均忽略传入的 bdev 参数，硬编码 `bread(0, ...)`/`bget(0, ...)` 固定设备 0；且按 blk_cnt 循环 memmove 到调用方 buf，未校验 buf 容量与 blk_cnt 匹配，若上层传入不足缓冲区将造成越界写。</p><pre>  77 | 
+  78 | /**
+  79 |  * @brief 读取物理块设备上的数据
+  80 |  * @todo 根据真正的设备编号读写
+  81 |  * @param bdev 物理块设备
+  82 |  * @param buf 
+  83 |  * @param blk_id 
+  84 |  * @param blk_cnt 
+  85 |  * @return int 状态码，成功返回0
+  86 |  */
+  87 | int 
+  88 | vfat_blockdev_read (int bdev, void *buf, uint64_t blk_id, uint32_t blk_cnt) 
+  89 | {
+  90 |     uint64 buf_ptr = (uint64)buf;
+  91 |     for(int i = 0; i &lt; blk_cnt; i++) 
+  92 |     {
+  93 |         struct buf *b = bread(0, blk_id + i);
+  94 |         memmove((void*)buf_ptr, b-&gt;data, BSIZE);
+  95 |         buf_ptr += BSIZE;
+  96 |         brelse(b);
+  97 |     }
+  98 |     return EOK;
+  99 | }
+ 100 | 
+ 101 | /**
+ 102 |  * @brief 写到物理块设备上
+ 103 |  * @todo 根据真正的设备编号读写
+ 104 |  * @param bdev 
+ 105 |  * @param buf 
+ 106 |  * @param blk_id 
+ 107 |  * @param blk_cnt 
+ 108 |  * @return int 状态码，成功返回0
+ 109 |  */</pre></div>
+<div class='card'><h3>r4-01 [S3/S3] <code>kernel/fs/file.c:1067-1122</code></h3><p><b>vfs_tmpfile使用静态计数器且未链接文件即返回fd</b></p><p>vfs_tmpfile 用 static int tmpfile_counter 生成路径，多核并发下 ++tmpfile_counter 无锁保护存在数据竞争，可能生成重复临时路径；且创建后未将文件链接到目录（O_TMPFILE 语义应为无目录项的匿名文件），而是以普通路径创建并标记 f_tmpfile=1，若进程退出前未 linkat 则文件残留在目录中，与 O_TMPFILE 语义背离。</p><pre>1055 |                 return -EISDIR;
+1056 |             }
+1057 |             /* 检查 O_CREAT + 目录的情况 */
+1058 |             if (flags &amp; O_CREAT)
+1059 |             {
+1060 |                 return -EISDIR;
+1061 |             }
+1062 |         }
+1063 |     }
+1064 |     return 0;
+1065 | }
+1066 | 
+1067 | int vfs_tmpfile(const char *absolute_path, int flags, uint16 mode)
+1068 | {
+1069 |     /* O_TMPFILE 要求目标路径必须是目录 */
+1070 |     struct kstat dir_st;
+1071 |     if (vfs_ext4_stat(absolute_path, &amp;dir_st) != 0 || !S_ISDIR(dir_st.st_mode))
+1072 |     {
+1073 |         return -ENOTDIR;
+1074 |     }
+1075 | 
+1076 |     /* 检查目录权限 */
+1077 |     if (!check_file_access(&amp;dir_st, W_OK))
+1078 |     {
+1079 |         return -EACCES;
+1080 |     }
+1081 | 
+1082 |     /* 生成唯一的临时文件路径 */
+1083 |     char temp_path[MAXPATH];
+1084 |     static int tmpfile_counter = 0;
+1085 |     timeval_t tv = timer_get_time();
+1086 |     snprintf(temp_path, sizeof(temp_path), &quot;%s/.tmp_%d_%d_%lu&quot;,
+1087 |              absolute_path, myproc()-&gt;pid, ++tmpfile_counter, tv.sec * 1000000 + tv.usec);
+1088 | 
+1089 |     /* 检查生成的临时文件路径长度 */
+1090 |     if (strlen(temp_path) &gt;= MAXPATH)
+1091 |     {
+1092 |         return -ENAMETOOLONG;
+1093 |     }
+1094 | 
+1095 |     struct file *f = filealloc();
+1096 |     if (!f)
+1097 |         return -ENFILE;
+1098 | 
+1099 |     int newfd = fdalloc(f);
+1100 |     if (newfd &lt; 0)
+1101 |     {
+1102 |         f-&gt;f_count = 0;
+1103 |         return -EMFILE;
+1104 |     }
+1105 | 
+1106 |     f-&gt;f_flags = flags;
+1107 |     f-&gt;f_mode = (mode &amp; ~myproc()-&gt;umask) &amp; 07777;
+1108 |     strcpy(f-&gt;f_path, temp_path);
+1109 |     f-&gt;f_tmpfile = 1; ///&lt; 标记为临时文件
+1110 | 
+1111 |     /* 创建临时文件 */
+1112 |     int ret = vfs_ext4_openat(f);
+1113 |     if (ret &lt; 0)
+1114 |     {
+1115 |         myproc()-&gt;ofile[newfd] = 0;
+1116 |         f-&gt;f_count = 0;
+1117 |         return ret;
+1118 |     }
+1119 | 
+1120 |     DEBUG_LOG_LEVEL(LOG_DEBUG, &quot;[O_TMPFILE] Created tmpfile: %s -&gt; fd %d\n&quot;, temp_path, newfd);
+1121 |     return newfd;
+1122 | }
+1123 | 
+1124 | int vfs_check_len(const char *absolute_path)
+1125 | {
+1126 |     if (strlen(absolute_path) &gt;= MAXPATH)
+1127 |     {
+1128 |         return -ENAMETOOLONG;
+1129 |     }
+1130 | 
+1131 |     /* 检查路径中每个目录项的长度 */
+1132 |     const char *path_ptr = absolute_path;
+1133 |     const char *component_start;
+1134 |     int component_len;</pre></div>
+<div class='card'><h3>r4-02 [S3/S3] <code>kernel/fs/file.c:297-297</code></h3><p><b>filestat 失败返回 -1 而非 -EBADF</b></p><p>filestat 对不支持类型返回裸 -1，而函数注释声明『标准错误码负数』；Linux fstat 对非法 fd 应返回 -EBADF，此处 -1 与 -EPERM 冲突，错误码语义不一致。</p><pre> 285 | {
+ 286 |     struct proc *p = myproc();
+ 287 |     struct kstat st;
+ 288 |     if (f-&gt;f_type == FD_REG || f-&gt;f_type == FD_DEVICE)
+ 289 |     {
+ 290 |         int ret = vfs_ext4_fstat(f, &amp;st);
+ 291 |         if (ret &lt; 0)
+ 292 |             return ret;
+ 293 |         if (copyout(p-&gt;pagetable, addr, (char *)(&amp;st), sizeof(st)) &lt; 0)
+ 294 |             return -EFAULT;
+ 295 |         return 0;
+ 296 |     }
+ 297 |     return -1;
+ 298 | }
+ 299 | 
+ 300 | /**
+ 301 |  * @brief 得到文件描述符f的拓展的metadata到addr(用户地址)
+ 302 |  *
+ 303 |  * @param f
+ 304 |  * @param addr
+ 305 |  * @return int 状态码，0成功，-1失败
+ 306 |  */
+ 307 | int filestatx(struct file *f, uint64 addr)
+ 308 | {
+ 309 |     struct proc *p = myproc();</pre></div>
+<div class='card'><h3>r4-03 [S3/S3] <code>kernel/fs/file.c:707-711</code></h3><p><b>filewrite未知类型panic而非返回错误</b></p><p>filewrite的else分支对非PIPE/FIFO/DEVICE/REG类型直接panic(&quot;filewrite&quot;)，用户态可通过持有FD_NONE或其他类型fd触发内核panic；同类filewrite对FD_PROCFS返回-EACCES，说明存在可预期类型，未知类型应返回-EBADF而非崩溃。</p><pre> 695 |                 release(&amp;f-&gt;f_lock);
+ 696 |                 panic(&quot;filewrite: unknown file type&quot;);
+ 697 |             }
+ 698 |             if (r != n1)
+ 699 |             {
+ 700 |                 // error from writei
+ 701 |                 break;
+ 702 |             }
+ 703 |             i += r;
+ 704 |         }
+ 705 |         ret = (i == n ? n : -EINVAL);
+ 706 |     }
+ 707 |     else
+ 708 |     {
+ 709 |         release(&amp;f-&gt;f_lock);
+ 710 |         panic(&quot;filewrite&quot;);
+ 711 |     }
+ 712 | 
+ 713 |     // 释放文件锁
+ 714 |     release(&amp;f-&gt;f_lock);
+ 715 |     return ret;
+ 716 | }
+ 717 | 
+ 718 | /**
+ 719 |  * @brief 文件是否可读
+ 720 |  *
+ 721 |  * @param f
+ 722 |  * @return char
+ 723 |  */</pre></div>
+<div class='card'><h3>r4-04 [S3/S3] <code>kernel/fs/fifo.c:41-70</code></h3><p><b>find_or_create_fifo 返回槽位指针后调用方使用期间槽位可能被并发释放复用</b></p><p>find_or_create_fifo 释放 fifo_table_lock 后返回 &amp;fifo_table[i]，调用方 fifo_open 随后 acquire(&amp;fi-&gt;lock)。在释放表锁到获取 fi-&gt;lock 之间，另一线程的 fifo_close 可能将该槽位置 in_use=0 并清 path，随后被新路径复用，导致 fifo_open 操作到错误 FIFO。</p><pre>  29 |     fifo_table[i].nread = 0;
+  30 |     fifo_table[i].nwrite = 0;
+  31 |     memset(fifo_table[i].path, 0, sizeof(fifo_table[i].path));
+  32 |   }
+  33 | }
+  34 | 
+  35 | /**
+  36 |  * @brief 根据路径查找或创建 FIFO
+  37 |  * 
+  38 |  * @param path FIFO 文件路径
+  39 |  * @return struct fifo* 返回 FIFO 结构指针，失败返回 NULL
+  40 |  */
+  41 | struct fifo* find_or_create_fifo(const char* path) {
+  42 |   acquire(&amp;fifo_table_lock);
+  43 |   
+  44 |   // 先查找是否已存在
+  45 |   for (int i = 0; i &lt; MAX_FIFOS; i++) {
+  46 |     if (fifo_table[i].in_use &amp;&amp; strcmp(fifo_table[i].path, path) == 0) {
+  47 |       release(&amp;fifo_table_lock);
+  48 |       return &amp;fifo_table[i];
+  49 |     }
+  50 |   }
+  51 |   
+  52 |   // 没找到，创建新的
+  53 |   for (int i = 0; i &lt; MAX_FIFOS; i++) {
+  54 |     if (!fifo_table[i].in_use) {
+  55 |       fifo_table[i].in_use = 1;
+  56 |       strncpy(fifo_table[i].path, path, sizeof(fifo_table[i].path) - 1);
+  57 |       fifo_table[i].path[sizeof(fifo_table[i].path) - 1] = &#x27;\0&#x27;;
+  58 |       fifo_table[i].readopen = 0;
+  59 |       fifo_table[i].writeopen = 0;
+  60 |       fifo_table[i].nread = 0;
+  61 |       fifo_table[i].nwrite = 0;
+  62 |       initlock(&amp;fifo_table[i].lock, &quot;fifo&quot;);
+  63 |       release(&amp;fifo_table_lock);
+  64 |       return &amp;fifo_table[i];
+  65 |     }
+  66 |   }
+  67 |   
+  68 |   release(&amp;fifo_table_lock);
+  69 |   return NULL; // 没有空闲槽位
+  70 | }
+  71 | 
+  72 | /**
+  73 |  * @brief 打开 FIFO，类似于 pipe 的处理方式
+  74 |  * 
+  75 |  * @param path FIFO 文件路径
+  76 |  * @param flags 打开标志
+  77 |  * @return struct fifo* 成功返回 FIFO 指针，失败返回 NULL
+  78 |  */
+  79 | struct fifo* fifo_open(const char* path, int flags) {
+  80 |   struct fifo* fi = find_or_create_fifo(path);
+  81 |   if (!fi) return NULL;
+  82 |   </pre></div>
+<div class='card'><h3>r4-05 [S3/S3] <code>kernel/fs/pipe.c:95-112</code></h3><p><b>pipeclose 按单端关闭即释放共享管道，双端关闭语义丢失</b></p><p>pipealloc 让 f0/f1 共享同一 struct pipe，但 pipeclose 收到 writable 时直接把 writeopen 置 0（而非递减），且当 readopen==0 &amp;&amp; writeopen==0 立即 kfree(pi-&gt;data) 与 kfree(pi)。fileclose 对每个 FD_PIPE 文件各调用一次 pipeclose，若两端先后关闭，第二次调用会对已释放的 pi 再次 acquire(&amp;pi-&gt;lock) 并 kfree，构成 use-after-free/双重释放；同时 O_RDWR 或 dup 出的多份引用无法计数，提前释放导致悬挂。</p><pre>  83 |     get_file_ops()-&gt;close(*f0);
+  84 |   if(*f1)
+  85 |     get_file_ops()-&gt;close(*f1);
+  86 |   return -1;
+  87 | }
+  88 | 
+  89 | /**
+  90 |  * @brief 关闭管道
+  91 |  * 
+  92 |  * @param pi 管道
+  93 |  * @param writable 是否可写
+  94 |  */
+  95 | void
+  96 | pipeclose(struct pipe *pi, int writable)
+  97 | {
+  98 |   acquire(&amp;pi-&gt;lock);
+  99 |   if(writable){
+ 100 |     pi-&gt;writeopen = 0;
+ 101 |     wakeup(&amp;pi-&gt;nread);
+ 102 |   } else {
+ 103 |     pi-&gt;readopen = 0;
+ 104 |     wakeup(&amp;pi-&gt;nwrite);
+ 105 |   }
+ 106 |   if(pi-&gt;readopen == 0 &amp;&amp; pi-&gt;writeopen == 0){
+ 107 |     release(&amp;pi-&gt;lock);
+ 108 |     kfree(pi-&gt;data);
+ 109 |     kfree((char*)pi);
+ 110 |   } else
+ 111 |     release(&amp;pi-&gt;lock);
+ 112 | }
+ 113 | 
+ 114 | /**
+ 115 |  * @brief 管道写入数据
+ 116 |  * 
+ 117 |  * @param pi 管道
+ 118 |  * @param addr 数据地址(用户地址空间)
+ 119 |  * @param n 写入字节数
+ 120 |  * @return int 实际写入的字节数
+ 121 |  */
+ 122 | int
+ 123 | pipewrite(struct pipe *pi, uint64 addr, int n, struct file *f)
+ 124 | {</pre></div>
+<div class='card'><h3>r4-06 [S3/S3] <code>kernel/fs/file.c:807-815</code></h3><p><b>FIFO POLLHUP判定同样误用本端打开标志</b></p><p>FD_FIFO 分支复制了管道逻辑：fi-&gt;readopen==0 &amp;&amp; (f-&gt;f_flags &amp; O_RDONLY) 才置 POLLHUP，fi-&gt;writeopen==0 &amp;&amp; (f-&gt;f_flags &amp; O_WRONLY) 才置 POLLHUP。命名管道常以 O_RDWR 打开以避免阻塞，此时对端全部关闭也不会返回 POLLHUP，poll 调用者无法感知 EOF，属跨 pipe/fifo 同级实现一致的系统性语义错误。</p><pre> 795 |                 revents |= POLLIN;
+ 796 |             }
+ 797 |         }
+ 798 | 
+ 799 |         if (events &amp; POLLOUT)
+ 800 |         {
+ 801 |             if (fi-&gt;nwrite &lt; fi-&gt;nread + FIFO_SIZE)
+ 802 |             {
+ 803 |                 revents |= POLLOUT;
+ 804 |             }
+ 805 |         }
+ 806 | 
+ 807 |         if (fi-&gt;readopen == 0 &amp;&amp; (f-&gt;f_flags &amp; O_RDONLY))
+ 808 |         {
+ 809 |             revents |= POLLHUP;
+ 810 |         }
+ 811 | 
+ 812 |         if (fi-&gt;writeopen == 0 &amp;&amp; (f-&gt;f_flags &amp; O_WRONLY))
+ 813 |         {
+ 814 |             revents |= POLLHUP;
+ 815 |         }
+ 816 | 
+ 817 |         release(&amp;fi-&gt;lock);
+ 818 |     }
+ 819 |     else if (f-&gt;f_type == FD_REG)
+ 820 |     {
+ 821 |         // 对于普通文件，总是可读可写
+ 822 |         if (events &amp; POLLIN)
+ 823 |         {
+ 824 |             revents |= POLLIN;
+ 825 |         }
+ 826 |         if (events &amp; POLLOUT)
+ 827 |         {</pre></div></body></html>

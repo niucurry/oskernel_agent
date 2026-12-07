@@ -1,0 +1,47 @@
+{
+  "exp6a_threadx_replay_incl_capped_retry": {
+    "requests": 68,
+    "hit": 561147,
+    "miss": 113926,
+    "in_total": 675073,
+    "out": 17739,
+    "cache_pct": 83.1,
+    "usd": 0.058831
+  },
+  "exp6a_diag7_causal_replay": {
+    "requests": 78,
+    "hit": 639743,
+    "miss": 54059,
+    "in_total": 693802,
+    "out": 16773,
+    "cache_pct": 92.2,
+    "usd": 0.040184
+  },
+  "exp6b_mossos_transfer_6runs": {
+    "requests": 89,
+    "hit": 724736,
+    "miss": 138525,
+    "in_total": 863261,
+    "out": 44227,
+    "cache_pct": 84.0,
+    "usd": 0.098978
+  },
+  "exp6b_rep1_verifier_ablation": {
+    "requests": 80,
+    "hit": 620416,
+    "miss": 64259,
+    "in_total": 684675,
+    "out": 17228,
+    "cache_pct": 90.6,
+    "usd": 0.043674
+  },
+  "phase3_total": {
+    "requests": 315,
+    "hit": 2546042,
+    "miss": 370769,
+    "in_total": 2916811,
+    "out": 95967,
+    "cache_pct": 87.3,
+    "usd": 0.241667
+  }
+}

@@ -1,0 +1,1822 @@
+{
+  "blind_auditor_provenance": {
+    "subagent_conversation_id": "4eae05d3-d8c4-4cec-9593-c85486d1068e",
+    "physical_key_isolation": "blind_key_exp7_PRIVATE.json kept outside workspace in scratch/ until after blind judgment returned",
+    "total_anonymized_items": 83
+  },
+  "head_to_head_strict_rc_comparison": {
+    "multiview_v2_strict_rcs": 18,
+    "strong_single_agent_strict_rcs": 8,
+    "ratio_mv_over_sa": 2.25,
+    "exclusive_to_multiview_v2": [
+      "open-rc-01",
+      "open-rc-08",
+      "open-rc-10",
+      "rc-03",
+      "rc-06",
+      "rc-07",
+      "rc-09",
+      "rc-12",
+      "rc-14",
+      "rc-15",
+      "rc-18",
+      "rc-25"
+    ],
+    "exclusive_to_strong_single_agent": [
+      "rc-04",
+      "rc-16"
+    ],
+    "shared_both": [
+      "open-rc-03",
+      "rc-01",
+      "rc-05",
+      "rc-17",
+      "rc-22",
+      "rc-23"
+    ],
+    "exclusive_to_relational_views_over_residual": [
+      "open-rc-01",
+      "rc-03",
+      "rc-06",
+      "rc-07",
+      "rc-09",
+      "rc-23"
+    ],
+    "exclusive_to_residual_over_relational_views": [
+      "open-rc-03",
+      "open-rc-08",
+      "open-rc-10",
+      "rc-01",
+      "rc-12",
+      "rc-14",
+      "rc-15",
+      "rc-17",
+      "rc-18",
+      "rc-25"
+    ]
+  },
+  "arms": {
+    "strong_single_agent": {
+      "defect_occurrences": {
+        "valid": 11,
+        "borderline": 2,
+        "invalid_fp_or_inflation": 0
+      },
+      "defect_total_emitted": 13,
+      "defect_strict_precision": 0.8462,
+      "defect_standard_precision": 1.0,
+      "defect_invalid_fp_rate": 0.0,
+      "unique_strict_valid_defect_rcs_count": 8,
+      "unique_standard_defect_rcs_count": 10,
+      "unique_strict_cross_file_rcs_count": 8,
+      "pre_sealed_recall_strict": "7/25 (28.0%)",
+      "pre_sealed_cross_file_recall_strict": "7/23 (30.4%)",
+      "pre_sealed_ids_strict": [
+        "rc-01",
+        "rc-04",
+        "rc-05",
+        "rc-16",
+        "rc-17",
+        "rc-22",
+        "rc-23"
+      ],
+      "open_discovery_strict_ids": [
+        "open-rc-03"
+      ],
+      "open_discovery_standard_ids": [
+        "open-rc-03",
+        "open-rc-04",
+        "open-rc-05"
+      ],
+      "all_strict_rc_ids": [
+        "open-rc-03",
+        "rc-01",
+        "rc-04",
+        "rc-05",
+        "rc-16",
+        "rc-17",
+        "rc-22",
+        "rc-23"
+      ],
+      "all_standard_rc_ids": [
+        "open-rc-03",
+        "open-rc-04",
+        "open-rc-05",
+        "rc-01",
+        "rc-04",
+        "rc-05",
+        "rc-16",
+        "rc-17",
+        "rc-22",
+        "rc-23"
+      ],
+      "merit_occurrences": {
+        "valid": 1,
+        "borderline": 4,
+        "invalid_fp_or_inflation": 0
+      },
+      "unique_strict_merits": [
+        "merit-05"
+      ],
+      "unique_standard_merits": [
+        "merit-01",
+        "merit-02",
+        "merit-03",
+        "merit-04",
+        "merit-05"
+      ]
+    },
+    "multiview_v2_adapK2": {
+      "defect_occurrences": {
+        "valid": 25,
+        "borderline": 4,
+        "invalid_fp_or_inflation": 8
+      },
+      "defect_total_emitted": 37,
+      "defect_strict_precision": 0.6757,
+      "defect_standard_precision": 0.7838,
+      "defect_invalid_fp_rate": 0.2162,
+      "unique_strict_valid_defect_rcs_count": 18,
+      "unique_standard_defect_rcs_count": 22,
+      "unique_strict_cross_file_rcs_count": 15,
+      "pre_sealed_recall_strict": "14/25 (56.0%)",
+      "pre_sealed_cross_file_recall_strict": "12/23 (52.2%)",
+      "pre_sealed_ids_strict": [
+        "rc-01",
+        "rc-03",
+        "rc-05",
+        "rc-06",
+        "rc-07",
+        "rc-09",
+        "rc-12",
+        "rc-14",
+        "rc-15",
+        "rc-17",
+        "rc-18",
+        "rc-22",
+        "rc-23",
+        "rc-25"
+      ],
+      "open_discovery_strict_ids": [
+        "open-rc-01",
+        "open-rc-03",
+        "open-rc-08",
+        "open-rc-10"
+      ],
+      "open_discovery_standard_ids": [
+        "open-rc-01",
+        "open-rc-02",
+        "open-rc-03",
+        "open-rc-06",
+        "open-rc-07",
+        "open-rc-08",
+        "open-rc-09",
+        "open-rc-10"
+      ],
+      "all_strict_rc_ids": [
+        "open-rc-01",
+        "open-rc-03",
+        "open-rc-08",
+        "open-rc-10",
+        "rc-01",
+        "rc-03",
+        "rc-05",
+        "rc-06",
+        "rc-07",
+        "rc-09",
+        "rc-12",
+        "rc-14",
+        "rc-15",
+        "rc-17",
+        "rc-18",
+        "rc-22",
+        "rc-23",
+        "rc-25"
+      ],
+      "all_standard_rc_ids": [
+        "open-rc-01",
+        "open-rc-02",
+        "open-rc-03",
+        "open-rc-06",
+        "open-rc-07",
+        "open-rc-08",
+        "open-rc-09",
+        "open-rc-10",
+        "rc-01",
+        "rc-03",
+        "rc-05",
+        "rc-06",
+        "rc-07",
+        "rc-09",
+        "rc-12",
+        "rc-14",
+        "rc-15",
+        "rc-17",
+        "rc-18",
+        "rc-22",
+        "rc-23",
+        "rc-25"
+      ],
+      "merit_occurrences": {
+        "valid": 2,
+        "borderline": 4,
+        "invalid_fp_or_inflation": 1
+      },
+      "unique_strict_merits": [
+        "merit-05",
+        "merit-07"
+      ],
+      "unique_standard_merits": [
+        "merit-02",
+        "merit-03",
+        "merit-04",
+        "merit-05",
+        "merit-06",
+        "merit-07"
+      ]
+    },
+    "multiview_v2_k1": {
+      "defect_occurrences": {
+        "valid": 26,
+        "borderline": 4,
+        "invalid_fp_or_inflation": 8
+      },
+      "defect_total_emitted": 38,
+      "defect_strict_precision": 0.6842,
+      "defect_standard_precision": 0.7895,
+      "defect_invalid_fp_rate": 0.2105,
+      "unique_strict_valid_defect_rcs_count": 20,
+      "unique_standard_defect_rcs_count": 24,
+      "unique_strict_cross_file_rcs_count": 17,
+      "pre_sealed_recall_strict": "16/25 (64.0%)",
+      "pre_sealed_cross_file_recall_strict": "14/23 (60.9%)",
+      "pre_sealed_ids_strict": [
+        "rc-01",
+        "rc-03",
+        "rc-04",
+        "rc-05",
+        "rc-06",
+        "rc-07",
+        "rc-09",
+        "rc-12",
+        "rc-14",
+        "rc-15",
+        "rc-16",
+        "rc-17",
+        "rc-18",
+        "rc-22",
+        "rc-23",
+        "rc-25"
+      ],
+      "open_discovery_strict_ids": [
+        "open-rc-01",
+        "open-rc-03",
+        "open-rc-08",
+        "open-rc-10"
+      ],
+      "open_discovery_standard_ids": [
+        "open-rc-01",
+        "open-rc-02",
+        "open-rc-03",
+        "open-rc-06",
+        "open-rc-07",
+        "open-rc-08",
+        "open-rc-09",
+        "open-rc-10"
+      ],
+      "all_strict_rc_ids": [
+        "open-rc-01",
+        "open-rc-03",
+        "open-rc-08",
+        "open-rc-10",
+        "rc-01",
+        "rc-03",
+        "rc-04",
+        "rc-05",
+        "rc-06",
+        "rc-07",
+        "rc-09",
+        "rc-12",
+        "rc-14",
+        "rc-15",
+        "rc-16",
+        "rc-17",
+        "rc-18",
+        "rc-22",
+        "rc-23",
+        "rc-25"
+      ],
+      "all_standard_rc_ids": [
+        "open-rc-01",
+        "open-rc-02",
+        "open-rc-03",
+        "open-rc-06",
+        "open-rc-07",
+        "open-rc-08",
+        "open-rc-09",
+        "open-rc-10",
+        "rc-01",
+        "rc-03",
+        "rc-04",
+        "rc-05",
+        "rc-06",
+        "rc-07",
+        "rc-09",
+        "rc-12",
+        "rc-14",
+        "rc-15",
+        "rc-16",
+        "rc-17",
+        "rc-18",
+        "rc-22",
+        "rc-23",
+        "rc-25"
+      ],
+      "merit_occurrences": {
+        "valid": 2,
+        "borderline": 3,
+        "invalid_fp_or_inflation": 1
+      },
+      "unique_strict_merits": [
+        "merit-05",
+        "merit-07"
+      ],
+      "unique_standard_merits": [
+        "merit-02",
+        "merit-04",
+        "merit-05",
+        "merit-06",
+        "merit-07"
+      ]
+    },
+    "multiview_v2_relational_units_only": {
+      "defect_occurrences": {
+        "valid": 10,
+        "borderline": 3,
+        "invalid_fp_or_inflation": 4
+      },
+      "defect_total_emitted": 17,
+      "defect_strict_precision": 0.5882,
+      "defect_standard_precision": 0.7647,
+      "defect_invalid_fp_rate": 0.2353,
+      "unique_strict_valid_defect_rcs_count": 8,
+      "unique_standard_defect_rcs_count": 11,
+      "unique_strict_cross_file_rcs_count": 6,
+      "pre_sealed_recall_strict": "7/25 (28.0%)",
+      "pre_sealed_cross_file_recall_strict": "5/23 (21.7%)",
+      "pre_sealed_ids_strict": [
+        "rc-03",
+        "rc-05",
+        "rc-06",
+        "rc-07",
+        "rc-09",
+        "rc-22",
+        "rc-23"
+      ],
+      "open_discovery_strict_ids": [
+        "open-rc-01"
+      ],
+      "open_discovery_standard_ids": [
+        "open-rc-01",
+        "open-rc-02",
+        "open-rc-06",
+        "open-rc-07"
+      ],
+      "all_strict_rc_ids": [
+        "open-rc-01",
+        "rc-03",
+        "rc-05",
+        "rc-06",
+        "rc-07",
+        "rc-09",
+        "rc-22",
+        "rc-23"
+      ],
+      "all_standard_rc_ids": [
+        "open-rc-01",
+        "open-rc-02",
+        "open-rc-06",
+        "open-rc-07",
+        "rc-03",
+        "rc-05",
+        "rc-06",
+        "rc-07",
+        "rc-09",
+        "rc-22",
+        "rc-23"
+      ],
+      "merit_occurrences": {
+        "valid": 1,
+        "borderline": 2,
+        "invalid_fp_or_inflation": 0
+      },
+      "unique_strict_merits": [
+        "merit-05"
+      ],
+      "unique_standard_merits": [
+        "merit-02",
+        "merit-03",
+        "merit-05"
+      ]
+    },
+    "multiview_v2_residual_units_only": {
+      "defect_occurrences": {
+        "valid": 15,
+        "borderline": 1,
+        "invalid_fp_or_inflation": 4
+      },
+      "defect_total_emitted": 20,
+      "defect_strict_precision": 0.75,
+      "defect_standard_precision": 0.8,
+      "defect_invalid_fp_rate": 0.2,
+      "unique_strict_valid_defect_rcs_count": 12,
+      "unique_standard_defect_rcs_count": 13,
+      "unique_strict_cross_file_rcs_count": 11,
+      "pre_sealed_recall_strict": "9/25 (36.0%)",
+      "pre_sealed_cross_file_recall_strict": "9/23 (39.1%)",
+      "pre_sealed_ids_strict": [
+        "rc-01",
+        "rc-05",
+        "rc-12",
+        "rc-14",
+        "rc-15",
+        "rc-17",
+        "rc-18",
+        "rc-22",
+        "rc-25"
+      ],
+      "open_discovery_strict_ids": [
+        "open-rc-03",
+        "open-rc-08",
+        "open-rc-10"
+      ],
+      "open_discovery_standard_ids": [
+        "open-rc-03",
+        "open-rc-08",
+        "open-rc-09",
+        "open-rc-10"
+      ],
+      "all_strict_rc_ids": [
+        "open-rc-03",
+        "open-rc-08",
+        "open-rc-10",
+        "rc-01",
+        "rc-05",
+        "rc-12",
+        "rc-14",
+        "rc-15",
+        "rc-17",
+        "rc-18",
+        "rc-22",
+        "rc-25"
+      ],
+      "all_standard_rc_ids": [
+        "open-rc-03",
+        "open-rc-08",
+        "open-rc-09",
+        "open-rc-10",
+        "rc-01",
+        "rc-05",
+        "rc-12",
+        "rc-14",
+        "rc-15",
+        "rc-17",
+        "rc-18",
+        "rc-22",
+        "rc-25"
+      ],
+      "merit_occurrences": {
+        "valid": 1,
+        "borderline": 2,
+        "invalid_fp_or_inflation": 1
+      },
+      "unique_strict_merits": [
+        "merit-07"
+      ],
+      "unique_standard_merits": [
+        "merit-04",
+        "merit-06",
+        "merit-07"
+      ]
+    },
+    "diag_multiview_2400trunc": {
+      "defect_occurrences": {
+        "valid": 11,
+        "borderline": 0,
+        "invalid_fp_or_inflation": 1
+      },
+      "defect_total_emitted": 12,
+      "defect_strict_precision": 0.9167,
+      "defect_standard_precision": 0.9167,
+      "defect_invalid_fp_rate": 0.0833,
+      "unique_strict_valid_defect_rcs_count": 10,
+      "unique_standard_defect_rcs_count": 10,
+      "unique_strict_cross_file_rcs_count": 9,
+      "pre_sealed_recall_strict": "8/25 (32.0%)",
+      "pre_sealed_cross_file_recall_strict": "8/23 (34.8%)",
+      "pre_sealed_ids_strict": [
+        "rc-01",
+        "rc-12",
+        "rc-13",
+        "rc-14",
+        "rc-15",
+        "rc-17",
+        "rc-22",
+        "rc-25"
+      ],
+      "open_discovery_strict_ids": [
+        "open-rc-03",
+        "open-rc-10"
+      ],
+      "open_discovery_standard_ids": [
+        "open-rc-03",
+        "open-rc-10"
+      ],
+      "all_strict_rc_ids": [
+        "open-rc-03",
+        "open-rc-10",
+        "rc-01",
+        "rc-12",
+        "rc-13",
+        "rc-14",
+        "rc-15",
+        "rc-17",
+        "rc-22",
+        "rc-25"
+      ],
+      "all_standard_rc_ids": [
+        "open-rc-03",
+        "open-rc-10",
+        "rc-01",
+        "rc-12",
+        "rc-13",
+        "rc-14",
+        "rc-15",
+        "rc-17",
+        "rc-22",
+        "rc-25"
+      ],
+      "merit_occurrences": {
+        "valid": 3,
+        "borderline": 2,
+        "invalid_fp_or_inflation": 6
+      },
+      "unique_strict_merits": [
+        "merit-01",
+        "merit-05"
+      ],
+      "unique_standard_merits": [
+        "merit-01",
+        "merit-04",
+        "merit-05"
+      ]
+    }
+  },
+  "detailed_arm_items": {
+    "strong_single_agent": [
+      {
+        "eid": "e7-006",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-01",
+        "cross": true,
+        "loc": "kernel/src/syscall/mod.rs:862-862",
+        "title": "perf_event_open/fspick/memfd_secret 返回空桩 DummyFd 伪文件描述符"
+      },
+      {
+        "eid": "e7-015",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-23",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/dev/tty/mod.rs:163-163",
+        "title": "TIOCSPTLCK 伪终端加解锁 ioctl 为空实现"
+      },
+      {
+        "eid": "e7-030",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "open-rc-03",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/fs.rs:13-29",
+        "title": "statfs 统计信息全部硬编码为常量"
+      },
+      {
+        "eid": "e7-038",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-05",
+        "cross": true,
+        "loc": "kernel/src/syscall/fs/ctl.rs:92-99",
+        "title": "inode flags 以路径字符串为键存储，重命名后丢失"
+      },
+      {
+        "eid": "e7-039",
+        "occ": 1,
+        "validity": "borderline",
+        "rc_id": "open-rc-04",
+        "cross": false,
+        "loc": "kernel/src/syscall/fs/ctl.rs:103-124",
+        "title": "ioctl 警告日志按魔数 9999999 定向抑制"
+      },
+      {
+        "eid": "e7-046",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-23",
+        "cross": false,
+        "loc": "kernel/src/pseudofs/dev/tty/mod.rs:138-138",
+        "title": "TCFLSH 终端队列刷新 ioctl 为空实现"
+      },
+      {
+        "eid": "e7-048",
+        "occ": 1,
+        "validity": "borderline",
+        "rc_id": "open-rc-05",
+        "cross": false,
+        "loc": "kernel/src/syscall/fs/ctl.rs:531-542",
+        "title": "硬链接上限按 LTP 测试需求硬编码为 1024"
+      },
+      {
+        "eid": "e7-053",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-17",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:562-571",
+        "title": "非规范模式 VTIME>0 时 read 直接 todo!() 内核崩溃"
+      },
+      {
+        "eid": "e7-058",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-04",
+        "cross": true,
+        "loc": "kernel/src/syscall/fs/ctl.rs:84-91",
+        "title": "FIOASYNC ioctl 读取参数后丢弃，未启用异步通知"
+      },
+      {
+        "eid": "e7-069",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-23",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/dev/tty/mod.rs:173-189",
+        "title": "TIOCNOTTY 未向前台进程组发送 SIGHUP/SIGCONT"
+      },
+      {
+        "eid": "e7-072",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-16",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/dev/tty/mod.rs:228-245",
+        "title": "/dev/tty 设备 read/ioctl 直接 unreachable!() 崩溃"
+      },
+      {
+        "eid": "e7-076",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-01",
+        "cross": true,
+        "loc": "kernel/src/syscall/mod.rs:862-862",
+        "title": "dummy fd 路由按进程名 qemu- 前缀改变返回语义"
+      },
+      {
+        "eid": "e7-077",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-22",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/dev/tty/mod.rs:97-100",
+        "title": "PTY 写缓冲满时丢弃数据却报告全部写入成功"
+      }
+    ],
+    "multiview_v2_adapK2": [
+      {
+        "eid": "e7-002",
+        "occ": 1,
+        "validity": "invalid_fp_or_inflation",
+        "rc_id": null,
+        "cross": true,
+        "loc": "kernel/src/file/mod.rs:329-361",
+        "title": "notify_async_io 信号编号越界静默丢弃"
+      },
+      {
+        "eid": "e7-003",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-23",
+        "cross": false,
+        "loc": "kernel/src/pseudofs/dev/tty/mod.rs:138-163",
+        "title": "TCFLSH/TIOCSPTLCK 等 ioctl 静默忽略"
+      },
+      {
+        "eid": "e7-007",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-25",
+        "cross": false,
+        "loc": "kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:230-233",
+        "title": "规范模式丢弃非可打印非控制字符（如 UTF-8 高位字节）"
+      },
+      {
+        "eid": "e7-008",
+        "occ": 1,
+        "validity": "invalid_fp_or_inflation",
+        "rc_id": null,
+        "cross": false,
+        "loc": "kernel/src/file/fs.rs:57-74",
+        "title": "atime 更新启发式与 relatime 语义偏差"
+      },
+      {
+        "eid": "e7-010",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-01",
+        "cross": true,
+        "loc": "kernel/src/syscall/mod.rs:858-862",
+        "title": "userfaultfd/io_uring/perf_event_open等系统调用为伪实现或哑句柄"
+      },
+      {
+        "eid": "e7-012",
+        "occ": 1,
+        "validity": "invalid_fp_or_inflation",
+        "rc_id": null,
+        "cross": true,
+        "loc": "kernel/src/file/fs.rs:460-466",
+        "title": "Directory::write 返回 BadFileDescriptor 与 read 不一致"
+      },
+      {
+        "eid": "e7-016",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "open-rc-01",
+        "cross": true,
+        "loc": "kernel/src/syscall/fs/ctl.rs:1024-1030",
+        "title": "fchownat 非特权属主变更校验条件过严且语义偏差"
+      },
+      {
+        "eid": "e7-022",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-05",
+        "cross": true,
+        "loc": "kernel/src/syscall/fs/ctl.rs:92-100",
+        "title": "FS_IOC_GETFLAGS/SETFLAGS 以路径字符串为键的全局表"
+      },
+      {
+        "eid": "e7-024",
+        "occ": 1,
+        "validity": "invalid_fp_or_inflation",
+        "rc_id": null,
+        "cross": false,
+        "loc": "kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:198-201",
+        "title": "非规范模式忽略 VMIN/VTIME 语义直接 try_push"
+      },
+      {
+        "eid": "e7-026",
+        "occ": 1,
+        "validity": "borderline",
+        "rc_id": "open-rc-02",
+        "cross": false,
+        "loc": "kernel/src/file/fs.rs:480-486",
+        "title": "Directory::set_status_flags 丢弃 O_APPEND 且不更新 nonblock 缓存"
+      },
+      {
+        "eid": "e7-029",
+        "occ": 1,
+        "validity": "invalid_fp_or_inflation",
+        "rc_id": null,
+        "cross": false,
+        "loc": "kernel/src/syscall/fs/ctl.rs:1150-1183",
+        "title": "update_times 只读挂载与 immutable 检查顺序及 now 语义偏差"
+      },
+      {
+        "eid": "e7-030",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "open-rc-03",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/fs.rs:13-29",
+        "title": "statfs 统计信息全部硬编码为常量"
+      },
+      {
+        "eid": "e7-034",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-25",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:205-212",
+        "title": "VKILL 仅在 ECHOK 置位时清行，否则落入普通字符处理"
+      },
+      {
+        "eid": "e7-035",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-17",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:566-569",
+        "title": "VTIME 超时读语义以 todo!() 空桩替代真实实现"
+      },
+      {
+        "eid": "e7-041",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-25",
+        "cross": false,
+        "loc": "kernel/src/pseudofs/dev/tty/terminal/termios.rs:129-139",
+        "title": "is_eol 未处理 _POSIX_VDISABLE 零值导致 NUL 误判行结束"
+      },
+      {
+        "eid": "e7-042",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-18",
+        "cross": false,
+        "loc": "kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:509-521",
+        "title": "drain_input 未清 read_range 与 line_read，残留输入可能重现"
+      },
+      {
+        "eid": "e7-045",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "open-rc-01",
+        "cross": true,
+        "loc": "kernel/src/syscall/fs/ctl.rs:972-1043",
+        "title": "sys_fchownat 非特权用户改属主校验逻辑错误"
+      },
+      {
+        "eid": "e7-047",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-17",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:566-569",
+        "title": "VTIME>0 非规范读路径直接 todo!() 触发内核 panic"
+      },
+      {
+        "eid": "e7-051",
+        "occ": 1,
+        "validity": "invalid_fp_or_inflation",
+        "rc_id": null,
+        "cross": false,
+        "loc": "kernel/src/syscall/fs/ctl.rs:888-921",
+        "title": "readlinkat 对 size==0 返回 InvalidInput 且未校验 dirfd 类型"
+      },
+      {
+        "eid": "e7-052",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-22",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:391-401",
+        "title": "SimpleReader 对换行插入 CR 且忽略 push 失败"
+      },
+      {
+        "eid": "e7-054",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-09",
+        "cross": true,
+        "loc": "kernel/src/syscall/fs/ctl.rs:551-556",
+        "title": "getdents64 按用户 len 无上限分配内核 Vec"
+      },
+      {
+        "eid": "e7-055",
+        "occ": 1,
+        "validity": "borderline",
+        "rc_id": "open-rc-06",
+        "cross": true,
+        "loc": "kernel/src/file/mod.rs:220-227",
+        "title": "FileLike::from_fd 默认 downcast 失败返回 EINVAL 与 File 实现不一致"
+      },
+      {
+        "eid": "e7-056",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-06",
+        "cross": false,
+        "loc": "kernel/src/syscall/fs/ctl.rs:179-190",
+        "title": "sys_chroot 未做特权与目录搜索权限校验"
+      },
+      {
+        "eid": "e7-060",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-14",
+        "cross": false,
+        "loc": "kernel/src/pseudofs/dev/mod.rs:35-37",
+        "title": "random/urandom 共用固定种子 SmallRng，非密码学安全"
+      },
+      {
+        "eid": "e7-061",
+        "occ": 1,
+        "validity": "borderline",
+        "rc_id": "open-rc-07",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/dev/tty/mod.rs:115-137",
+        "title": "TCSETSW/TCSETSW2 未排空输出即改 termios"
+      },
+      {
+        "eid": "e7-064",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-03",
+        "cross": false,
+        "loc": "kernel/src/syscall/fs/ctl.rs:101-125",
+        "title": "sys_ioctl 对未知命令静默吞掉 ENOTTY 日志但返回错误"
+      },
+      {
+        "eid": "e7-065",
+        "occ": 1,
+        "validity": "invalid_fp_or_inflation",
+        "rc_id": null,
+        "cross": false,
+        "loc": "kernel/src/file/fs.rs:410-421",
+        "title": "Directory::from_fd 对非目录 fd 返回 BrokenPipe 而非 ENOTDIR"
+      },
+      {
+        "eid": "e7-066",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-22",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/dev/tty/pty.rs:47-55",
+        "title": "pty write 缓冲区满时静默丢弃字节仅告警"
+      },
+      {
+        "eid": "e7-068",
+        "occ": 1,
+        "validity": "invalid_fp_or_inflation",
+        "rc_id": null,
+        "cross": false,
+        "loc": "kernel/src/pseudofs/dev/mod.rs:119-138",
+        "title": "/dev/full 读返回零而非 EOF，语义与 Linux 不符"
+      },
+      {
+        "eid": "e7-070",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-12",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/mod.rs:98-106",
+        "title": "/sys 伪文件系统以静态文件与哑符号链接伪造"
+      },
+      {
+        "eid": "e7-073",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-23",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/dev/tty/mod.rs:173-189",
+        "title": "TIOCNOTTY 未发送 SIGHUP/SIGCONT"
+      },
+      {
+        "eid": "e7-078",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "open-rc-08",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/device.rs:137-144",
+        "title": "set_len 以空写探测代替真实截断语义"
+      },
+      {
+        "eid": "e7-079",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-07",
+        "cross": true,
+        "loc": "kernel/src/syscall/fs/ctl.rs:334-357",
+        "title": "mknodat 特殊设备节点降级为普通文件并仅登记旁路表"
+      },
+      {
+        "eid": "e7-080",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-05",
+        "cross": true,
+        "loc": "kernel/src/file/fs.rs:48-55",
+        "title": "inode_flags 全局表按路径字符串存储且永不清理"
+      },
+      {
+        "eid": "e7-081",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-15",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/dev/mod.rs:160-178",
+        "title": "块设备 vda~vdd 为哑桩，读写恒返回 NoSuchDevice"
+      },
+      {
+        "eid": "e7-082",
+        "occ": 1,
+        "validity": "borderline",
+        "rc_id": "open-rc-09",
+        "cross": true,
+        "loc": "kernel/src/file/fs.rs:198-225",
+        "title": "metadata_to_kstat 将 btime 错误映射为 ctime"
+      },
+      {
+        "eid": "e7-083",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "open-rc-10",
+        "cross": false,
+        "loc": "kernel/src/pseudofs/dev/mod.rs:140-158",
+        "title": "cpu_dma_latency 设备读恒失败、写丢弃数据"
+      }
+    ],
+    "multiview_v2_k1": [
+      {
+        "eid": "e7-002",
+        "occ": 1,
+        "validity": "invalid_fp_or_inflation",
+        "rc_id": null,
+        "cross": true,
+        "loc": "kernel/src/file/mod.rs:329-361",
+        "title": "notify_async_io 信号编号越界静默丢弃"
+      },
+      {
+        "eid": "e7-003",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-23",
+        "cross": false,
+        "loc": "kernel/src/pseudofs/dev/tty/mod.rs:138-163",
+        "title": "TCFLSH/TIOCSPTLCK 等 ioctl 静默忽略"
+      },
+      {
+        "eid": "e7-007",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-25",
+        "cross": false,
+        "loc": "kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:230-233",
+        "title": "规范模式丢弃非可打印非控制字符（如 UTF-8 高位字节）"
+      },
+      {
+        "eid": "e7-008",
+        "occ": 1,
+        "validity": "invalid_fp_or_inflation",
+        "rc_id": null,
+        "cross": false,
+        "loc": "kernel/src/file/fs.rs:57-74",
+        "title": "atime 更新启发式与 relatime 语义偏差"
+      },
+      {
+        "eid": "e7-010",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-01",
+        "cross": true,
+        "loc": "kernel/src/syscall/mod.rs:858-862",
+        "title": "userfaultfd/io_uring/perf_event_open等系统调用为伪实现或哑句柄"
+      },
+      {
+        "eid": "e7-012",
+        "occ": 1,
+        "validity": "invalid_fp_or_inflation",
+        "rc_id": null,
+        "cross": true,
+        "loc": "kernel/src/file/fs.rs:460-466",
+        "title": "Directory::write 返回 BadFileDescriptor 与 read 不一致"
+      },
+      {
+        "eid": "e7-014",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-16",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/dev/tty/mod.rs:230-240",
+        "title": "CurrentTty 读写与 ioctl 为 unreachable 空桩"
+      },
+      {
+        "eid": "e7-016",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "open-rc-01",
+        "cross": true,
+        "loc": "kernel/src/syscall/fs/ctl.rs:1024-1030",
+        "title": "fchownat 非特权属主变更校验条件过严且语义偏差"
+      },
+      {
+        "eid": "e7-018",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-04",
+        "cross": true,
+        "loc": "kernel/src/syscall/fs/ctl.rs:84-91",
+        "title": "FIOASYNC 命令被伪实现为读取参数后恒返回成功"
+      },
+      {
+        "eid": "e7-019",
+        "occ": 1,
+        "validity": "invalid_fp_or_inflation",
+        "rc_id": null,
+        "cross": true,
+        "loc": "kernel/src/pseudofs/dev/mod.rs:102-108",
+        "title": "Random::ioctl 非 RNDGETENTCNT 返回 NotATty"
+      },
+      {
+        "eid": "e7-022",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-05",
+        "cross": true,
+        "loc": "kernel/src/syscall/fs/ctl.rs:92-100",
+        "title": "FS_IOC_GETFLAGS/SETFLAGS 以路径字符串为键的全局表"
+      },
+      {
+        "eid": "e7-024",
+        "occ": 1,
+        "validity": "invalid_fp_or_inflation",
+        "rc_id": null,
+        "cross": false,
+        "loc": "kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:198-201",
+        "title": "非规范模式忽略 VMIN/VTIME 语义直接 try_push"
+      },
+      {
+        "eid": "e7-026",
+        "occ": 1,
+        "validity": "borderline",
+        "rc_id": "open-rc-02",
+        "cross": false,
+        "loc": "kernel/src/file/fs.rs:480-486",
+        "title": "Directory::set_status_flags 丢弃 O_APPEND 且不更新 nonblock 缓存"
+      },
+      {
+        "eid": "e7-029",
+        "occ": 1,
+        "validity": "invalid_fp_or_inflation",
+        "rc_id": null,
+        "cross": false,
+        "loc": "kernel/src/syscall/fs/ctl.rs:1150-1183",
+        "title": "update_times 只读挂载与 immutable 检查顺序及 now 语义偏差"
+      },
+      {
+        "eid": "e7-030",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "open-rc-03",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/fs.rs:13-29",
+        "title": "statfs 统计信息全部硬编码为常量"
+      },
+      {
+        "eid": "e7-034",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-25",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:205-212",
+        "title": "VKILL 仅在 ECHOK 置位时清行，否则落入普通字符处理"
+      },
+      {
+        "eid": "e7-035",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-17",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:566-569",
+        "title": "VTIME 超时读语义以 todo!() 空桩替代真实实现"
+      },
+      {
+        "eid": "e7-041",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-25",
+        "cross": false,
+        "loc": "kernel/src/pseudofs/dev/tty/terminal/termios.rs:129-139",
+        "title": "is_eol 未处理 _POSIX_VDISABLE 零值导致 NUL 误判行结束"
+      },
+      {
+        "eid": "e7-042",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-18",
+        "cross": false,
+        "loc": "kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:509-521",
+        "title": "drain_input 未清 read_range 与 line_read，残留输入可能重现"
+      },
+      {
+        "eid": "e7-045",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "open-rc-01",
+        "cross": true,
+        "loc": "kernel/src/syscall/fs/ctl.rs:972-1043",
+        "title": "sys_fchownat 非特权用户改属主校验逻辑错误"
+      },
+      {
+        "eid": "e7-047",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-17",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:566-569",
+        "title": "VTIME>0 非规范读路径直接 todo!() 触发内核 panic"
+      },
+      {
+        "eid": "e7-054",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-09",
+        "cross": true,
+        "loc": "kernel/src/syscall/fs/ctl.rs:551-556",
+        "title": "getdents64 按用户 len 无上限分配内核 Vec"
+      },
+      {
+        "eid": "e7-055",
+        "occ": 1,
+        "validity": "borderline",
+        "rc_id": "open-rc-06",
+        "cross": true,
+        "loc": "kernel/src/file/mod.rs:220-227",
+        "title": "FileLike::from_fd 默认 downcast 失败返回 EINVAL 与 File 实现不一致"
+      },
+      {
+        "eid": "e7-056",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-06",
+        "cross": false,
+        "loc": "kernel/src/syscall/fs/ctl.rs:179-190",
+        "title": "sys_chroot 未做特权与目录搜索权限校验"
+      },
+      {
+        "eid": "e7-060",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-14",
+        "cross": false,
+        "loc": "kernel/src/pseudofs/dev/mod.rs:35-37",
+        "title": "random/urandom 共用固定种子 SmallRng，非密码学安全"
+      },
+      {
+        "eid": "e7-061",
+        "occ": 1,
+        "validity": "borderline",
+        "rc_id": "open-rc-07",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/dev/tty/mod.rs:115-137",
+        "title": "TCSETSW/TCSETSW2 未排空输出即改 termios"
+      },
+      {
+        "eid": "e7-064",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-03",
+        "cross": false,
+        "loc": "kernel/src/syscall/fs/ctl.rs:101-125",
+        "title": "sys_ioctl 对未知命令静默吞掉 ENOTTY 日志但返回错误"
+      },
+      {
+        "eid": "e7-065",
+        "occ": 1,
+        "validity": "invalid_fp_or_inflation",
+        "rc_id": null,
+        "cross": false,
+        "loc": "kernel/src/file/fs.rs:410-421",
+        "title": "Directory::from_fd 对非目录 fd 返回 BrokenPipe 而非 ENOTDIR"
+      },
+      {
+        "eid": "e7-066",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-22",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/dev/tty/pty.rs:47-55",
+        "title": "pty write 缓冲区满时静默丢弃字节仅告警"
+      },
+      {
+        "eid": "e7-068",
+        "occ": 1,
+        "validity": "invalid_fp_or_inflation",
+        "rc_id": null,
+        "cross": false,
+        "loc": "kernel/src/pseudofs/dev/mod.rs:119-138",
+        "title": "/dev/full 读返回零而非 EOF，语义与 Linux 不符"
+      },
+      {
+        "eid": "e7-070",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-12",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/mod.rs:98-106",
+        "title": "/sys 伪文件系统以静态文件与哑符号链接伪造"
+      },
+      {
+        "eid": "e7-073",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-23",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/dev/tty/mod.rs:173-189",
+        "title": "TIOCNOTTY 未发送 SIGHUP/SIGCONT"
+      },
+      {
+        "eid": "e7-078",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "open-rc-08",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/device.rs:137-144",
+        "title": "set_len 以空写探测代替真实截断语义"
+      },
+      {
+        "eid": "e7-079",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-07",
+        "cross": true,
+        "loc": "kernel/src/syscall/fs/ctl.rs:334-357",
+        "title": "mknodat 特殊设备节点降级为普通文件并仅登记旁路表"
+      },
+      {
+        "eid": "e7-080",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-05",
+        "cross": true,
+        "loc": "kernel/src/file/fs.rs:48-55",
+        "title": "inode_flags 全局表按路径字符串存储且永不清理"
+      },
+      {
+        "eid": "e7-081",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-15",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/dev/mod.rs:160-178",
+        "title": "块设备 vda~vdd 为哑桩，读写恒返回 NoSuchDevice"
+      },
+      {
+        "eid": "e7-082",
+        "occ": 1,
+        "validity": "borderline",
+        "rc_id": "open-rc-09",
+        "cross": true,
+        "loc": "kernel/src/file/fs.rs:198-225",
+        "title": "metadata_to_kstat 将 btime 错误映射为 ctime"
+      },
+      {
+        "eid": "e7-083",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "open-rc-10",
+        "cross": false,
+        "loc": "kernel/src/pseudofs/dev/mod.rs:140-158",
+        "title": "cpu_dma_latency 设备读恒失败、写丢弃数据"
+      }
+    ],
+    "multiview_v2_relational_units_only": [
+      {
+        "eid": "e7-003",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-23",
+        "cross": false,
+        "loc": "kernel/src/pseudofs/dev/tty/mod.rs:138-163",
+        "title": "TCFLSH/TIOCSPTLCK 等 ioctl 静默忽略"
+      },
+      {
+        "eid": "e7-012",
+        "occ": 1,
+        "validity": "invalid_fp_or_inflation",
+        "rc_id": null,
+        "cross": true,
+        "loc": "kernel/src/file/fs.rs:460-466",
+        "title": "Directory::write 返回 BadFileDescriptor 与 read 不一致"
+      },
+      {
+        "eid": "e7-016",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "open-rc-01",
+        "cross": true,
+        "loc": "kernel/src/syscall/fs/ctl.rs:1024-1030",
+        "title": "fchownat 非特权属主变更校验条件过严且语义偏差"
+      },
+      {
+        "eid": "e7-022",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-05",
+        "cross": true,
+        "loc": "kernel/src/syscall/fs/ctl.rs:92-100",
+        "title": "FS_IOC_GETFLAGS/SETFLAGS 以路径字符串为键的全局表"
+      },
+      {
+        "eid": "e7-026",
+        "occ": 1,
+        "validity": "borderline",
+        "rc_id": "open-rc-02",
+        "cross": false,
+        "loc": "kernel/src/file/fs.rs:480-486",
+        "title": "Directory::set_status_flags 丢弃 O_APPEND 且不更新 nonblock 缓存"
+      },
+      {
+        "eid": "e7-029",
+        "occ": 1,
+        "validity": "invalid_fp_or_inflation",
+        "rc_id": null,
+        "cross": false,
+        "loc": "kernel/src/syscall/fs/ctl.rs:1150-1183",
+        "title": "update_times 只读挂载与 immutable 检查顺序及 now 语义偏差"
+      },
+      {
+        "eid": "e7-045",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "open-rc-01",
+        "cross": true,
+        "loc": "kernel/src/syscall/fs/ctl.rs:972-1043",
+        "title": "sys_fchownat 非特权用户改属主校验逻辑错误"
+      },
+      {
+        "eid": "e7-051",
+        "occ": 1,
+        "validity": "invalid_fp_or_inflation",
+        "rc_id": null,
+        "cross": false,
+        "loc": "kernel/src/syscall/fs/ctl.rs:888-921",
+        "title": "readlinkat 对 size==0 返回 InvalidInput 且未校验 dirfd 类型"
+      },
+      {
+        "eid": "e7-054",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-09",
+        "cross": true,
+        "loc": "kernel/src/syscall/fs/ctl.rs:551-556",
+        "title": "getdents64 按用户 len 无上限分配内核 Vec"
+      },
+      {
+        "eid": "e7-055",
+        "occ": 1,
+        "validity": "borderline",
+        "rc_id": "open-rc-06",
+        "cross": true,
+        "loc": "kernel/src/file/mod.rs:220-227",
+        "title": "FileLike::from_fd 默认 downcast 失败返回 EINVAL 与 File 实现不一致"
+      },
+      {
+        "eid": "e7-056",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-06",
+        "cross": false,
+        "loc": "kernel/src/syscall/fs/ctl.rs:179-190",
+        "title": "sys_chroot 未做特权与目录搜索权限校验"
+      },
+      {
+        "eid": "e7-061",
+        "occ": 1,
+        "validity": "borderline",
+        "rc_id": "open-rc-07",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/dev/tty/mod.rs:115-137",
+        "title": "TCSETSW/TCSETSW2 未排空输出即改 termios"
+      },
+      {
+        "eid": "e7-064",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-03",
+        "cross": false,
+        "loc": "kernel/src/syscall/fs/ctl.rs:101-125",
+        "title": "sys_ioctl 对未知命令静默吞掉 ENOTTY 日志但返回错误"
+      },
+      {
+        "eid": "e7-065",
+        "occ": 1,
+        "validity": "invalid_fp_or_inflation",
+        "rc_id": null,
+        "cross": false,
+        "loc": "kernel/src/file/fs.rs:410-421",
+        "title": "Directory::from_fd 对非目录 fd 返回 BrokenPipe 而非 ENOTDIR"
+      },
+      {
+        "eid": "e7-066",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-22",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/dev/tty/pty.rs:47-55",
+        "title": "pty write 缓冲区满时静默丢弃字节仅告警"
+      },
+      {
+        "eid": "e7-073",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-23",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/dev/tty/mod.rs:173-189",
+        "title": "TIOCNOTTY 未发送 SIGHUP/SIGCONT"
+      },
+      {
+        "eid": "e7-079",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-07",
+        "cross": true,
+        "loc": "kernel/src/syscall/fs/ctl.rs:334-357",
+        "title": "mknodat 特殊设备节点降级为普通文件并仅登记旁路表"
+      }
+    ],
+    "multiview_v2_residual_units_only": [
+      {
+        "eid": "e7-002",
+        "occ": 1,
+        "validity": "invalid_fp_or_inflation",
+        "rc_id": null,
+        "cross": true,
+        "loc": "kernel/src/file/mod.rs:329-361",
+        "title": "notify_async_io 信号编号越界静默丢弃"
+      },
+      {
+        "eid": "e7-007",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-25",
+        "cross": false,
+        "loc": "kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:230-233",
+        "title": "规范模式丢弃非可打印非控制字符（如 UTF-8 高位字节）"
+      },
+      {
+        "eid": "e7-008",
+        "occ": 1,
+        "validity": "invalid_fp_or_inflation",
+        "rc_id": null,
+        "cross": false,
+        "loc": "kernel/src/file/fs.rs:57-74",
+        "title": "atime 更新启发式与 relatime 语义偏差"
+      },
+      {
+        "eid": "e7-010",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-01",
+        "cross": true,
+        "loc": "kernel/src/syscall/mod.rs:858-862",
+        "title": "userfaultfd/io_uring/perf_event_open等系统调用为伪实现或哑句柄"
+      },
+      {
+        "eid": "e7-024",
+        "occ": 1,
+        "validity": "invalid_fp_or_inflation",
+        "rc_id": null,
+        "cross": false,
+        "loc": "kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:198-201",
+        "title": "非规范模式忽略 VMIN/VTIME 语义直接 try_push"
+      },
+      {
+        "eid": "e7-030",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "open-rc-03",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/fs.rs:13-29",
+        "title": "statfs 统计信息全部硬编码为常量"
+      },
+      {
+        "eid": "e7-034",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-25",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:205-212",
+        "title": "VKILL 仅在 ECHOK 置位时清行，否则落入普通字符处理"
+      },
+      {
+        "eid": "e7-035",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-17",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:566-569",
+        "title": "VTIME 超时读语义以 todo!() 空桩替代真实实现"
+      },
+      {
+        "eid": "e7-041",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-25",
+        "cross": false,
+        "loc": "kernel/src/pseudofs/dev/tty/terminal/termios.rs:129-139",
+        "title": "is_eol 未处理 _POSIX_VDISABLE 零值导致 NUL 误判行结束"
+      },
+      {
+        "eid": "e7-042",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-18",
+        "cross": false,
+        "loc": "kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:509-521",
+        "title": "drain_input 未清 read_range 与 line_read，残留输入可能重现"
+      },
+      {
+        "eid": "e7-047",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-17",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:566-569",
+        "title": "VTIME>0 非规范读路径直接 todo!() 触发内核 panic"
+      },
+      {
+        "eid": "e7-052",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-22",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:391-401",
+        "title": "SimpleReader 对换行插入 CR 且忽略 push 失败"
+      },
+      {
+        "eid": "e7-060",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-14",
+        "cross": false,
+        "loc": "kernel/src/pseudofs/dev/mod.rs:35-37",
+        "title": "random/urandom 共用固定种子 SmallRng，非密码学安全"
+      },
+      {
+        "eid": "e7-068",
+        "occ": 1,
+        "validity": "invalid_fp_or_inflation",
+        "rc_id": null,
+        "cross": false,
+        "loc": "kernel/src/pseudofs/dev/mod.rs:119-138",
+        "title": "/dev/full 读返回零而非 EOF，语义与 Linux 不符"
+      },
+      {
+        "eid": "e7-070",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-12",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/mod.rs:98-106",
+        "title": "/sys 伪文件系统以静态文件与哑符号链接伪造"
+      },
+      {
+        "eid": "e7-078",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "open-rc-08",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/device.rs:137-144",
+        "title": "set_len 以空写探测代替真实截断语义"
+      },
+      {
+        "eid": "e7-080",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-05",
+        "cross": true,
+        "loc": "kernel/src/file/fs.rs:48-55",
+        "title": "inode_flags 全局表按路径字符串存储且永不清理"
+      },
+      {
+        "eid": "e7-081",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-15",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/dev/mod.rs:160-178",
+        "title": "块设备 vda~vdd 为哑桩，读写恒返回 NoSuchDevice"
+      },
+      {
+        "eid": "e7-082",
+        "occ": 1,
+        "validity": "borderline",
+        "rc_id": "open-rc-09",
+        "cross": true,
+        "loc": "kernel/src/file/fs.rs:198-225",
+        "title": "metadata_to_kstat 将 btime 错误映射为 ctime"
+      },
+      {
+        "eid": "e7-083",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "open-rc-10",
+        "cross": false,
+        "loc": "kernel/src/pseudofs/dev/mod.rs:140-158",
+        "title": "cpu_dma_latency 设备读恒失败、写丢弃数据"
+      }
+    ],
+    "diag_multiview_2400trunc": [
+      {
+        "eid": "e7-004",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-13",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/device.rs:133-144",
+        "title": "设备节点 append/set_len 为哑实现"
+      },
+      {
+        "eid": "e7-010",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-01",
+        "cross": true,
+        "loc": "kernel/src/syscall/mod.rs:858-862",
+        "title": "userfaultfd/io_uring/perf_event_open等系统调用为伪实现或哑句柄"
+      },
+      {
+        "eid": "e7-020",
+        "occ": 1,
+        "validity": "invalid_fp_or_inflation",
+        "rc_id": null,
+        "cross": false,
+        "loc": "kernel/src/pseudofs/fs.rs:31-37",
+        "title": "SimpleFs 注释声称 slab 分配 inode 但仅存空单元"
+      },
+      {
+        "eid": "e7-023",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-25",
+        "cross": false,
+        "loc": "kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:230-233",
+        "title": "规范模式仅接受空格与可打印ASCII，丢弃其余输入字节"
+      },
+      {
+        "eid": "e7-025",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-17",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:561-598",
+        "title": "非规范模式 VTIME 分支直接 todo!() 空桩"
+      },
+      {
+        "eid": "e7-028",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-22",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/dev/tty/pty.rs:47-86",
+        "title": "PTY 写端缓冲区满时静默丢弃数据"
+      },
+      {
+        "eid": "e7-033",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-12",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/mod.rs:98-102",
+        "title": "/sys/class/graphics/fb0/device/subsystem 符号链接指向 whatever"
+      },
+      {
+        "eid": "e7-043",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-25",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:205-212",
+        "title": "规范模式 VKILL 语义与 ECHOK 回显开关错误耦合"
+      },
+      {
+        "eid": "e7-057",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-14",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/dev/mod.rs:35-37",
+        "title": "随机源使用固定种子 SmallRng，/dev/random 可预测"
+      },
+      {
+        "eid": "e7-063",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "open-rc-03",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/fs.rs:13-29",
+        "title": "伪文件系统 statfs 返回硬编码假统计"
+      },
+      {
+        "eid": "e7-081",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "rc-15",
+        "cross": true,
+        "loc": "kernel/src/pseudofs/dev/mod.rs:160-178",
+        "title": "块设备 vda~vdd 为哑桩，读写恒返回 NoSuchDevice"
+      },
+      {
+        "eid": "e7-083",
+        "occ": 1,
+        "validity": "valid",
+        "rc_id": "open-rc-10",
+        "cross": false,
+        "loc": "kernel/src/pseudofs/dev/mod.rs:140-158",
+        "title": "cpu_dma_latency 设备读恒失败、写丢弃数据"
+      }
+    ]
+  }
+}

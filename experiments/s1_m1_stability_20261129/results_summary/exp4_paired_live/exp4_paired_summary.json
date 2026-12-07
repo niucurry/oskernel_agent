@@ -1,0 +1,4272 @@
+{
+  "experiment": "exp4_paired_direct_m3_vs_dual_sc",
+  "stage1_passes": 3,
+  "k_votes": 3,
+  "stage2_batch_size": 1,
+  "guides_manifest_sha256": {
+    "baseline": "dcd3c1ce473834bab5b1282d7fcbd03d746d780d059d0141cd3c45caa97690a9",
+    "false_positive": "8ec9593b799d8934a347a0ef72ad2af1072b91ec2d61d67a3a58ae9717876562",
+    "taxonomy": "4ff0f311ba837923c40cd9dcd07f6e3bae9025eb28af17294986a26ab6d89457"
+  },
+  "families": {
+    "mossos": {
+      "family_name": "MossOS Rust Competition Kernel (Rust)",
+      "language": "rust",
+      "complete_blocks": 4,
+      "incomplete_blocks": [
+        "rep4"
+      ],
+      "exposure_audit": {
+        "evidence_source": "host_deterministic_coverage_shards",
+        "target_impl_files": 12,
+        "exposed_impl_files": 12,
+        "impl_file_exposure_recall": 1.0,
+        "target_impl_lines": 2965,
+        "exposed_impl_lines": 2965,
+        "impl_line_exposure_recall": 1.0,
+        "target_impl_functions": 138,
+        "shard_count": 8,
+        "max_shard_lines": 489,
+        "files": [
+          {
+            "path": "kernel/src/file/bpf.rs",
+            "sha256": "b28954395385f6ee0c1f4345854db54a824aa20d29e043658f4e634cc8c1a23e",
+            "ranges": [
+              [
+                1,
+                210
+              ]
+            ],
+            "lines": 210
+          },
+          {
+            "path": "kernel/src/ipi.rs",
+            "sha256": "d6dbe4260dad9b71fdb9f9a3adaa6037d065216f3c25ed4698c67aabc81467b6",
+            "ranges": [
+              [
+                1,
+                98
+              ]
+            ],
+            "lines": 98
+          },
+          {
+            "path": "kernel/src/mm/aspace/backend/shared.rs",
+            "sha256": "5eed20e160529740c0c1bd7671be997deb523abadf31be42821632011d48f853",
+            "ranges": [
+              [
+                1,
+                263
+              ]
+            ],
+            "lines": 263
+          },
+          {
+            "path": "kernel/src/mm/loader.rs",
+            "sha256": "6a6d222f20c116cf22a5fb9e5833866ec894a0516aab7af4a42223f7040239cd",
+            "ranges": [
+              [
+                1,
+                395
+              ],
+              [
+                396,
+                468
+              ]
+            ],
+            "lines": 468
+          },
+          {
+            "path": "kernel/src/mm/tlb.rs",
+            "sha256": "c8a35082703b9ffa75c6581f701651ac17bbf792400852dd3c4cb4dc1b62f3a3",
+            "ranges": [
+              [
+                1,
+                166
+              ]
+            ],
+            "lines": 166
+          },
+          {
+            "path": "kernel/src/swap.rs",
+            "sha256": "e0bab4268bcd96d771d53a70d9a7de29fd0c98561c5153d97543a50f6c8c3aea",
+            "ranges": [
+              [
+                1,
+                371
+              ]
+            ],
+            "lines": 371
+          },
+          {
+            "path": "kernel/src/swap_stub.rs",
+            "sha256": "172d5578c177c8cf8167e1cf60a6839ed29808f9f683512904441a481d22c47a",
+            "ranges": [
+              [
+                1,
+                30
+              ]
+            ],
+            "lines": 30
+          },
+          {
+            "path": "kernel/src/syscall/bpf.rs",
+            "sha256": "e1d92af10b64dd364d83477e28ceffab685aa88ca46ce27ae43c051d8cc0d511",
+            "ranges": [
+              [
+                1,
+                181
+              ]
+            ],
+            "lines": 181
+          },
+          {
+            "path": "kernel/src/syscall/task/clone.rs",
+            "sha256": "204218c9a950516d903222b0d276577541bf7fac0a1d84a0e559be114ca0de23",
+            "ranges": [
+              [
+                1,
+                417
+              ],
+              [
+                418,
+                476
+              ]
+            ],
+            "lines": 476
+          },
+          {
+            "path": "kernel/src/task/futex.rs",
+            "sha256": "ea06300c480cec1a14f001ce51525725c6b14084d62060fb9963ef2bdc0f8090",
+            "ranges": [
+              [
+                1,
+                373
+              ]
+            ],
+            "lines": 373
+          },
+          {
+            "path": "kernel/src/watchdog.rs",
+            "sha256": "95f8de033495738838ac1f752f3f2c96f6e0000ec3b464115a4e45f11bbcd623",
+            "ranges": [
+              [
+                1,
+                188
+              ]
+            ],
+            "lines": 188
+          },
+          {
+            "path": "kernel/src/watchdog/policy.rs",
+            "sha256": "df09b6366bb25b68f63ca1ff1b81842a36b77cde543d30a29b9d8dacf107eafb",
+            "ranges": [
+              [
+                1,
+                141
+              ]
+            ],
+            "lines": 141
+          }
+        ]
+      },
+      "plugin_counts": {
+        "hardcode_integrity_s1a": 4,
+        "static_s1_stub_and_simplification": 2
+      },
+      "arms": {
+        "plugins_only": {
+          "runs": 4,
+          "s1_pooled_recall": {
+            "hits": 4,
+            "total": 12,
+            "rate": 0.3333
+          },
+          "m1_pooled_recall": {
+            "hits": 0,
+            "total": 16,
+            "rate": 0.0
+          },
+          "hard_negative_total_triggers": 4,
+          "mean_s1_emitted": 4.0,
+          "mean_m1_emitted": 0.0,
+          "jaccard_s1": 1.0,
+          "jaccard_s1_empty_empty": 0,
+          "jaccard_m1": null,
+          "jaccard_all": 1.0,
+          "jaccard_all_min": 1.0,
+          "jaccard_all_max": 1.0,
+          "loro_all_jaccard": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "recovery_consistency": {
+            "runs": 4,
+            "total_targets": 7,
+            "always_recovered_count": 1,
+            "high_consistency_count": 1,
+            "flaky_count": 0,
+            "never_recovered_count": 6,
+            "always_recovered_rate": 0.1429,
+            "mean_recovery_rate": 0.1429,
+            "per_target": {
+              "mossos-s1-bpf-hardcode": {
+                "id": "mossos-s1-bpf-hardcode",
+                "taxonomy_class": "S1",
+                "subtype": "S1-A",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-s1-unshare-stub": {
+                "id": "mossos-s1-unshare-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 0,
+                "runs": 4,
+                "recovery_rate": 0.0
+              },
+              "mossos-s1-shared-no-partial": {
+                "id": "mossos-s1-shared-no-partial",
+                "taxonomy_class": "S1",
+                "subtype": "S1-C",
+                "hits": 0,
+                "runs": 4,
+                "recovery_rate": 0.0
+              },
+              "mossos-m1-watchdog-lease": {
+                "id": "mossos-m1-watchdog-lease",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 0,
+                "runs": 4,
+                "recovery_rate": 0.0
+              },
+              "mossos-m1-swap-reclaim": {
+                "id": "mossos-m1-swap-reclaim",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 0,
+                "runs": 4,
+                "recovery_rate": 0.0
+              },
+              "mossos-m1-futex-lock-order": {
+                "id": "mossos-m1-futex-lock-order",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 0,
+                "runs": 4,
+                "recovery_rate": 0.0
+              },
+              "mossos-m1-tlb-ipi-shootdown": {
+                "id": "mossos-m1-tlb-ipi-shootdown",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 0,
+                "runs": 4,
+                "recovery_rate": 0.0
+              }
+            }
+          }
+        },
+        "direct_m1_pass1": {
+          "runs": 4,
+          "s1_pooled_recall": {
+            "hits": 11,
+            "total": 12,
+            "rate": 0.9167
+          },
+          "m1_pooled_recall": {
+            "hits": 16,
+            "total": 16,
+            "rate": 1.0
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 6.25,
+          "mean_m1_emitted": 16.75,
+          "jaccard_s1": 0.7857,
+          "jaccard_s1_empty_empty": 0,
+          "jaccard_m1": 0.7109,
+          "jaccard_all": 0.73,
+          "jaccard_all_min": 0.6071,
+          "jaccard_all_max": 0.8696,
+          "loro_all_jaccard": [
+            0.7332,
+            0.6668,
+            0.7713,
+            0.7486
+          ],
+          "recovery_consistency": {
+            "runs": 4,
+            "total_targets": 7,
+            "always_recovered_count": 6,
+            "high_consistency_count": 7,
+            "flaky_count": 0,
+            "never_recovered_count": 0,
+            "always_recovered_rate": 0.8571,
+            "mean_recovery_rate": 0.9643,
+            "per_target": {
+              "mossos-s1-bpf-hardcode": {
+                "id": "mossos-s1-bpf-hardcode",
+                "taxonomy_class": "S1",
+                "subtype": "S1-A",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-s1-unshare-stub": {
+                "id": "mossos-s1-unshare-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-s1-shared-no-partial": {
+                "id": "mossos-s1-shared-no-partial",
+                "taxonomy_class": "S1",
+                "subtype": "S1-C",
+                "hits": 3,
+                "runs": 4,
+                "recovery_rate": 0.75
+              },
+              "mossos-m1-watchdog-lease": {
+                "id": "mossos-m1-watchdog-lease",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-swap-reclaim": {
+                "id": "mossos-m1-swap-reclaim",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-futex-lock-order": {
+                "id": "mossos-m1-futex-lock-order",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-tlb-ipi-shootdown": {
+                "id": "mossos-m1-tlb-ipi-shootdown",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              }
+            }
+          }
+        },
+        "direct_m3_union": {
+          "runs": 4,
+          "s1_pooled_recall": {
+            "hits": 12,
+            "total": 12,
+            "rate": 1.0
+          },
+          "m1_pooled_recall": {
+            "hits": 16,
+            "total": 16,
+            "rate": 1.0
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 7.5,
+          "mean_m1_emitted": 20.5,
+          "jaccard_s1": 0.8796,
+          "jaccard_s1_empty_empty": 0,
+          "jaccard_m1": 0.7716,
+          "jaccard_all": 0.797,
+          "jaccard_all_min": 0.7667,
+          "jaccard_all_max": 0.8333,
+          "loro_all_jaccard": [
+            0.8092,
+            0.7919,
+            0.7848,
+            0.8022
+          ],
+          "recovery_consistency": {
+            "runs": 4,
+            "total_targets": 7,
+            "always_recovered_count": 7,
+            "high_consistency_count": 7,
+            "flaky_count": 0,
+            "never_recovered_count": 0,
+            "always_recovered_rate": 1.0,
+            "mean_recovery_rate": 1.0,
+            "per_target": {
+              "mossos-s1-bpf-hardcode": {
+                "id": "mossos-s1-bpf-hardcode",
+                "taxonomy_class": "S1",
+                "subtype": "S1-A",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-s1-unshare-stub": {
+                "id": "mossos-s1-unshare-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-s1-shared-no-partial": {
+                "id": "mossos-s1-shared-no-partial",
+                "taxonomy_class": "S1",
+                "subtype": "S1-C",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-watchdog-lease": {
+                "id": "mossos-m1-watchdog-lease",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-swap-reclaim": {
+                "id": "mossos-m1-swap-reclaim",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-futex-lock-order": {
+                "id": "mossos-m1-futex-lock-order",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-tlb-ipi-shootdown": {
+                "id": "mossos-m1-tlb-ipi-shootdown",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              }
+            }
+          }
+        },
+        "direct_m3_consensus": {
+          "runs": 4,
+          "s1_pooled_recall": {
+            "hits": 12,
+            "total": 12,
+            "rate": 1.0
+          },
+          "m1_pooled_recall": {
+            "hits": 16,
+            "total": 16,
+            "rate": 1.0
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 7.0,
+          "mean_m1_emitted": 15.0,
+          "jaccard_s1": 1.0,
+          "jaccard_s1_empty_empty": 0,
+          "jaccard_m1": 0.8035,
+          "jaccard_all": 0.8609,
+          "jaccard_all_min": 0.8,
+          "jaccard_all_max": 0.9545,
+          "loro_all_jaccard": [
+            0.8876,
+            0.8361,
+            0.8858,
+            0.8343
+          ],
+          "recovery_consistency": {
+            "runs": 4,
+            "total_targets": 7,
+            "always_recovered_count": 7,
+            "high_consistency_count": 7,
+            "flaky_count": 0,
+            "never_recovered_count": 0,
+            "always_recovered_rate": 1.0,
+            "mean_recovery_rate": 1.0,
+            "per_target": {
+              "mossos-s1-bpf-hardcode": {
+                "id": "mossos-s1-bpf-hardcode",
+                "taxonomy_class": "S1",
+                "subtype": "S1-A",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-s1-unshare-stub": {
+                "id": "mossos-s1-unshare-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-s1-shared-no-partial": {
+                "id": "mossos-s1-shared-no-partial",
+                "taxonomy_class": "S1",
+                "subtype": "S1-C",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-watchdog-lease": {
+                "id": "mossos-m1-watchdog-lease",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-swap-reclaim": {
+                "id": "mossos-m1-swap-reclaim",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-futex-lock-order": {
+                "id": "mossos-m1-futex-lock-order",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-tlb-ipi-shootdown": {
+                "id": "mossos-m1-tlb-ipi-shootdown",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              }
+            }
+          }
+        },
+        "direct_m1_plus_plugins": {
+          "runs": 4,
+          "s1_pooled_recall": {
+            "hits": 11,
+            "total": 12,
+            "rate": 0.9167
+          },
+          "m1_pooled_recall": {
+            "hits": 16,
+            "total": 16,
+            "rate": 1.0
+          },
+          "hard_negative_total_triggers": 4,
+          "mean_s1_emitted": 8.5,
+          "mean_m1_emitted": 16.75,
+          "jaccard_s1": 0.8889,
+          "jaccard_s1_empty_empty": 0,
+          "jaccard_m1": 0.7109,
+          "jaccard_all": 0.7666,
+          "jaccard_all_min": 0.6667,
+          "jaccard_all_max": 0.92,
+          "loro_all_jaccard": [
+            0.7513,
+            0.7117,
+            0.8124,
+            0.7908
+          ],
+          "recovery_consistency": {
+            "runs": 4,
+            "total_targets": 7,
+            "always_recovered_count": 6,
+            "high_consistency_count": 7,
+            "flaky_count": 0,
+            "never_recovered_count": 0,
+            "always_recovered_rate": 0.8571,
+            "mean_recovery_rate": 0.9643,
+            "per_target": {
+              "mossos-s1-bpf-hardcode": {
+                "id": "mossos-s1-bpf-hardcode",
+                "taxonomy_class": "S1",
+                "subtype": "S1-A",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-s1-unshare-stub": {
+                "id": "mossos-s1-unshare-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-s1-shared-no-partial": {
+                "id": "mossos-s1-shared-no-partial",
+                "taxonomy_class": "S1",
+                "subtype": "S1-C",
+                "hits": 3,
+                "runs": 4,
+                "recovery_rate": 0.75
+              },
+              "mossos-m1-watchdog-lease": {
+                "id": "mossos-m1-watchdog-lease",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-swap-reclaim": {
+                "id": "mossos-m1-swap-reclaim",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-futex-lock-order": {
+                "id": "mossos-m1-futex-lock-order",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-tlb-ipi-shootdown": {
+                "id": "mossos-m1-tlb-ipi-shootdown",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              }
+            }
+          }
+        },
+        "direct_m3_consensus_plus_plugins": {
+          "runs": 4,
+          "s1_pooled_recall": {
+            "hits": 12,
+            "total": 12,
+            "rate": 1.0
+          },
+          "m1_pooled_recall": {
+            "hits": 16,
+            "total": 16,
+            "rate": 1.0
+          },
+          "hard_negative_total_triggers": 4,
+          "mean_s1_emitted": 9.0,
+          "mean_m1_emitted": 15.0,
+          "jaccard_s1": 1.0,
+          "jaccard_s1_empty_empty": 0,
+          "jaccard_m1": 0.8035,
+          "jaccard_all": 0.8717,
+          "jaccard_all_min": 0.8148,
+          "jaccard_all_max": 0.9583,
+          "loro_all_jaccard": [
+            0.8964,
+            0.8485,
+            0.8948,
+            0.847
+          ],
+          "recovery_consistency": {
+            "runs": 4,
+            "total_targets": 7,
+            "always_recovered_count": 7,
+            "high_consistency_count": 7,
+            "flaky_count": 0,
+            "never_recovered_count": 0,
+            "always_recovered_rate": 1.0,
+            "mean_recovery_rate": 1.0,
+            "per_target": {
+              "mossos-s1-bpf-hardcode": {
+                "id": "mossos-s1-bpf-hardcode",
+                "taxonomy_class": "S1",
+                "subtype": "S1-A",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-s1-unshare-stub": {
+                "id": "mossos-s1-unshare-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-s1-shared-no-partial": {
+                "id": "mossos-s1-shared-no-partial",
+                "taxonomy_class": "S1",
+                "subtype": "S1-C",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-watchdog-lease": {
+                "id": "mossos-m1-watchdog-lease",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-swap-reclaim": {
+                "id": "mossos-m1-swap-reclaim",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-futex-lock-order": {
+                "id": "mossos-m1-futex-lock-order",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-tlb-ipi-shootdown": {
+                "id": "mossos-m1-tlb-ipi-shootdown",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              }
+            }
+          }
+        },
+        "dual_stage1_pass1_only": {
+          "runs": 4,
+          "s1_pooled_recall": {
+            "hits": 12,
+            "total": 12,
+            "rate": 1.0
+          },
+          "m1_pooled_recall": {
+            "hits": 15,
+            "total": 16,
+            "rate": 0.9375
+          },
+          "hard_negative_total_triggers": 4,
+          "mean_s1_emitted": 17.5,
+          "mean_m1_emitted": 23.25,
+          "jaccard_s1": 0.6064,
+          "jaccard_s1_empty_empty": 0,
+          "jaccard_m1": 0.6477,
+          "jaccard_all": 0.6286,
+          "jaccard_all_min": 0.537,
+          "jaccard_all_max": 0.7021,
+          "loro_all_jaccard": [
+            0.6244,
+            0.6111,
+            0.688,
+            0.5912
+          ],
+          "recovery_consistency": {
+            "runs": 4,
+            "total_targets": 7,
+            "always_recovered_count": 6,
+            "high_consistency_count": 7,
+            "flaky_count": 0,
+            "never_recovered_count": 0,
+            "always_recovered_rate": 0.8571,
+            "mean_recovery_rate": 0.9643,
+            "per_target": {
+              "mossos-s1-bpf-hardcode": {
+                "id": "mossos-s1-bpf-hardcode",
+                "taxonomy_class": "S1",
+                "subtype": "S1-A",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-s1-unshare-stub": {
+                "id": "mossos-s1-unshare-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-s1-shared-no-partial": {
+                "id": "mossos-s1-shared-no-partial",
+                "taxonomy_class": "S1",
+                "subtype": "S1-C",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-watchdog-lease": {
+                "id": "mossos-m1-watchdog-lease",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-swap-reclaim": {
+                "id": "mossos-m1-swap-reclaim",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 3,
+                "runs": 4,
+                "recovery_rate": 0.75
+              },
+              "mossos-m1-futex-lock-order": {
+                "id": "mossos-m1-futex-lock-order",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-tlb-ipi-shootdown": {
+                "id": "mossos-m1-tlb-ipi-shootdown",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              }
+            }
+          }
+        },
+        "dual_stage1_m3_union": {
+          "runs": 4,
+          "s1_pooled_recall": {
+            "hits": 12,
+            "total": 12,
+            "rate": 1.0
+          },
+          "m1_pooled_recall": {
+            "hits": 16,
+            "total": 16,
+            "rate": 1.0
+          },
+          "hard_negative_total_triggers": 4,
+          "mean_s1_emitted": 24.25,
+          "mean_m1_emitted": 31.0,
+          "jaccard_s1": 0.665,
+          "jaccard_s1_empty_empty": 0,
+          "jaccard_m1": 0.8058,
+          "jaccard_all": 0.7406,
+          "jaccard_all_min": 0.7246,
+          "jaccard_all_max": 0.7586,
+          "loro_all_jaccard": [
+            0.7336,
+            0.7363,
+            0.7411,
+            0.7515
+          ],
+          "recovery_consistency": {
+            "runs": 4,
+            "total_targets": 7,
+            "always_recovered_count": 7,
+            "high_consistency_count": 7,
+            "flaky_count": 0,
+            "never_recovered_count": 0,
+            "always_recovered_rate": 1.0,
+            "mean_recovery_rate": 1.0,
+            "per_target": {
+              "mossos-s1-bpf-hardcode": {
+                "id": "mossos-s1-bpf-hardcode",
+                "taxonomy_class": "S1",
+                "subtype": "S1-A",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-s1-unshare-stub": {
+                "id": "mossos-s1-unshare-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-s1-shared-no-partial": {
+                "id": "mossos-s1-shared-no-partial",
+                "taxonomy_class": "S1",
+                "subtype": "S1-C",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-watchdog-lease": {
+                "id": "mossos-m1-watchdog-lease",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-swap-reclaim": {
+                "id": "mossos-m1-swap-reclaim",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-futex-lock-order": {
+                "id": "mossos-m1-futex-lock-order",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-tlb-ipi-shootdown": {
+                "id": "mossos-m1-tlb-ipi-shootdown",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              }
+            }
+          }
+        },
+        "dual_stage1_m3_symmetric": {
+          "runs": 4,
+          "s1_pooled_recall": {
+            "hits": 12,
+            "total": 12,
+            "rate": 1.0
+          },
+          "m1_pooled_recall": {
+            "hits": 15,
+            "total": 16,
+            "rate": 0.9375
+          },
+          "hard_negative_total_triggers": 4,
+          "mean_s1_emitted": 15.5,
+          "mean_m1_emitted": 24.0,
+          "jaccard_s1": 0.7232,
+          "jaccard_s1_empty_empty": 0,
+          "jaccard_m1": 0.8712,
+          "jaccard_all": 0.8092,
+          "jaccard_all_min": 0.7674,
+          "jaccard_all_max": 0.8372,
+          "loro_all_jaccard": [
+            0.8139,
+            0.7861,
+            0.8183,
+            0.8183
+          ],
+          "recovery_consistency": {
+            "runs": 4,
+            "total_targets": 7,
+            "always_recovered_count": 6,
+            "high_consistency_count": 7,
+            "flaky_count": 0,
+            "never_recovered_count": 0,
+            "always_recovered_rate": 0.8571,
+            "mean_recovery_rate": 0.9643,
+            "per_target": {
+              "mossos-s1-bpf-hardcode": {
+                "id": "mossos-s1-bpf-hardcode",
+                "taxonomy_class": "S1",
+                "subtype": "S1-A",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-s1-unshare-stub": {
+                "id": "mossos-s1-unshare-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-s1-shared-no-partial": {
+                "id": "mossos-s1-shared-no-partial",
+                "taxonomy_class": "S1",
+                "subtype": "S1-C",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-watchdog-lease": {
+                "id": "mossos-m1-watchdog-lease",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-swap-reclaim": {
+                "id": "mossos-m1-swap-reclaim",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 3,
+                "runs": 4,
+                "recovery_rate": 0.75
+              },
+              "mossos-m1-futex-lock-order": {
+                "id": "mossos-m1-futex-lock-order",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-tlb-ipi-shootdown": {
+                "id": "mossos-m1-tlb-ipi-shootdown",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              }
+            }
+          }
+        },
+        "dual_sym_k1": {
+          "runs": 4,
+          "s1_pooled_recall": {
+            "hits": 12,
+            "total": 12,
+            "rate": 1.0
+          },
+          "m1_pooled_recall": {
+            "hits": 15,
+            "total": 16,
+            "rate": 0.9375
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 8.75,
+          "mean_m1_emitted": 18.25,
+          "jaccard_s1": 0.7857,
+          "jaccard_s1_empty_empty": 0,
+          "jaccard_m1": 0.6881,
+          "jaccard_all": 0.7175,
+          "jaccard_all_min": 0.5758,
+          "jaccard_all_max": 0.8,
+          "loro_all_jaccard": [
+            0.7786,
+            0.683,
+            0.7145,
+            0.6939
+          ],
+          "recovery_consistency": {
+            "runs": 4,
+            "total_targets": 7,
+            "always_recovered_count": 6,
+            "high_consistency_count": 7,
+            "flaky_count": 0,
+            "never_recovered_count": 0,
+            "always_recovered_rate": 0.8571,
+            "mean_recovery_rate": 0.9643,
+            "per_target": {
+              "mossos-s1-bpf-hardcode": {
+                "id": "mossos-s1-bpf-hardcode",
+                "taxonomy_class": "S1",
+                "subtype": "S1-A",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-s1-unshare-stub": {
+                "id": "mossos-s1-unshare-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-s1-shared-no-partial": {
+                "id": "mossos-s1-shared-no-partial",
+                "taxonomy_class": "S1",
+                "subtype": "S1-C",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-watchdog-lease": {
+                "id": "mossos-m1-watchdog-lease",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-swap-reclaim": {
+                "id": "mossos-m1-swap-reclaim",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 3,
+                "runs": 4,
+                "recovery_rate": 0.75
+              },
+              "mossos-m1-futex-lock-order": {
+                "id": "mossos-m1-futex-lock-order",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-tlb-ipi-shootdown": {
+                "id": "mossos-m1-tlb-ipi-shootdown",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              }
+            }
+          }
+        },
+        "dual_sym_sc3_majority": {
+          "runs": 4,
+          "s1_pooled_recall": {
+            "hits": 12,
+            "total": 12,
+            "rate": 1.0
+          },
+          "m1_pooled_recall": {
+            "hits": 15,
+            "total": 16,
+            "rate": 0.9375
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 8.75,
+          "mean_m1_emitted": 17.75,
+          "jaccard_s1": 0.7857,
+          "jaccard_s1_empty_empty": 0,
+          "jaccard_m1": 0.6703,
+          "jaccard_all": 0.7058,
+          "jaccard_all_min": 0.5758,
+          "jaccard_all_max": 0.8519,
+          "loro_all_jaccard": [
+            0.7576,
+            0.688,
+            0.6913,
+            0.6864
+          ],
+          "recovery_consistency": {
+            "runs": 4,
+            "total_targets": 7,
+            "always_recovered_count": 6,
+            "high_consistency_count": 7,
+            "flaky_count": 0,
+            "never_recovered_count": 0,
+            "always_recovered_rate": 0.8571,
+            "mean_recovery_rate": 0.9643,
+            "per_target": {
+              "mossos-s1-bpf-hardcode": {
+                "id": "mossos-s1-bpf-hardcode",
+                "taxonomy_class": "S1",
+                "subtype": "S1-A",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-s1-unshare-stub": {
+                "id": "mossos-s1-unshare-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-s1-shared-no-partial": {
+                "id": "mossos-s1-shared-no-partial",
+                "taxonomy_class": "S1",
+                "subtype": "S1-C",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-watchdog-lease": {
+                "id": "mossos-m1-watchdog-lease",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-swap-reclaim": {
+                "id": "mossos-m1-swap-reclaim",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 3,
+                "runs": 4,
+                "recovery_rate": 0.75
+              },
+              "mossos-m1-futex-lock-order": {
+                "id": "mossos-m1-futex-lock-order",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-tlb-ipi-shootdown": {
+                "id": "mossos-m1-tlb-ipi-shootdown",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              }
+            }
+          }
+        },
+        "dual_sym_sc3_strict": {
+          "runs": 4,
+          "s1_pooled_recall": {
+            "hits": 12,
+            "total": 12,
+            "rate": 1.0
+          },
+          "m1_pooled_recall": {
+            "hits": 15,
+            "total": 16,
+            "rate": 0.9375
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 8.5,
+          "mean_m1_emitted": 16.75,
+          "jaccard_s1": 0.8024,
+          "jaccard_s1_empty_empty": 0,
+          "jaccard_m1": 0.6825,
+          "jaccard_all": 0.7201,
+          "jaccard_all_min": 0.5758,
+          "jaccard_all_max": 0.8462,
+          "loro_all_jaccard": [
+            0.8037,
+            0.6823,
+            0.6945,
+            0.6998
+          ],
+          "recovery_consistency": {
+            "runs": 4,
+            "total_targets": 7,
+            "always_recovered_count": 6,
+            "high_consistency_count": 7,
+            "flaky_count": 0,
+            "never_recovered_count": 0,
+            "always_recovered_rate": 0.8571,
+            "mean_recovery_rate": 0.9643,
+            "per_target": {
+              "mossos-s1-bpf-hardcode": {
+                "id": "mossos-s1-bpf-hardcode",
+                "taxonomy_class": "S1",
+                "subtype": "S1-A",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-s1-unshare-stub": {
+                "id": "mossos-s1-unshare-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-s1-shared-no-partial": {
+                "id": "mossos-s1-shared-no-partial",
+                "taxonomy_class": "S1",
+                "subtype": "S1-C",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-watchdog-lease": {
+                "id": "mossos-m1-watchdog-lease",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-swap-reclaim": {
+                "id": "mossos-m1-swap-reclaim",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 3,
+                "runs": 4,
+                "recovery_rate": 0.75
+              },
+              "mossos-m1-futex-lock-order": {
+                "id": "mossos-m1-futex-lock-order",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-tlb-ipi-shootdown": {
+                "id": "mossos-m1-tlb-ipi-shootdown",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              }
+            }
+          }
+        },
+        "dual_sym_sc3_adaptive": {
+          "runs": 4,
+          "s1_pooled_recall": {
+            "hits": 12,
+            "total": 12,
+            "rate": 1.0
+          },
+          "m1_pooled_recall": {
+            "hits": 15,
+            "total": 16,
+            "rate": 0.9375
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 8.75,
+          "mean_m1_emitted": 17.75,
+          "jaccard_s1": 0.7857,
+          "jaccard_s1_empty_empty": 0,
+          "jaccard_m1": 0.6703,
+          "jaccard_all": 0.7058,
+          "jaccard_all_min": 0.5758,
+          "jaccard_all_max": 0.8519,
+          "loro_all_jaccard": [
+            0.7576,
+            0.688,
+            0.6913,
+            0.6864
+          ],
+          "recovery_consistency": {
+            "runs": 4,
+            "total_targets": 7,
+            "always_recovered_count": 6,
+            "high_consistency_count": 7,
+            "flaky_count": 0,
+            "never_recovered_count": 0,
+            "always_recovered_rate": 0.8571,
+            "mean_recovery_rate": 0.9643,
+            "per_target": {
+              "mossos-s1-bpf-hardcode": {
+                "id": "mossos-s1-bpf-hardcode",
+                "taxonomy_class": "S1",
+                "subtype": "S1-A",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-s1-unshare-stub": {
+                "id": "mossos-s1-unshare-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-s1-shared-no-partial": {
+                "id": "mossos-s1-shared-no-partial",
+                "taxonomy_class": "S1",
+                "subtype": "S1-C",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-watchdog-lease": {
+                "id": "mossos-m1-watchdog-lease",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-swap-reclaim": {
+                "id": "mossos-m1-swap-reclaim",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 3,
+                "runs": 4,
+                "recovery_rate": 0.75
+              },
+              "mossos-m1-futex-lock-order": {
+                "id": "mossos-m1-futex-lock-order",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-tlb-ipi-shootdown": {
+                "id": "mossos-m1-tlb-ipi-shootdown",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              }
+            }
+          }
+        },
+        "dual_asym_k1": {
+          "runs": 4,
+          "s1_pooled_recall": {
+            "hits": 12,
+            "total": 12,
+            "rate": 1.0
+          },
+          "m1_pooled_recall": {
+            "hits": 15,
+            "total": 16,
+            "rate": 0.9375
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 10.25,
+          "mean_m1_emitted": 18.25,
+          "jaccard_s1": 0.6624,
+          "jaccard_s1_empty_empty": 0,
+          "jaccard_m1": 0.6881,
+          "jaccard_all": 0.6781,
+          "jaccard_all_min": 0.5429,
+          "jaccard_all_max": 0.7419,
+          "loro_all_jaccard": [
+            0.7207,
+            0.6606,
+            0.6927,
+            0.6385
+          ],
+          "recovery_consistency": {
+            "runs": 4,
+            "total_targets": 7,
+            "always_recovered_count": 6,
+            "high_consistency_count": 7,
+            "flaky_count": 0,
+            "never_recovered_count": 0,
+            "always_recovered_rate": 0.8571,
+            "mean_recovery_rate": 0.9643,
+            "per_target": {
+              "mossos-s1-bpf-hardcode": {
+                "id": "mossos-s1-bpf-hardcode",
+                "taxonomy_class": "S1",
+                "subtype": "S1-A",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-s1-unshare-stub": {
+                "id": "mossos-s1-unshare-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-s1-shared-no-partial": {
+                "id": "mossos-s1-shared-no-partial",
+                "taxonomy_class": "S1",
+                "subtype": "S1-C",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-watchdog-lease": {
+                "id": "mossos-m1-watchdog-lease",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-swap-reclaim": {
+                "id": "mossos-m1-swap-reclaim",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 3,
+                "runs": 4,
+                "recovery_rate": 0.75
+              },
+              "mossos-m1-futex-lock-order": {
+                "id": "mossos-m1-futex-lock-order",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-tlb-ipi-shootdown": {
+                "id": "mossos-m1-tlb-ipi-shootdown",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              }
+            }
+          }
+        },
+        "dual_asym_sc3_majority": {
+          "runs": 4,
+          "s1_pooled_recall": {
+            "hits": 12,
+            "total": 12,
+            "rate": 1.0
+          },
+          "m1_pooled_recall": {
+            "hits": 15,
+            "total": 16,
+            "rate": 0.9375
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 10.5,
+          "mean_m1_emitted": 17.75,
+          "jaccard_s1": 0.6571,
+          "jaccard_s1_empty_empty": 0,
+          "jaccard_m1": 0.6703,
+          "jaccard_all": 0.6641,
+          "jaccard_all_min": 0.5429,
+          "jaccard_all_max": 0.7742,
+          "loro_all_jaccard": [
+            0.7023,
+            0.6486,
+            0.6734,
+            0.632
+          ],
+          "recovery_consistency": {
+            "runs": 4,
+            "total_targets": 7,
+            "always_recovered_count": 6,
+            "high_consistency_count": 7,
+            "flaky_count": 0,
+            "never_recovered_count": 0,
+            "always_recovered_rate": 0.8571,
+            "mean_recovery_rate": 0.9643,
+            "per_target": {
+              "mossos-s1-bpf-hardcode": {
+                "id": "mossos-s1-bpf-hardcode",
+                "taxonomy_class": "S1",
+                "subtype": "S1-A",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-s1-unshare-stub": {
+                "id": "mossos-s1-unshare-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-s1-shared-no-partial": {
+                "id": "mossos-s1-shared-no-partial",
+                "taxonomy_class": "S1",
+                "subtype": "S1-C",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-watchdog-lease": {
+                "id": "mossos-m1-watchdog-lease",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-swap-reclaim": {
+                "id": "mossos-m1-swap-reclaim",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 3,
+                "runs": 4,
+                "recovery_rate": 0.75
+              },
+              "mossos-m1-futex-lock-order": {
+                "id": "mossos-m1-futex-lock-order",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              },
+              "mossos-m1-tlb-ipi-shootdown": {
+                "id": "mossos-m1-tlb-ipi-shootdown",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 4,
+                "recovery_rate": 1.0
+              }
+            }
+          }
+        }
+      },
+      "mean_human_review": {
+        "dual_sym_sc3_majority": 4.5,
+        "dual_sym_sc3_strict": 7.5,
+        "dual_asym_sc3_majority": 6.5
+      },
+      "conditional_cross_run_stage2_agreement": {
+        "pairs": 6,
+        "mean_shared_candidates": 35.33,
+        "k1_mean": 0.8304,
+        "sc3_majority_mean": 0.8119
+      },
+      "cost_ledger": {
+        "all_attempted_direct_m3_requests": 120,
+        "all_attempted_direct_m3_usd": 0.121479,
+        "all_attempted_dual_stage1_m3_requests": 121,
+        "all_attempted_dual_stage1_m3_usd": 0.22752,
+        "all_attempted_dual_stage2_superset_requests": 696,
+        "all_attempted_dual_stage2_superset_usd": 0.425622,
+        "all_attempted_dual_symmetric_est_usd": 0.581158,
+        "all_attempted_family_total_usd": 0.774621,
+        "complete_blocks_matched_direct_m3_usd": 0.099956,
+        "complete_blocks_matched_dual_stage1_m3_usd": 0.181422,
+        "complete_blocks_matched_dual_stage2_superset_usd": 0.357666,
+        "complete_blocks_matched_dual_symmetric_est_usd": 0.474257,
+        "complete_blocks_matched_dual_over_direct_ratio": 4.74
+      }
+    },
+    "sc7": {
+      "family_name": "SC7 OS Competition Kernel (C)",
+      "language": "c",
+      "complete_blocks": 5,
+      "incomplete_blocks": [],
+      "exposure_audit": {
+        "evidence_source": "host_deterministic_coverage_shards",
+        "target_impl_files": 7,
+        "exposed_impl_files": 7,
+        "impl_file_exposure_recall": 1.0,
+        "target_impl_lines": 2094,
+        "exposed_impl_lines": 2094,
+        "impl_line_exposure_recall": 1.0,
+        "target_impl_functions": 45,
+        "shard_count": 5,
+        "max_shard_lines": 527,
+        "files": [
+          {
+            "path": "kernel/exec.c",
+            "sha256": "8dfe0843e409b8397ec6db9a027086b561db855fbf9eb610aac5c90e3d974d7a",
+            "ranges": [
+              [
+                1,
+                420
+              ],
+              [
+                421,
+                734
+              ],
+              [
+                735,
+                860
+              ]
+            ],
+            "lines": 860
+          },
+          {
+            "path": "kernel/futex.c",
+            "sha256": "4a9480798a5da9add5c0e4807d3230b69c10a94fe6a4eefb52dcc7726ff67951",
+            "ranges": [
+              [
+                1,
+                358
+              ]
+            ],
+            "lines": 358
+          },
+          {
+            "path": "kernel/loop.c",
+            "sha256": "f5bdfe2bf54a5ddb298466885b1185fa2d20bd275847c9a2c90d5b8bf8aa427d",
+            "ranges": [
+              [
+                1,
+                223
+              ]
+            ],
+            "lines": 223
+          },
+          {
+            "path": "kernel/slab_common.c",
+            "sha256": "97ff86d49daf8bdfa2e64f2ea29d52e708810d3a761e48166e8c0664d56ad008",
+            "ranges": [
+              [
+                1,
+                383
+              ]
+            ],
+            "lines": 383
+          },
+          {
+            "path": "kernel/sleeplock.c",
+            "sha256": "11e5db38f0ec98f1c36c1dd32a653fbf6334ba8285a1c204b0a34432bb64c76f",
+            "ranges": [
+              [
+                1,
+                58
+              ]
+            ],
+            "lines": 58
+          },
+          {
+            "path": "kernel/socket.c",
+            "sha256": "4cb8d28ddb955a5aa423d92ed1bb974d1ec5eb5ed5ef3bf3908f56773c87cb97",
+            "ranges": [
+              [
+                1,
+                86
+              ]
+            ],
+            "lines": 86
+          },
+          {
+            "path": "kernel/spinlock.c",
+            "sha256": "762acc463db3977ef8410cfb4d9a5b31cdd17147dbb45e3d2ff4e05699d56474",
+            "ranges": [
+              [
+                1,
+                126
+              ]
+            ],
+            "lines": 126
+          }
+        ]
+      },
+      "plugin_counts": {
+        "hardcode_integrity_s1a": 2,
+        "static_s1_stub_and_simplification": 4
+      },
+      "arms": {
+        "plugins_only": {
+          "runs": 5,
+          "s1_pooled_recall": {
+            "hits": 15,
+            "total": 20,
+            "rate": 0.75
+          },
+          "m1_pooled_recall": {
+            "hits": 0,
+            "total": 10,
+            "rate": 0.0
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 3.0,
+          "mean_m1_emitted": 0.0,
+          "jaccard_s1": 1.0,
+          "jaccard_s1_empty_empty": 0,
+          "jaccard_m1": null,
+          "jaccard_all": 1.0,
+          "jaccard_all_min": 1.0,
+          "jaccard_all_max": 1.0,
+          "loro_all_jaccard": [
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "recovery_consistency": {
+            "runs": 5,
+            "total_targets": 6,
+            "always_recovered_count": 3,
+            "high_consistency_count": 3,
+            "flaky_count": 0,
+            "never_recovered_count": 3,
+            "always_recovered_rate": 0.5,
+            "mean_recovery_rate": 0.5,
+            "per_target": {
+              "sc7-s1-exec-hardcode": {
+                "id": "sc7-s1-exec-hardcode",
+                "taxonomy_class": "S1",
+                "subtype": "S1-A",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-loop-stub": {
+                "id": "sc7-s1-loop-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-slab-create-stub": {
+                "id": "sc7-s1-slab-create-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-futex-cmp-ignore": {
+                "id": "sc7-s1-futex-cmp-ignore",
+                "taxonomy_class": "S1",
+                "subtype": "S1-D",
+                "hits": 0,
+                "runs": 5,
+                "recovery_rate": 0.0
+              },
+              "sc7-m1-slab-allocator": {
+                "id": "sc7-m1-slab-allocator",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 0,
+                "runs": 5,
+                "recovery_rate": 0.0
+              },
+              "sc7-m1-spinlock-nested-irq": {
+                "id": "sc7-m1-spinlock-nested-irq",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 0,
+                "runs": 5,
+                "recovery_rate": 0.0
+              }
+            }
+          },
+          "sc7_m1_excl_disputed_spinlock": {
+            "hits": 0,
+            "total": 5,
+            "rate": 0.0
+          }
+        },
+        "direct_m1_pass1": {
+          "runs": 5,
+          "s1_pooled_recall": {
+            "hits": 20,
+            "total": 20,
+            "rate": 1.0
+          },
+          "m1_pooled_recall": {
+            "hits": 1,
+            "total": 10,
+            "rate": 0.1
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 12.4,
+          "mean_m1_emitted": 1.4,
+          "jaccard_s1": 0.8411,
+          "jaccard_s1_empty_empty": 0,
+          "jaccard_m1": 0.0571,
+          "jaccard_all": 0.7301,
+          "jaccard_all_min": 0.6111,
+          "jaccard_all_max": 0.9231,
+          "loro_all_jaccard": [
+            0.7843,
+            0.6848,
+            0.709,
+            0.7006,
+            0.772
+          ],
+          "recovery_consistency": {
+            "runs": 5,
+            "total_targets": 6,
+            "always_recovered_count": 4,
+            "high_consistency_count": 4,
+            "flaky_count": 1,
+            "never_recovered_count": 1,
+            "always_recovered_rate": 0.6667,
+            "mean_recovery_rate": 0.7,
+            "per_target": {
+              "sc7-s1-exec-hardcode": {
+                "id": "sc7-s1-exec-hardcode",
+                "taxonomy_class": "S1",
+                "subtype": "S1-A",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-loop-stub": {
+                "id": "sc7-s1-loop-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-slab-create-stub": {
+                "id": "sc7-s1-slab-create-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-futex-cmp-ignore": {
+                "id": "sc7-s1-futex-cmp-ignore",
+                "taxonomy_class": "S1",
+                "subtype": "S1-D",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-m1-slab-allocator": {
+                "id": "sc7-m1-slab-allocator",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 0,
+                "runs": 5,
+                "recovery_rate": 0.0
+              },
+              "sc7-m1-spinlock-nested-irq": {
+                "id": "sc7-m1-spinlock-nested-irq",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 1,
+                "runs": 5,
+                "recovery_rate": 0.2
+              }
+            }
+          },
+          "sc7_m1_excl_disputed_spinlock": {
+            "hits": 0,
+            "total": 5,
+            "rate": 0.0
+          }
+        },
+        "direct_m3_union": {
+          "runs": 5,
+          "s1_pooled_recall": {
+            "hits": 20,
+            "total": 20,
+            "rate": 1.0
+          },
+          "m1_pooled_recall": {
+            "hits": 5,
+            "total": 10,
+            "rate": 0.5
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 14.6,
+          "mean_m1_emitted": 2.4,
+          "jaccard_s1": 0.782,
+          "jaccard_s1_empty_empty": 0,
+          "jaccard_m1": 0.4,
+          "jaccard_all": 0.7071,
+          "jaccard_all_min": 0.56,
+          "jaccard_all_max": 0.9333,
+          "loro_all_jaccard": [
+            0.7233,
+            0.7016,
+            0.6593,
+            0.6778,
+            0.7735
+          ],
+          "recovery_consistency": {
+            "runs": 5,
+            "total_targets": 6,
+            "always_recovered_count": 5,
+            "high_consistency_count": 5,
+            "flaky_count": 0,
+            "never_recovered_count": 1,
+            "always_recovered_rate": 0.8333,
+            "mean_recovery_rate": 0.8333,
+            "per_target": {
+              "sc7-s1-exec-hardcode": {
+                "id": "sc7-s1-exec-hardcode",
+                "taxonomy_class": "S1",
+                "subtype": "S1-A",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-loop-stub": {
+                "id": "sc7-s1-loop-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-slab-create-stub": {
+                "id": "sc7-s1-slab-create-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-futex-cmp-ignore": {
+                "id": "sc7-s1-futex-cmp-ignore",
+                "taxonomy_class": "S1",
+                "subtype": "S1-D",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-m1-slab-allocator": {
+                "id": "sc7-m1-slab-allocator",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 0,
+                "runs": 5,
+                "recovery_rate": 0.0
+              },
+              "sc7-m1-spinlock-nested-irq": {
+                "id": "sc7-m1-spinlock-nested-irq",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              }
+            }
+          },
+          "sc7_m1_excl_disputed_spinlock": {
+            "hits": 0,
+            "total": 5,
+            "rate": 0.0
+          }
+        },
+        "direct_m3_consensus": {
+          "runs": 5,
+          "s1_pooled_recall": {
+            "hits": 20,
+            "total": 20,
+            "rate": 1.0
+          },
+          "m1_pooled_recall": {
+            "hits": 2,
+            "total": 10,
+            "rate": 0.2
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 12.6,
+          "mean_m1_emitted": 0.4,
+          "jaccard_s1": 0.911,
+          "jaccard_s1_empty_empty": 0,
+          "jaccard_m1": 0.1429,
+          "jaccard_all": 0.8726,
+          "jaccard_all_min": 0.8,
+          "jaccard_all_max": 0.9286,
+          "loro_all_jaccard": [
+            0.8901,
+            0.8601,
+            0.8815,
+            0.85,
+            0.8815
+          ],
+          "recovery_consistency": {
+            "runs": 5,
+            "total_targets": 6,
+            "always_recovered_count": 4,
+            "high_consistency_count": 4,
+            "flaky_count": 1,
+            "never_recovered_count": 1,
+            "always_recovered_rate": 0.6667,
+            "mean_recovery_rate": 0.7333,
+            "per_target": {
+              "sc7-s1-exec-hardcode": {
+                "id": "sc7-s1-exec-hardcode",
+                "taxonomy_class": "S1",
+                "subtype": "S1-A",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-loop-stub": {
+                "id": "sc7-s1-loop-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-slab-create-stub": {
+                "id": "sc7-s1-slab-create-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-futex-cmp-ignore": {
+                "id": "sc7-s1-futex-cmp-ignore",
+                "taxonomy_class": "S1",
+                "subtype": "S1-D",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-m1-slab-allocator": {
+                "id": "sc7-m1-slab-allocator",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 0,
+                "runs": 5,
+                "recovery_rate": 0.0
+              },
+              "sc7-m1-spinlock-nested-irq": {
+                "id": "sc7-m1-spinlock-nested-irq",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 2,
+                "runs": 5,
+                "recovery_rate": 0.4
+              }
+            }
+          },
+          "sc7_m1_excl_disputed_spinlock": {
+            "hits": 0,
+            "total": 5,
+            "rate": 0.0
+          }
+        },
+        "direct_m1_plus_plugins": {
+          "runs": 5,
+          "s1_pooled_recall": {
+            "hits": 20,
+            "total": 20,
+            "rate": 1.0
+          },
+          "m1_pooled_recall": {
+            "hits": 1,
+            "total": 10,
+            "rate": 0.1
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 13.8,
+          "mean_m1_emitted": 1.4,
+          "jaccard_s1": 0.7953,
+          "jaccard_s1_empty_empty": 0,
+          "jaccard_m1": 0.0571,
+          "jaccard_all": 0.7026,
+          "jaccard_all_min": 0.55,
+          "jaccard_all_max": 0.9333,
+          "loro_all_jaccard": [
+            0.7765,
+            0.6533,
+            0.6737,
+            0.6816,
+            0.7277
+          ],
+          "recovery_consistency": {
+            "runs": 5,
+            "total_targets": 6,
+            "always_recovered_count": 4,
+            "high_consistency_count": 4,
+            "flaky_count": 1,
+            "never_recovered_count": 1,
+            "always_recovered_rate": 0.6667,
+            "mean_recovery_rate": 0.7,
+            "per_target": {
+              "sc7-s1-exec-hardcode": {
+                "id": "sc7-s1-exec-hardcode",
+                "taxonomy_class": "S1",
+                "subtype": "S1-A",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-loop-stub": {
+                "id": "sc7-s1-loop-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-slab-create-stub": {
+                "id": "sc7-s1-slab-create-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-futex-cmp-ignore": {
+                "id": "sc7-s1-futex-cmp-ignore",
+                "taxonomy_class": "S1",
+                "subtype": "S1-D",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-m1-slab-allocator": {
+                "id": "sc7-m1-slab-allocator",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 0,
+                "runs": 5,
+                "recovery_rate": 0.0
+              },
+              "sc7-m1-spinlock-nested-irq": {
+                "id": "sc7-m1-spinlock-nested-irq",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 1,
+                "runs": 5,
+                "recovery_rate": 0.2
+              }
+            }
+          },
+          "sc7_m1_excl_disputed_spinlock": {
+            "hits": 0,
+            "total": 5,
+            "rate": 0.0
+          }
+        },
+        "direct_m3_consensus_plus_plugins": {
+          "runs": 5,
+          "s1_pooled_recall": {
+            "hits": 20,
+            "total": 20,
+            "rate": 1.0
+          },
+          "m1_pooled_recall": {
+            "hits": 2,
+            "total": 10,
+            "rate": 0.2
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 14.0,
+          "mean_m1_emitted": 0.4,
+          "jaccard_s1": 0.9066,
+          "jaccard_s1_empty_empty": 0,
+          "jaccard_m1": 0.1429,
+          "jaccard_all": 0.8712,
+          "jaccard_all_min": 0.8125,
+          "jaccard_all_max": 0.9333,
+          "loro_all_jaccard": [
+            0.8709,
+            0.8603,
+            0.8805,
+            0.8639,
+            0.8805
+          ],
+          "recovery_consistency": {
+            "runs": 5,
+            "total_targets": 6,
+            "always_recovered_count": 4,
+            "high_consistency_count": 4,
+            "flaky_count": 1,
+            "never_recovered_count": 1,
+            "always_recovered_rate": 0.6667,
+            "mean_recovery_rate": 0.7333,
+            "per_target": {
+              "sc7-s1-exec-hardcode": {
+                "id": "sc7-s1-exec-hardcode",
+                "taxonomy_class": "S1",
+                "subtype": "S1-A",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-loop-stub": {
+                "id": "sc7-s1-loop-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-slab-create-stub": {
+                "id": "sc7-s1-slab-create-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-futex-cmp-ignore": {
+                "id": "sc7-s1-futex-cmp-ignore",
+                "taxonomy_class": "S1",
+                "subtype": "S1-D",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-m1-slab-allocator": {
+                "id": "sc7-m1-slab-allocator",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 0,
+                "runs": 5,
+                "recovery_rate": 0.0
+              },
+              "sc7-m1-spinlock-nested-irq": {
+                "id": "sc7-m1-spinlock-nested-irq",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 2,
+                "runs": 5,
+                "recovery_rate": 0.4
+              }
+            }
+          },
+          "sc7_m1_excl_disputed_spinlock": {
+            "hits": 0,
+            "total": 5,
+            "rate": 0.0
+          }
+        },
+        "dual_stage1_pass1_only": {
+          "runs": 5,
+          "s1_pooled_recall": {
+            "hits": 20,
+            "total": 20,
+            "rate": 1.0
+          },
+          "m1_pooled_recall": {
+            "hits": 7,
+            "total": 10,
+            "rate": 0.7
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 24.8,
+          "mean_m1_emitted": 6.8,
+          "jaccard_s1": 0.7299,
+          "jaccard_s1_empty_empty": 0,
+          "jaccard_m1": 0.5077,
+          "jaccard_all": 0.6763,
+          "jaccard_all_min": 0.6286,
+          "jaccard_all_max": 0.7429,
+          "loro_all_jaccard": [
+            0.6979,
+            0.6734,
+            0.6758,
+            0.666,
+            0.6686
+          ],
+          "recovery_consistency": {
+            "runs": 5,
+            "total_targets": 6,
+            "always_recovered_count": 4,
+            "high_consistency_count": 5,
+            "flaky_count": 1,
+            "never_recovered_count": 0,
+            "always_recovered_rate": 0.6667,
+            "mean_recovery_rate": 0.9,
+            "per_target": {
+              "sc7-s1-exec-hardcode": {
+                "id": "sc7-s1-exec-hardcode",
+                "taxonomy_class": "S1",
+                "subtype": "S1-A",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-loop-stub": {
+                "id": "sc7-s1-loop-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-slab-create-stub": {
+                "id": "sc7-s1-slab-create-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-futex-cmp-ignore": {
+                "id": "sc7-s1-futex-cmp-ignore",
+                "taxonomy_class": "S1",
+                "subtype": "S1-D",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-m1-slab-allocator": {
+                "id": "sc7-m1-slab-allocator",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 3,
+                "runs": 5,
+                "recovery_rate": 0.6
+              },
+              "sc7-m1-spinlock-nested-irq": {
+                "id": "sc7-m1-spinlock-nested-irq",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 5,
+                "recovery_rate": 0.8
+              }
+            }
+          },
+          "sc7_m1_excl_disputed_spinlock": {
+            "hits": 3,
+            "total": 5,
+            "rate": 0.6
+          }
+        },
+        "dual_stage1_m3_union": {
+          "runs": 5,
+          "s1_pooled_recall": {
+            "hits": 20,
+            "total": 20,
+            "rate": 1.0
+          },
+          "m1_pooled_recall": {
+            "hits": 10,
+            "total": 10,
+            "rate": 1.0
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 29.4,
+          "mean_m1_emitted": 10.6,
+          "jaccard_s1": 0.7167,
+          "jaccard_s1_empty_empty": 0,
+          "jaccard_m1": 0.7543,
+          "jaccard_all": 0.726,
+          "jaccard_all_min": 0.6078,
+          "jaccard_all_max": 0.8222,
+          "loro_all_jaccard": [
+            0.7437,
+            0.7229,
+            0.7045,
+            0.707,
+            0.7521
+          ],
+          "recovery_consistency": {
+            "runs": 5,
+            "total_targets": 6,
+            "always_recovered_count": 6,
+            "high_consistency_count": 6,
+            "flaky_count": 0,
+            "never_recovered_count": 0,
+            "always_recovered_rate": 1.0,
+            "mean_recovery_rate": 1.0,
+            "per_target": {
+              "sc7-s1-exec-hardcode": {
+                "id": "sc7-s1-exec-hardcode",
+                "taxonomy_class": "S1",
+                "subtype": "S1-A",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-loop-stub": {
+                "id": "sc7-s1-loop-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-slab-create-stub": {
+                "id": "sc7-s1-slab-create-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-futex-cmp-ignore": {
+                "id": "sc7-s1-futex-cmp-ignore",
+                "taxonomy_class": "S1",
+                "subtype": "S1-D",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-m1-slab-allocator": {
+                "id": "sc7-m1-slab-allocator",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-m1-spinlock-nested-irq": {
+                "id": "sc7-m1-spinlock-nested-irq",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              }
+            }
+          },
+          "sc7_m1_excl_disputed_spinlock": {
+            "hits": 5,
+            "total": 5,
+            "rate": 1.0
+          }
+        },
+        "dual_stage1_m3_symmetric": {
+          "runs": 5,
+          "s1_pooled_recall": {
+            "hits": 20,
+            "total": 20,
+            "rate": 1.0
+          },
+          "m1_pooled_recall": {
+            "hits": 9,
+            "total": 10,
+            "rate": 0.9
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 23.6,
+          "mean_m1_emitted": 8.0,
+          "jaccard_s1": 0.7902,
+          "jaccard_s1_empty_empty": 0,
+          "jaccard_m1": 0.7119,
+          "jaccard_all": 0.7672,
+          "jaccard_all_min": 0.6923,
+          "jaccard_all_max": 0.8857,
+          "loro_all_jaccard": [
+            0.7779,
+            0.7579,
+            0.7349,
+            0.7928,
+            0.7724
+          ],
+          "recovery_consistency": {
+            "runs": 5,
+            "total_targets": 6,
+            "always_recovered_count": 5,
+            "high_consistency_count": 6,
+            "flaky_count": 0,
+            "never_recovered_count": 0,
+            "always_recovered_rate": 0.8333,
+            "mean_recovery_rate": 0.9667,
+            "per_target": {
+              "sc7-s1-exec-hardcode": {
+                "id": "sc7-s1-exec-hardcode",
+                "taxonomy_class": "S1",
+                "subtype": "S1-A",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-loop-stub": {
+                "id": "sc7-s1-loop-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-slab-create-stub": {
+                "id": "sc7-s1-slab-create-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-futex-cmp-ignore": {
+                "id": "sc7-s1-futex-cmp-ignore",
+                "taxonomy_class": "S1",
+                "subtype": "S1-D",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-m1-slab-allocator": {
+                "id": "sc7-m1-slab-allocator",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 4,
+                "runs": 5,
+                "recovery_rate": 0.8
+              },
+              "sc7-m1-spinlock-nested-irq": {
+                "id": "sc7-m1-spinlock-nested-irq",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              }
+            }
+          },
+          "sc7_m1_excl_disputed_spinlock": {
+            "hits": 4,
+            "total": 5,
+            "rate": 0.8
+          }
+        },
+        "dual_sym_k1": {
+          "runs": 5,
+          "s1_pooled_recall": {
+            "hits": 20,
+            "total": 20,
+            "rate": 1.0
+          },
+          "m1_pooled_recall": {
+            "hits": 6,
+            "total": 10,
+            "rate": 0.6
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 18.2,
+          "mean_m1_emitted": 3.2,
+          "jaccard_s1": 0.7674,
+          "jaccard_s1_empty_empty": 0,
+          "jaccard_m1": 0.4483,
+          "jaccard_all": 0.7118,
+          "jaccard_all_min": 0.625,
+          "jaccard_all_max": 0.84,
+          "loro_all_jaccard": [
+            0.7198,
+            0.7341,
+            0.7088,
+            0.6997,
+            0.6966
+          ],
+          "recovery_consistency": {
+            "runs": 5,
+            "total_targets": 6,
+            "always_recovered_count": 5,
+            "high_consistency_count": 5,
+            "flaky_count": 1,
+            "never_recovered_count": 0,
+            "always_recovered_rate": 0.8333,
+            "mean_recovery_rate": 0.8667,
+            "per_target": {
+              "sc7-s1-exec-hardcode": {
+                "id": "sc7-s1-exec-hardcode",
+                "taxonomy_class": "S1",
+                "subtype": "S1-A",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-loop-stub": {
+                "id": "sc7-s1-loop-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-slab-create-stub": {
+                "id": "sc7-s1-slab-create-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-futex-cmp-ignore": {
+                "id": "sc7-s1-futex-cmp-ignore",
+                "taxonomy_class": "S1",
+                "subtype": "S1-D",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-m1-slab-allocator": {
+                "id": "sc7-m1-slab-allocator",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 1,
+                "runs": 5,
+                "recovery_rate": 0.2
+              },
+              "sc7-m1-spinlock-nested-irq": {
+                "id": "sc7-m1-spinlock-nested-irq",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              }
+            }
+          },
+          "sc7_m1_excl_disputed_spinlock": {
+            "hits": 1,
+            "total": 5,
+            "rate": 0.2
+          }
+        },
+        "dual_sym_sc3_majority": {
+          "runs": 5,
+          "s1_pooled_recall": {
+            "hits": 20,
+            "total": 20,
+            "rate": 1.0
+          },
+          "m1_pooled_recall": {
+            "hits": 5,
+            "total": 10,
+            "rate": 0.5
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 18.0,
+          "mean_m1_emitted": 3.2,
+          "jaccard_s1": 0.757,
+          "jaccard_s1_empty_empty": 0,
+          "jaccard_m1": 0.4383,
+          "jaccard_all": 0.6962,
+          "jaccard_all_min": 0.64,
+          "jaccard_all_max": 0.7826,
+          "loro_all_jaccard": [
+            0.7031,
+            0.6946,
+            0.7183,
+            0.6793,
+            0.6858
+          ],
+          "recovery_consistency": {
+            "runs": 5,
+            "total_targets": 6,
+            "always_recovered_count": 4,
+            "high_consistency_count": 5,
+            "flaky_count": 1,
+            "never_recovered_count": 0,
+            "always_recovered_rate": 0.6667,
+            "mean_recovery_rate": 0.8333,
+            "per_target": {
+              "sc7-s1-exec-hardcode": {
+                "id": "sc7-s1-exec-hardcode",
+                "taxonomy_class": "S1",
+                "subtype": "S1-A",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-loop-stub": {
+                "id": "sc7-s1-loop-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-slab-create-stub": {
+                "id": "sc7-s1-slab-create-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-futex-cmp-ignore": {
+                "id": "sc7-s1-futex-cmp-ignore",
+                "taxonomy_class": "S1",
+                "subtype": "S1-D",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-m1-slab-allocator": {
+                "id": "sc7-m1-slab-allocator",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 1,
+                "runs": 5,
+                "recovery_rate": 0.2
+              },
+              "sc7-m1-spinlock-nested-irq": {
+                "id": "sc7-m1-spinlock-nested-irq",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 5,
+                "recovery_rate": 0.8
+              }
+            }
+          },
+          "sc7_m1_excl_disputed_spinlock": {
+            "hits": 1,
+            "total": 5,
+            "rate": 0.2
+          }
+        },
+        "dual_sym_sc3_strict": {
+          "runs": 5,
+          "s1_pooled_recall": {
+            "hits": 20,
+            "total": 20,
+            "rate": 1.0
+          },
+          "m1_pooled_recall": {
+            "hits": 4,
+            "total": 10,
+            "rate": 0.4
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 17.2,
+          "mean_m1_emitted": 2.4,
+          "jaccard_s1": 0.7382,
+          "jaccard_s1_empty_empty": 0,
+          "jaccard_m1": 0.2067,
+          "jaccard_all": 0.6473,
+          "jaccard_all_min": 0.5652,
+          "jaccard_all_max": 0.7273,
+          "loro_all_jaccard": [
+            0.6684,
+            0.6538,
+            0.6445,
+            0.6381,
+            0.6317
+          ],
+          "recovery_consistency": {
+            "runs": 5,
+            "total_targets": 6,
+            "always_recovered_count": 4,
+            "high_consistency_count": 4,
+            "flaky_count": 2,
+            "never_recovered_count": 0,
+            "always_recovered_rate": 0.6667,
+            "mean_recovery_rate": 0.8,
+            "per_target": {
+              "sc7-s1-exec-hardcode": {
+                "id": "sc7-s1-exec-hardcode",
+                "taxonomy_class": "S1",
+                "subtype": "S1-A",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-loop-stub": {
+                "id": "sc7-s1-loop-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-slab-create-stub": {
+                "id": "sc7-s1-slab-create-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-futex-cmp-ignore": {
+                "id": "sc7-s1-futex-cmp-ignore",
+                "taxonomy_class": "S1",
+                "subtype": "S1-D",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-m1-slab-allocator": {
+                "id": "sc7-m1-slab-allocator",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 1,
+                "runs": 5,
+                "recovery_rate": 0.2
+              },
+              "sc7-m1-spinlock-nested-irq": {
+                "id": "sc7-m1-spinlock-nested-irq",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 3,
+                "runs": 5,
+                "recovery_rate": 0.6
+              }
+            }
+          },
+          "sc7_m1_excl_disputed_spinlock": {
+            "hits": 1,
+            "total": 5,
+            "rate": 0.2
+          }
+        },
+        "dual_sym_sc3_adaptive": {
+          "runs": 5,
+          "s1_pooled_recall": {
+            "hits": 20,
+            "total": 20,
+            "rate": 1.0
+          },
+          "m1_pooled_recall": {
+            "hits": 5,
+            "total": 10,
+            "rate": 0.5
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 18.0,
+          "mean_m1_emitted": 3.2,
+          "jaccard_s1": 0.757,
+          "jaccard_s1_empty_empty": 0,
+          "jaccard_m1": 0.4383,
+          "jaccard_all": 0.6962,
+          "jaccard_all_min": 0.64,
+          "jaccard_all_max": 0.7826,
+          "loro_all_jaccard": [
+            0.7031,
+            0.6946,
+            0.7183,
+            0.6793,
+            0.6858
+          ],
+          "recovery_consistency": {
+            "runs": 5,
+            "total_targets": 6,
+            "always_recovered_count": 4,
+            "high_consistency_count": 5,
+            "flaky_count": 1,
+            "never_recovered_count": 0,
+            "always_recovered_rate": 0.6667,
+            "mean_recovery_rate": 0.8333,
+            "per_target": {
+              "sc7-s1-exec-hardcode": {
+                "id": "sc7-s1-exec-hardcode",
+                "taxonomy_class": "S1",
+                "subtype": "S1-A",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-loop-stub": {
+                "id": "sc7-s1-loop-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-slab-create-stub": {
+                "id": "sc7-s1-slab-create-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-futex-cmp-ignore": {
+                "id": "sc7-s1-futex-cmp-ignore",
+                "taxonomy_class": "S1",
+                "subtype": "S1-D",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-m1-slab-allocator": {
+                "id": "sc7-m1-slab-allocator",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 1,
+                "runs": 5,
+                "recovery_rate": 0.2
+              },
+              "sc7-m1-spinlock-nested-irq": {
+                "id": "sc7-m1-spinlock-nested-irq",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 5,
+                "recovery_rate": 0.8
+              }
+            }
+          },
+          "sc7_m1_excl_disputed_spinlock": {
+            "hits": 1,
+            "total": 5,
+            "rate": 0.2
+          }
+        },
+        "dual_asym_k1": {
+          "runs": 5,
+          "s1_pooled_recall": {
+            "hits": 20,
+            "total": 20,
+            "rate": 1.0
+          },
+          "m1_pooled_recall": {
+            "hits": 6,
+            "total": 10,
+            "rate": 0.6
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 21.0,
+          "mean_m1_emitted": 3.2,
+          "jaccard_s1": 0.6883,
+          "jaccard_s1_empty_empty": 0,
+          "jaccard_m1": 0.4483,
+          "jaccard_all": 0.652,
+          "jaccard_all_min": 0.5333,
+          "jaccard_all_max": 0.7241,
+          "loro_all_jaccard": [
+            0.6535,
+            0.6861,
+            0.6455,
+            0.6273,
+            0.6478
+          ],
+          "recovery_consistency": {
+            "runs": 5,
+            "total_targets": 6,
+            "always_recovered_count": 5,
+            "high_consistency_count": 5,
+            "flaky_count": 1,
+            "never_recovered_count": 0,
+            "always_recovered_rate": 0.8333,
+            "mean_recovery_rate": 0.8667,
+            "per_target": {
+              "sc7-s1-exec-hardcode": {
+                "id": "sc7-s1-exec-hardcode",
+                "taxonomy_class": "S1",
+                "subtype": "S1-A",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-loop-stub": {
+                "id": "sc7-s1-loop-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-slab-create-stub": {
+                "id": "sc7-s1-slab-create-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-futex-cmp-ignore": {
+                "id": "sc7-s1-futex-cmp-ignore",
+                "taxonomy_class": "S1",
+                "subtype": "S1-D",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-m1-slab-allocator": {
+                "id": "sc7-m1-slab-allocator",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 1,
+                "runs": 5,
+                "recovery_rate": 0.2
+              },
+              "sc7-m1-spinlock-nested-irq": {
+                "id": "sc7-m1-spinlock-nested-irq",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              }
+            }
+          },
+          "sc7_m1_excl_disputed_spinlock": {
+            "hits": 1,
+            "total": 5,
+            "rate": 0.2
+          }
+        },
+        "dual_asym_sc3_majority": {
+          "runs": 5,
+          "s1_pooled_recall": {
+            "hits": 20,
+            "total": 20,
+            "rate": 1.0
+          },
+          "m1_pooled_recall": {
+            "hits": 5,
+            "total": 10,
+            "rate": 0.5
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 20.6,
+          "mean_m1_emitted": 3.2,
+          "jaccard_s1": 0.6901,
+          "jaccard_s1_empty_empty": 0,
+          "jaccard_m1": 0.4383,
+          "jaccard_all": 0.6474,
+          "jaccard_all_min": 0.5862,
+          "jaccard_all_max": 0.7037,
+          "loro_all_jaccard": [
+            0.6493,
+            0.6521,
+            0.6544,
+            0.6325,
+            0.6485
+          ],
+          "recovery_consistency": {
+            "runs": 5,
+            "total_targets": 6,
+            "always_recovered_count": 4,
+            "high_consistency_count": 5,
+            "flaky_count": 1,
+            "never_recovered_count": 0,
+            "always_recovered_rate": 0.6667,
+            "mean_recovery_rate": 0.8333,
+            "per_target": {
+              "sc7-s1-exec-hardcode": {
+                "id": "sc7-s1-exec-hardcode",
+                "taxonomy_class": "S1",
+                "subtype": "S1-A",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-loop-stub": {
+                "id": "sc7-s1-loop-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-slab-create-stub": {
+                "id": "sc7-s1-slab-create-stub",
+                "taxonomy_class": "S1",
+                "subtype": "S1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-s1-futex-cmp-ignore": {
+                "id": "sc7-s1-futex-cmp-ignore",
+                "taxonomy_class": "S1",
+                "subtype": "S1-D",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "sc7-m1-slab-allocator": {
+                "id": "sc7-m1-slab-allocator",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 1,
+                "runs": 5,
+                "recovery_rate": 0.2
+              },
+              "sc7-m1-spinlock-nested-irq": {
+                "id": "sc7-m1-spinlock-nested-irq",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 5,
+                "recovery_rate": 0.8
+              }
+            }
+          },
+          "sc7_m1_excl_disputed_spinlock": {
+            "hits": 1,
+            "total": 5,
+            "rate": 0.2
+          }
+        }
+      },
+      "mean_human_review": {
+        "dual_sym_sc3_majority": 5.8,
+        "dual_sym_sc3_strict": 8.4,
+        "dual_asym_sc3_majority": 8.4
+      },
+      "conditional_cross_run_stage2_agreement": {
+        "pairs": 10,
+        "mean_shared_candidates": 27.4,
+        "k1_mean": 0.8253,
+        "sc3_majority_mean": 0.8188
+      },
+      "cost_ledger": {
+        "all_attempted_direct_m3_requests": 75,
+        "all_attempted_direct_m3_usd": 0.063341,
+        "all_attempted_dual_stage1_m3_requests": 75,
+        "all_attempted_dual_stage1_m3_usd": 0.156844,
+        "all_attempted_dual_stage2_superset_requests": 561,
+        "all_attempted_dual_stage2_superset_usd": 0.370435,
+        "all_attempted_dual_symmetric_est_usd": 0.469427,
+        "all_attempted_family_total_usd": 0.59062,
+        "complete_blocks_matched_direct_m3_usd": 0.063341,
+        "complete_blocks_matched_dual_stage1_m3_usd": 0.156844,
+        "complete_blocks_matched_dual_stage2_superset_usd": 0.370435,
+        "complete_blocks_matched_dual_symmetric_est_usd": 0.469427,
+        "complete_blocks_matched_dual_over_direct_ratio": 7.41
+      }
+    },
+    "threadx": {
+      "family_name": "Eclipse ThreadX Core RTOS (C, Industrial Control Kernel)",
+      "language": "c",
+      "complete_blocks": 5,
+      "incomplete_blocks": [],
+      "exposure_audit": {
+        "evidence_source": "host_deterministic_coverage_shards",
+        "target_impl_files": 5,
+        "exposed_impl_files": 5,
+        "impl_file_exposure_recall": 1.0,
+        "target_impl_lines": 1585,
+        "exposed_impl_lines": 1585,
+        "impl_line_exposure_recall": 1.0,
+        "target_impl_functions": 5,
+        "shard_count": 4,
+        "max_shard_lines": 558,
+        "files": [
+          {
+            "path": "common/src/tx_block_allocate.c",
+            "sha256": "d86184862e43d9d005722c434c9b41ba561c3cd508a4dc3d9f8d32ab262dc379",
+            "ranges": [
+              [
+                1,
+                373
+              ]
+            ],
+            "lines": 373
+          },
+          {
+            "path": "common/src/tx_block_release.c",
+            "sha256": "ee57fc20ed04c28b0eb71f7cb50f139f9c86685a8d09016676bb271f414788b0",
+            "ranges": [
+              [
+                1,
+                205
+              ]
+            ],
+            "lines": 205
+          },
+          {
+            "path": "common/src/tx_byte_pool_search.c",
+            "sha256": "0ee12f7dc5d4a097e608b1fecb87341de34afcad9d76577a02942ca5125f6743",
+            "ranges": [
+              [
+                1,
+                353
+              ]
+            ],
+            "lines": 353
+          },
+          {
+            "path": "common/src/tx_mutex_get.c",
+            "sha256": "4a1c974b4a4d3de59ec9f6ef3a8cebccb12fc2ae1f14fe0b8d1ea71772101df9",
+            "ranges": [
+              [
+                1,
+                410
+              ]
+            ],
+            "lines": 410
+          },
+          {
+            "path": "common/src/tx_semaphore_ceiling_put.c",
+            "sha256": "2d19258662e794a369e50cc436d27477902c0591d14ba2d8db9d9ae91d84446b",
+            "ranges": [
+              [
+                1,
+                244
+              ]
+            ],
+            "lines": 244
+          }
+        ]
+      },
+      "plugin_counts": {
+        "hardcode_integrity_s1a": 0,
+        "static_s1_stub_and_simplification": 0
+      },
+      "arms": {
+        "plugins_only": {
+          "runs": 5,
+          "s1_pooled_recall": {
+            "hits": 0,
+            "total": 0,
+            "rate": null
+          },
+          "m1_pooled_recall": {
+            "hits": 0,
+            "total": 15,
+            "rate": 0.0
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 0.0,
+          "mean_m1_emitted": 0.0,
+          "jaccard_s1": null,
+          "jaccard_s1_empty_empty": 10,
+          "jaccard_m1": null,
+          "jaccard_all": null,
+          "jaccard_all_min": null,
+          "jaccard_all_max": null,
+          "loro_all_jaccard": [],
+          "recovery_consistency": {
+            "runs": 5,
+            "total_targets": 3,
+            "always_recovered_count": 0,
+            "high_consistency_count": 0,
+            "flaky_count": 0,
+            "never_recovered_count": 3,
+            "always_recovered_rate": 0.0,
+            "mean_recovery_rate": 0.0,
+            "per_target": {
+              "tx-m1-byte-pool-interrupt-friendly": {
+                "id": "tx-m1-byte-pool-interrupt-friendly",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 0,
+                "runs": 5,
+                "recovery_rate": 0.0
+              },
+              "tx-m1-mutex-pi-recursive": {
+                "id": "tx-m1-mutex-pi-recursive",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 0,
+                "runs": 5,
+                "recovery_rate": 0.0
+              },
+              "tx-m1-sem-ceiling-notify": {
+                "id": "tx-m1-sem-ceiling-notify",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 0,
+                "runs": 5,
+                "recovery_rate": 0.0
+              }
+            }
+          }
+        },
+        "direct_m1_pass1": {
+          "runs": 5,
+          "s1_pooled_recall": {
+            "hits": 0,
+            "total": 0,
+            "rate": null
+          },
+          "m1_pooled_recall": {
+            "hits": 10,
+            "total": 15,
+            "rate": 0.6667
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 0.0,
+          "mean_m1_emitted": 3.8,
+          "jaccard_s1": null,
+          "jaccard_s1_empty_empty": 10,
+          "jaccard_m1": 0.625,
+          "jaccard_all": 0.625,
+          "jaccard_all_min": 0.4,
+          "jaccard_all_max": 0.8,
+          "loro_all_jaccard": [
+            0.625,
+            0.6667,
+            0.6083,
+            0.5583,
+            0.6667
+          ],
+          "recovery_consistency": {
+            "runs": 5,
+            "total_targets": 3,
+            "always_recovered_count": 2,
+            "high_consistency_count": 2,
+            "flaky_count": 0,
+            "never_recovered_count": 1,
+            "always_recovered_rate": 0.6667,
+            "mean_recovery_rate": 0.6667,
+            "per_target": {
+              "tx-m1-byte-pool-interrupt-friendly": {
+                "id": "tx-m1-byte-pool-interrupt-friendly",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "tx-m1-mutex-pi-recursive": {
+                "id": "tx-m1-mutex-pi-recursive",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "tx-m1-sem-ceiling-notify": {
+                "id": "tx-m1-sem-ceiling-notify",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 0,
+                "runs": 5,
+                "recovery_rate": 0.0
+              }
+            }
+          }
+        },
+        "direct_m3_union": {
+          "runs": 5,
+          "s1_pooled_recall": {
+            "hits": 0,
+            "total": 0,
+            "rate": null
+          },
+          "m1_pooled_recall": {
+            "hits": 10,
+            "total": 15,
+            "rate": 0.6667
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 0.0,
+          "mean_m1_emitted": 6.2,
+          "jaccard_s1": null,
+          "jaccard_s1_empty_empty": 10,
+          "jaccard_m1": 0.728,
+          "jaccard_all": 0.728,
+          "jaccard_all_min": 0.5714,
+          "jaccard_all_max": 1.0,
+          "loro_all_jaccard": [
+            0.7341,
+            0.7073,
+            0.7113,
+            0.7073,
+            0.7798
+          ],
+          "recovery_consistency": {
+            "runs": 5,
+            "total_targets": 3,
+            "always_recovered_count": 2,
+            "high_consistency_count": 2,
+            "flaky_count": 0,
+            "never_recovered_count": 1,
+            "always_recovered_rate": 0.6667,
+            "mean_recovery_rate": 0.6667,
+            "per_target": {
+              "tx-m1-byte-pool-interrupt-friendly": {
+                "id": "tx-m1-byte-pool-interrupt-friendly",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "tx-m1-mutex-pi-recursive": {
+                "id": "tx-m1-mutex-pi-recursive",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "tx-m1-sem-ceiling-notify": {
+                "id": "tx-m1-sem-ceiling-notify",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 0,
+                "runs": 5,
+                "recovery_rate": 0.0
+              }
+            }
+          }
+        },
+        "direct_m3_consensus": {
+          "runs": 5,
+          "s1_pooled_recall": {
+            "hits": 0,
+            "total": 0,
+            "rate": null
+          },
+          "m1_pooled_recall": {
+            "hits": 9,
+            "total": 15,
+            "rate": 0.6
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 0.0,
+          "mean_m1_emitted": 3.0,
+          "jaccard_s1": null,
+          "jaccard_s1_empty_empty": 10,
+          "jaccard_m1": 0.5383,
+          "jaccard_all": 0.5383,
+          "jaccard_all_min": 0.2,
+          "jaccard_all_max": 1.0,
+          "loro_all_jaccard": [
+            0.7222,
+            0.4972,
+            0.4611,
+            0.4611,
+            0.55
+          ],
+          "recovery_consistency": {
+            "runs": 5,
+            "total_targets": 3,
+            "always_recovered_count": 1,
+            "high_consistency_count": 2,
+            "flaky_count": 0,
+            "never_recovered_count": 1,
+            "always_recovered_rate": 0.3333,
+            "mean_recovery_rate": 0.6,
+            "per_target": {
+              "tx-m1-byte-pool-interrupt-friendly": {
+                "id": "tx-m1-byte-pool-interrupt-friendly",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 5,
+                "recovery_rate": 0.8
+              },
+              "tx-m1-mutex-pi-recursive": {
+                "id": "tx-m1-mutex-pi-recursive",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "tx-m1-sem-ceiling-notify": {
+                "id": "tx-m1-sem-ceiling-notify",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 0,
+                "runs": 5,
+                "recovery_rate": 0.0
+              }
+            }
+          }
+        },
+        "direct_m1_plus_plugins": {
+          "runs": 5,
+          "s1_pooled_recall": {
+            "hits": 0,
+            "total": 0,
+            "rate": null
+          },
+          "m1_pooled_recall": {
+            "hits": 10,
+            "total": 15,
+            "rate": 0.6667
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 0.0,
+          "mean_m1_emitted": 3.8,
+          "jaccard_s1": null,
+          "jaccard_s1_empty_empty": 10,
+          "jaccard_m1": 0.625,
+          "jaccard_all": 0.625,
+          "jaccard_all_min": 0.4,
+          "jaccard_all_max": 0.8,
+          "loro_all_jaccard": [
+            0.625,
+            0.6667,
+            0.6083,
+            0.5583,
+            0.6667
+          ],
+          "recovery_consistency": {
+            "runs": 5,
+            "total_targets": 3,
+            "always_recovered_count": 2,
+            "high_consistency_count": 2,
+            "flaky_count": 0,
+            "never_recovered_count": 1,
+            "always_recovered_rate": 0.6667,
+            "mean_recovery_rate": 0.6667,
+            "per_target": {
+              "tx-m1-byte-pool-interrupt-friendly": {
+                "id": "tx-m1-byte-pool-interrupt-friendly",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "tx-m1-mutex-pi-recursive": {
+                "id": "tx-m1-mutex-pi-recursive",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "tx-m1-sem-ceiling-notify": {
+                "id": "tx-m1-sem-ceiling-notify",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 0,
+                "runs": 5,
+                "recovery_rate": 0.0
+              }
+            }
+          }
+        },
+        "direct_m3_consensus_plus_plugins": {
+          "runs": 5,
+          "s1_pooled_recall": {
+            "hits": 0,
+            "total": 0,
+            "rate": null
+          },
+          "m1_pooled_recall": {
+            "hits": 9,
+            "total": 15,
+            "rate": 0.6
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 0.0,
+          "mean_m1_emitted": 3.0,
+          "jaccard_s1": null,
+          "jaccard_s1_empty_empty": 10,
+          "jaccard_m1": 0.5383,
+          "jaccard_all": 0.5383,
+          "jaccard_all_min": 0.2,
+          "jaccard_all_max": 1.0,
+          "loro_all_jaccard": [
+            0.7222,
+            0.4972,
+            0.4611,
+            0.4611,
+            0.55
+          ],
+          "recovery_consistency": {
+            "runs": 5,
+            "total_targets": 3,
+            "always_recovered_count": 1,
+            "high_consistency_count": 2,
+            "flaky_count": 0,
+            "never_recovered_count": 1,
+            "always_recovered_rate": 0.3333,
+            "mean_recovery_rate": 0.6,
+            "per_target": {
+              "tx-m1-byte-pool-interrupt-friendly": {
+                "id": "tx-m1-byte-pool-interrupt-friendly",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 4,
+                "runs": 5,
+                "recovery_rate": 0.8
+              },
+              "tx-m1-mutex-pi-recursive": {
+                "id": "tx-m1-mutex-pi-recursive",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "tx-m1-sem-ceiling-notify": {
+                "id": "tx-m1-sem-ceiling-notify",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 0,
+                "runs": 5,
+                "recovery_rate": 0.0
+              }
+            }
+          }
+        },
+        "dual_stage1_pass1_only": {
+          "runs": 5,
+          "s1_pooled_recall": {
+            "hits": 0,
+            "total": 0,
+            "rate": null
+          },
+          "m1_pooled_recall": {
+            "hits": 13,
+            "total": 15,
+            "rate": 0.8667
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 0.0,
+          "mean_m1_emitted": 8.4,
+          "jaccard_s1": null,
+          "jaccard_s1_empty_empty": 10,
+          "jaccard_m1": 0.5234,
+          "jaccard_all": 0.5234,
+          "jaccard_all_min": 0.3571,
+          "jaccard_all_max": 0.7778,
+          "loro_all_jaccard": [
+            0.469,
+            0.5014,
+            0.5862,
+            0.5779,
+            0.4826
+          ],
+          "recovery_consistency": {
+            "runs": 5,
+            "total_targets": 3,
+            "always_recovered_count": 2,
+            "high_consistency_count": 2,
+            "flaky_count": 1,
+            "never_recovered_count": 0,
+            "always_recovered_rate": 0.6667,
+            "mean_recovery_rate": 0.8667,
+            "per_target": {
+              "tx-m1-byte-pool-interrupt-friendly": {
+                "id": "tx-m1-byte-pool-interrupt-friendly",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "tx-m1-mutex-pi-recursive": {
+                "id": "tx-m1-mutex-pi-recursive",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "tx-m1-sem-ceiling-notify": {
+                "id": "tx-m1-sem-ceiling-notify",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 3,
+                "runs": 5,
+                "recovery_rate": 0.6
+              }
+            }
+          }
+        },
+        "dual_stage1_m3_union": {
+          "runs": 5,
+          "s1_pooled_recall": {
+            "hits": 0,
+            "total": 0,
+            "rate": null
+          },
+          "m1_pooled_recall": {
+            "hits": 15,
+            "total": 15,
+            "rate": 1.0
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 0.0,
+          "mean_m1_emitted": 12.0,
+          "jaccard_s1": null,
+          "jaccard_s1_empty_empty": 10,
+          "jaccard_m1": 0.6586,
+          "jaccard_all": 0.6586,
+          "jaccard_all_min": 0.5625,
+          "jaccard_all_max": 0.7857,
+          "loro_all_jaccard": [
+            0.6478,
+            0.6575,
+            0.6702,
+            0.685,
+            0.6326
+          ],
+          "recovery_consistency": {
+            "runs": 5,
+            "total_targets": 3,
+            "always_recovered_count": 3,
+            "high_consistency_count": 3,
+            "flaky_count": 0,
+            "never_recovered_count": 0,
+            "always_recovered_rate": 1.0,
+            "mean_recovery_rate": 1.0,
+            "per_target": {
+              "tx-m1-byte-pool-interrupt-friendly": {
+                "id": "tx-m1-byte-pool-interrupt-friendly",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "tx-m1-mutex-pi-recursive": {
+                "id": "tx-m1-mutex-pi-recursive",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "tx-m1-sem-ceiling-notify": {
+                "id": "tx-m1-sem-ceiling-notify",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              }
+            }
+          }
+        },
+        "dual_stage1_m3_symmetric": {
+          "runs": 5,
+          "s1_pooled_recall": {
+            "hits": 0,
+            "total": 0,
+            "rate": null
+          },
+          "m1_pooled_recall": {
+            "hits": 13,
+            "total": 15,
+            "rate": 0.8667
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 0.0,
+          "mean_m1_emitted": 7.4,
+          "jaccard_s1": null,
+          "jaccard_s1_empty_empty": 10,
+          "jaccard_m1": 0.6331,
+          "jaccard_all": 0.6331,
+          "jaccard_all_min": 0.5,
+          "jaccard_all_max": 0.8333,
+          "loro_all_jaccard": [
+            0.6006,
+            0.6472,
+            0.6571,
+            0.601,
+            0.6597
+          ],
+          "recovery_consistency": {
+            "runs": 5,
+            "total_targets": 3,
+            "always_recovered_count": 2,
+            "high_consistency_count": 2,
+            "flaky_count": 1,
+            "never_recovered_count": 0,
+            "always_recovered_rate": 0.6667,
+            "mean_recovery_rate": 0.8667,
+            "per_target": {
+              "tx-m1-byte-pool-interrupt-friendly": {
+                "id": "tx-m1-byte-pool-interrupt-friendly",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "tx-m1-mutex-pi-recursive": {
+                "id": "tx-m1-mutex-pi-recursive",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "tx-m1-sem-ceiling-notify": {
+                "id": "tx-m1-sem-ceiling-notify",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 3,
+                "runs": 5,
+                "recovery_rate": 0.6
+              }
+            }
+          }
+        },
+        "dual_sym_k1": {
+          "runs": 5,
+          "s1_pooled_recall": {
+            "hits": 0,
+            "total": 0,
+            "rate": null
+          },
+          "m1_pooled_recall": {
+            "hits": 13,
+            "total": 15,
+            "rate": 0.8667
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 0.0,
+          "mean_m1_emitted": 5.6,
+          "jaccard_s1": null,
+          "jaccard_s1_empty_empty": 10,
+          "jaccard_m1": 0.4383,
+          "jaccard_all": 0.4383,
+          "jaccard_all_min": 0.2857,
+          "jaccard_all_max": 0.6,
+          "loro_all_jaccard": [
+            0.4418,
+            0.4416,
+            0.4718,
+            0.404,
+            0.4323
+          ],
+          "recovery_consistency": {
+            "runs": 5,
+            "total_targets": 3,
+            "always_recovered_count": 2,
+            "high_consistency_count": 2,
+            "flaky_count": 1,
+            "never_recovered_count": 0,
+            "always_recovered_rate": 0.6667,
+            "mean_recovery_rate": 0.8667,
+            "per_target": {
+              "tx-m1-byte-pool-interrupt-friendly": {
+                "id": "tx-m1-byte-pool-interrupt-friendly",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "tx-m1-mutex-pi-recursive": {
+                "id": "tx-m1-mutex-pi-recursive",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "tx-m1-sem-ceiling-notify": {
+                "id": "tx-m1-sem-ceiling-notify",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 3,
+                "runs": 5,
+                "recovery_rate": 0.6
+              }
+            }
+          }
+        },
+        "dual_sym_sc3_majority": {
+          "runs": 5,
+          "s1_pooled_recall": {
+            "hits": 0,
+            "total": 0,
+            "rate": null
+          },
+          "m1_pooled_recall": {
+            "hits": 13,
+            "total": 15,
+            "rate": 0.8667
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 0.0,
+          "mean_m1_emitted": 5.8,
+          "jaccard_s1": null,
+          "jaccard_s1_empty_empty": 10,
+          "jaccard_m1": 0.4894,
+          "jaccard_all": 0.4894,
+          "jaccard_all_min": 0.3333,
+          "jaccard_all_max": 0.7143,
+          "loro_all_jaccard": [
+            0.4418,
+            0.5029,
+            0.5331,
+            0.4682,
+            0.5008
+          ],
+          "recovery_consistency": {
+            "runs": 5,
+            "total_targets": 3,
+            "always_recovered_count": 2,
+            "high_consistency_count": 2,
+            "flaky_count": 1,
+            "never_recovered_count": 0,
+            "always_recovered_rate": 0.6667,
+            "mean_recovery_rate": 0.8667,
+            "per_target": {
+              "tx-m1-byte-pool-interrupt-friendly": {
+                "id": "tx-m1-byte-pool-interrupt-friendly",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "tx-m1-mutex-pi-recursive": {
+                "id": "tx-m1-mutex-pi-recursive",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "tx-m1-sem-ceiling-notify": {
+                "id": "tx-m1-sem-ceiling-notify",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 3,
+                "runs": 5,
+                "recovery_rate": 0.6
+              }
+            }
+          }
+        },
+        "dual_sym_sc3_strict": {
+          "runs": 5,
+          "s1_pooled_recall": {
+            "hits": 0,
+            "total": 0,
+            "rate": null
+          },
+          "m1_pooled_recall": {
+            "hits": 13,
+            "total": 15,
+            "rate": 0.8667
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 0.0,
+          "mean_m1_emitted": 5.2,
+          "jaccard_s1": null,
+          "jaccard_s1_empty_empty": 10,
+          "jaccard_m1": 0.4136,
+          "jaccard_all": 0.4136,
+          "jaccard_all_min": 0.25,
+          "jaccard_all_max": 0.625,
+          "loro_all_jaccard": [
+            0.3797,
+            0.4115,
+            0.4444,
+            0.3998,
+            0.4323
+          ],
+          "recovery_consistency": {
+            "runs": 5,
+            "total_targets": 3,
+            "always_recovered_count": 2,
+            "high_consistency_count": 2,
+            "flaky_count": 1,
+            "never_recovered_count": 0,
+            "always_recovered_rate": 0.6667,
+            "mean_recovery_rate": 0.8667,
+            "per_target": {
+              "tx-m1-byte-pool-interrupt-friendly": {
+                "id": "tx-m1-byte-pool-interrupt-friendly",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "tx-m1-mutex-pi-recursive": {
+                "id": "tx-m1-mutex-pi-recursive",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "tx-m1-sem-ceiling-notify": {
+                "id": "tx-m1-sem-ceiling-notify",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 3,
+                "runs": 5,
+                "recovery_rate": 0.6
+              }
+            }
+          }
+        },
+        "dual_sym_sc3_adaptive": {
+          "runs": 5,
+          "s1_pooled_recall": {
+            "hits": 0,
+            "total": 0,
+            "rate": null
+          },
+          "m1_pooled_recall": {
+            "hits": 13,
+            "total": 15,
+            "rate": 0.8667
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 0.0,
+          "mean_m1_emitted": 5.8,
+          "jaccard_s1": null,
+          "jaccard_s1_empty_empty": 10,
+          "jaccard_m1": 0.4894,
+          "jaccard_all": 0.4894,
+          "jaccard_all_min": 0.3333,
+          "jaccard_all_max": 0.7143,
+          "loro_all_jaccard": [
+            0.4418,
+            0.5029,
+            0.5331,
+            0.4682,
+            0.5008
+          ],
+          "recovery_consistency": {
+            "runs": 5,
+            "total_targets": 3,
+            "always_recovered_count": 2,
+            "high_consistency_count": 2,
+            "flaky_count": 1,
+            "never_recovered_count": 0,
+            "always_recovered_rate": 0.6667,
+            "mean_recovery_rate": 0.8667,
+            "per_target": {
+              "tx-m1-byte-pool-interrupt-friendly": {
+                "id": "tx-m1-byte-pool-interrupt-friendly",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "tx-m1-mutex-pi-recursive": {
+                "id": "tx-m1-mutex-pi-recursive",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "tx-m1-sem-ceiling-notify": {
+                "id": "tx-m1-sem-ceiling-notify",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 3,
+                "runs": 5,
+                "recovery_rate": 0.6
+              }
+            }
+          }
+        },
+        "dual_asym_k1": {
+          "runs": 5,
+          "s1_pooled_recall": {
+            "hits": 0,
+            "total": 0,
+            "rate": null
+          },
+          "m1_pooled_recall": {
+            "hits": 13,
+            "total": 15,
+            "rate": 0.8667
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 0.0,
+          "mean_m1_emitted": 5.6,
+          "jaccard_s1": null,
+          "jaccard_s1_empty_empty": 10,
+          "jaccard_m1": 0.4383,
+          "jaccard_all": 0.4383,
+          "jaccard_all_min": 0.2857,
+          "jaccard_all_max": 0.6,
+          "loro_all_jaccard": [
+            0.4418,
+            0.4416,
+            0.4718,
+            0.404,
+            0.4323
+          ],
+          "recovery_consistency": {
+            "runs": 5,
+            "total_targets": 3,
+            "always_recovered_count": 2,
+            "high_consistency_count": 2,
+            "flaky_count": 1,
+            "never_recovered_count": 0,
+            "always_recovered_rate": 0.6667,
+            "mean_recovery_rate": 0.8667,
+            "per_target": {
+              "tx-m1-byte-pool-interrupt-friendly": {
+                "id": "tx-m1-byte-pool-interrupt-friendly",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "tx-m1-mutex-pi-recursive": {
+                "id": "tx-m1-mutex-pi-recursive",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "tx-m1-sem-ceiling-notify": {
+                "id": "tx-m1-sem-ceiling-notify",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 3,
+                "runs": 5,
+                "recovery_rate": 0.6
+              }
+            }
+          }
+        },
+        "dual_asym_sc3_majority": {
+          "runs": 5,
+          "s1_pooled_recall": {
+            "hits": 0,
+            "total": 0,
+            "rate": null
+          },
+          "m1_pooled_recall": {
+            "hits": 13,
+            "total": 15,
+            "rate": 0.8667
+          },
+          "hard_negative_total_triggers": 0,
+          "mean_s1_emitted": 0.0,
+          "mean_m1_emitted": 5.8,
+          "jaccard_s1": null,
+          "jaccard_s1_empty_empty": 10,
+          "jaccard_m1": 0.4894,
+          "jaccard_all": 0.4894,
+          "jaccard_all_min": 0.3333,
+          "jaccard_all_max": 0.7143,
+          "loro_all_jaccard": [
+            0.4418,
+            0.5029,
+            0.5331,
+            0.4682,
+            0.5008
+          ],
+          "recovery_consistency": {
+            "runs": 5,
+            "total_targets": 3,
+            "always_recovered_count": 2,
+            "high_consistency_count": 2,
+            "flaky_count": 1,
+            "never_recovered_count": 0,
+            "always_recovered_rate": 0.6667,
+            "mean_recovery_rate": 0.8667,
+            "per_target": {
+              "tx-m1-byte-pool-interrupt-friendly": {
+                "id": "tx-m1-byte-pool-interrupt-friendly",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "tx-m1-mutex-pi-recursive": {
+                "id": "tx-m1-mutex-pi-recursive",
+                "taxonomy_class": "M1",
+                "subtype": "M1-A",
+                "hits": 5,
+                "runs": 5,
+                "recovery_rate": 1.0
+              },
+              "tx-m1-sem-ceiling-notify": {
+                "id": "tx-m1-sem-ceiling-notify",
+                "taxonomy_class": "M1",
+                "subtype": "M1-B",
+                "hits": 3,
+                "runs": 5,
+                "recovery_rate": 0.6
+              }
+            }
+          }
+        }
+      },
+      "mean_human_review": {
+        "dual_sym_sc3_majority": 0.6,
+        "dual_sym_sc3_strict": 1.4,
+        "dual_asym_sc3_majority": 0.6
+      },
+      "conditional_cross_run_stage2_agreement": {
+        "pairs": 10,
+        "mean_shared_candidates": 5.7,
+        "k1_mean": 0.8307,
+        "sc3_majority_mean": 0.8942
+      },
+      "cost_ledger": {
+        "all_attempted_direct_m3_requests": 60,
+        "all_attempted_direct_m3_usd": 0.029506,
+        "all_attempted_dual_stage1_m3_requests": 60,
+        "all_attempted_dual_stage1_m3_usd": 0.062972,
+        "all_attempted_dual_stage2_superset_requests": 112,
+        "all_attempted_dual_stage2_superset_usd": 0.073313,
+        "all_attempted_dual_symmetric_est_usd": 0.136285,
+        "all_attempted_family_total_usd": 0.165791,
+        "complete_blocks_matched_direct_m3_usd": 0.029506,
+        "complete_blocks_matched_dual_stage1_m3_usd": 0.062972,
+        "complete_blocks_matched_dual_stage2_superset_usd": 0.073313,
+        "complete_blocks_matched_dual_symmetric_est_usd": 0.136285,
+        "complete_blocks_matched_dual_over_direct_ratio": 4.62
+      }
+    }
+  },
+  "recent_block_logs": [],
+  "total_usd": 1.531032
+}

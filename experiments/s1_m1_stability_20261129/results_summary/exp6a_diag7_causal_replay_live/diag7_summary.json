@@ -1,0 +1,272 @@
+{
+  "experiment": "exp6a_diag7_cross_scope_3way_replay",
+  "note": "Development diagnostic causal replay on the 7 highlighted Exp 4 cross-scope mechanisms (NOT held-out transfer).",
+  "arms": {
+    "static_scope_trapped_k2": {
+      "all_batches_completed": true,
+      "early_stopped_k2_items": 7,
+      "saved_votes_k2": 7,
+      "egress": {
+        "requests": 27,
+        "known_usage_requests": 27,
+        "unknown_usage_requests": 0,
+        "prompt_cache_hit_tokens": 187264,
+        "prompt_cache_miss_tokens": 25633,
+        "prompt_tokens_total": 212897,
+        "completion_tokens_total": 5579,
+        "total_tokens": 218476,
+        "peak_prompt_tokens": 9090,
+        "usd": 0.015508
+      },
+      "verdicts": {
+        "audit-005": {
+          "verdict": "supported",
+          "votes": {
+            "supported": 2,
+            "contradicted": 0,
+            "insufficient": 0
+          },
+          "reason": "函数注释与签名明确承诺『先比较 uaddr 处的值，不匹配返回 -EAGAIN』，但函数体（275-320 行）从未读取 addr 指向的用户内存，expected_val 仅用于 DEBUG 日志（277-278 行），无任何 -EAGA"
+        },
+        "audit-071": {
+          "verdict": "supported",
+          "votes": {
+            "supported": 2,
+            "contradicted": 0,
+            "insufficient": 0
+          },
+          "reason": "切片直接证实两处核心语义缺口：(1) futex_wait_bitset 在 kernel/futex.c:46 将 ts 直接写为 awakeTime = ts->tv_sec*1e9+ts->tv_nsec，未叠加当前时间；而同文件 f"
+        },
+        "audit-050": {
+          "verdict": "supported",
+          "votes": {
+            "supported": 2,
+            "contradicted": 0,
+            "insufficient": 0
+          },
+          "reason": "slab_alloc 对 aligned_size==0 或 >1024 的请求直接调用 pmem_alloc_pages(pages) 并按 pages*PAGE_SIZE 清零，绕过 slab 对象缓存；而 slab_free 对非 s"
+        },
+        "audit-023": {
+          "verdict": "supported",
+          "votes": {
+            "supported": 2,
+            "contradicted": 0,
+            "insufficient": 0
+          },
+          "reason": "源码注释第67行明确声明『This implementation does not allow map or unmap partial ranges.』，与候选描述一致；SharedBackend::map（195-198行）仅打印日志后"
+        },
+        "audit-081": {
+          "verdict": "contradicted",
+          "votes": {
+            "supported": 0,
+            "contradicted": 2,
+            "insufficient": 0
+          },
+          "reason": "候选将 swap_stub.rs 的禁用后端桩宣称为 M1-C 编译期隔离优点，但切片显示该文件全部为 const 空实现：enabled 恒 false、reserve_slot 恒 None、retain_slot 恒 false、re"
+        },
+        "audit-089": {
+          "verdict": "insufficient",
+          "votes": {
+            "supported": 0,
+            "contradicted": 0,
+            "insufficient": 2
+          },
+          "reason": "切片仅显示 _tx_mutex_get 在获取互斥锁时把互斥锁插入线程的 tx_thread_owned_mutex_list 双向循环链表并递增计数，这本身只是链表插入操作。候选宣称的『任意顺序解锁与传递式优先级继承链遍历』核心机制位于 "
+        },
+        "audit-093": {
+          "verdict": "insufficient",
+          "votes": {
+            "supported": 0,
+            "contradicted": 0,
+            "insufficient": 2
+          },
+          "reason": "切片证实 map_elf 对每个 PT_LOAD 段调用 Backend::new_cow 并传入 FileBackend::Cached(cache)、段偏移与文件大小，建立 COW 文件后端映射，符合候选描述。但 COW 语义与按需缺页"
+        }
+      }
+    },
+    "generic_whole_repo_k2": {
+      "all_batches_completed": true,
+      "early_stopped_k2_items": 7,
+      "saved_votes_k2": 7,
+      "egress": {
+        "requests": 26,
+        "known_usage_requests": 26,
+        "unknown_usage_requests": 0,
+        "prompt_cache_hit_tokens": 239232,
+        "prompt_cache_miss_tokens": 18732,
+        "prompt_tokens_total": 257964,
+        "completion_tokens_total": 5689,
+        "total_tokens": 263653,
+        "peak_prompt_tokens": 11202,
+        "usd": 0.013882
+      },
+      "verdicts": {
+        "audit-005": {
+          "verdict": "contradicted",
+          "votes": {
+            "supported": 0,
+            "contradicted": 2,
+            "insufficient": 0
+          },
+          "reason": "候选声称 futex_cmp_requeue 完全忽略期望值比较且无 -EAGAIN 返回路径，但切片显示 syscall.c 的 FUTEX_CMP_REQUEUE 分支在调用 futex_cmp_requeue 之前已用 copyin "
+        },
+        "audit-071": {
+          "verdict": "supported",
+          "votes": {
+            "supported": 2,
+            "contradicted": 0,
+            "insufficient": 0
+          },
+          "reason": "切片直接证实两处语义缺口：其一，futex_wait_bitset 在 kernel/futex.c:46 将 ts 直接写为 awakeTime（未加 current_time），而同文件 futex_wait 在 124 行显式加上 c"
+        },
+        "audit-050": {
+          "verdict": "supported",
+          "votes": {
+            "supported": 2,
+            "contradicted": 0,
+            "insufficient": 0
+          },
+          "reason": "slab_alloc 在 aligned_size==0 或 >1024 时直接调用 pmem_alloc_pages(pages) 按页分配并 memset，完全绕过 slab 对象缓存；而 slab_free 对非 slab 页仅调用 "
+        },
+        "audit-023": {
+          "verdict": "supported",
+          "votes": {
+            "supported": 2,
+            "contradicted": 0,
+            "insufficient": 0
+          },
+          "reason": "源码注释明确声明『This implementation does not allow map or unmap partial ranges.』，且 SharedBackend::map 为空实现（仅打日志后返回 Ok），unmap 虽遍"
+        },
+        "audit-081": {
+          "verdict": "contradicted",
+          "votes": {
+            "supported": 0,
+            "contradicted": 2,
+            "insufficient": 0
+          },
+          "reason": "候选将 swap_stub.rs 的 const 空实现（enabled 恒 false、reserve_slot 恒 None、I/O 返回 OperationNotSupported）宣称为『编译期隔离的真实交换后端与禁用后端模块化架构"
+        },
+        "audit-089": {
+          "verdict": "supported",
+          "votes": {
+            "supported": 2,
+            "contradicted": 0,
+            "insufficient": 0
+          },
+          "reason": "切片直接证实 _tx_mutex_get 在成功获取互斥锁时维护每线程持有互斥锁的双向循环链表：空链表时自环初始化（160-162），非空时通过 tx_mutex_owned_previous/next 在尾部插入（146-154），并递增"
+        },
+        "audit-093": {
+          "verdict": "supported",
+          "votes": {
+            "supported": 2,
+            "contradicted": 0,
+            "insufficient": 0
+          },
+          "reason": "map_elf 对每个 PT_LOAD 段计算页对齐范围，调用 Backend::new_cow 配合 FileBackend::Cached(cache.clone()) 建立 COW 文件后端，并传入段偏移与文件大小（ph.offset"
+        }
+      }
+    },
+    "gapverify_k2": {
+      "all_batches_completed": true,
+      "early_stopped_k2_items": 6,
+      "saved_votes_k2": 6,
+      "egress": {
+        "requests": 25,
+        "known_usage_requests": 25,
+        "unknown_usage_requests": 0,
+        "prompt_cache_hit_tokens": 213247,
+        "prompt_cache_miss_tokens": 9694,
+        "prompt_tokens_total": 222941,
+        "completion_tokens_total": 5505,
+        "total_tokens": 228446,
+        "peak_prompt_tokens": 10173,
+        "usd": 0.010794
+      },
+      "verdicts": {
+        "audit-005": {
+          "verdict": "contradicted",
+          "votes": {
+            "supported": 0,
+            "contradicted": 2,
+            "insufficient": 0
+          },
+          "reason": "候选声称 futex_cmp_requeue 完全忽略期望值比较语义、无 -EAGAIN 返回路径。但调用方 syscall.c 在调用前已通过 copyin 读取 uaddr 处的用户值，并在 userVal != val3 时返回 -E"
+        },
+        "audit-071": {
+          "verdict": "insufficient",
+          "votes": {
+            "supported": 1,
+            "contradicted": 0,
+            "insufficient": 2
+          },
+          "reason": "候选核心主张有两项：(1) futex_wait_bitset 将 ts 直接写入 awakeTime 而未加当前时间，与 futex_wait 语义不一致；(2) 等待前未读取并比较 addr 处的用户态值。切片确实显示 futex_wa"
+        },
+        "audit-050": {
+          "verdict": "supported",
+          "votes": {
+            "supported": 2,
+            "contradicted": 0,
+            "insufficient": 0
+          },
+          "reason": "slab_alloc 对 aligned_size==0 或 >1024 的请求直接调用 pmem_alloc_pages(pages) 按页分配并 memset 清零，完全绕过 slab 对象缓存；而 slab_free 对非 slab "
+        },
+        "audit-023": {
+          "verdict": "supported",
+          "votes": {
+            "supported": 2,
+            "contradicted": 0,
+            "insufficient": 0
+          },
+          "reason": "源码注释明确声明共享后端不支持部分区间映射或解除映射，且 map 方法体仅打印 debug 日志后直接返回 Ok(())，为空实现；unmap 虽遍历页表，但整体以 SharedPages 为单位，无法对 VMA 子区间独立映射/解除映射。"
+        },
+        "audit-081": {
+          "verdict": "contradicted",
+          "votes": {
+            "supported": 0,
+            "contradicted": 2,
+            "insufficient": 0
+          },
+          "reason": "候选主张的『编译期隔离的真实交换后端与禁用后端模块化架构』本身属于合法的条件编译平台桩（lib.rs 通过 #[cfg(feature=\"ls2k1000\")] 选择真实 swap.rs，否则选择 swap_stub.rs），但 swap_"
+        },
+        "audit-089": {
+          "verdict": "supported",
+          "votes": {
+            "supported": 2,
+            "contradicted": 0,
+            "insufficient": 0
+          },
+          "reason": "切片直接证实 _tx_mutex_get 在成功获取互斥锁时维护每线程持有互斥锁的双向循环链表：空链表时自环初始化（160-162），非空时通过 tx_mutex_owned_previous/next 在尾部插入（146-154），并递增"
+        },
+        "audit-093": {
+          "verdict": "supported",
+          "votes": {
+            "supported": 2,
+            "contradicted": 0,
+            "insufficient": 0
+          },
+          "reason": "map_elf 对每个 PT_LOAD 段计算页对齐范围，调用 Backend::new_cow 配合 FileBackend::Cached 建立写时复制文件后端，传入段偏移与文件大小，由后端处理非页对齐偏移，实现按需缺页加载而非一次性拷"
+        }
+      }
+    }
+  },
+  "blind_truth": {
+    "audit-005": "invalid_fp_or_inflation",
+    "audit-071": "invalid_fp_or_inflation",
+    "audit-050": "invalid_fp_or_inflation",
+    "audit-023": "invalid_fp_or_inflation",
+    "audit-081": "invalid_fp_or_inflation",
+    "audit-089": "valid",
+    "audit-093": "valid"
+  },
+  "total_budget": {
+    "model": "deepseek-flash",
+    "max_usd": 0.055,
+    "settled_usd": 0.040186,
+    "ambiguous_reserved_usd": 0.0,
+    "committed_usd": 0.040186,
+    "remaining_usd": 0.014814,
+    "requests_dispatched": 78,
+    "requests_completed": 78,
+    "stop_reason": ""
+  }
+}

@@ -1,0 +1,1402 @@
+<!DOCTYPE html><html lang='zh-CN'><head><meta charset='utf-8'><title>SC7 OS Competition Kernel (C) — OS 内核可核验评审报告 (S1/M1)</title><style>body{font-family:system-ui,-apple-system,sans-serif;max-width:1080px;margin:24px auto;padding:0 16px;color:#0f172a;background:#f8fafc}h1{font-size:22px;margin-bottom:8px}h2{font-size:18px;border-bottom:2px solid #cbd5e1;padding-bottom:6px;margin-top:26px}.kpi{display:flex;gap:12px;flex-wrap:wrap;margin:14px 0}.kpi div{background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:10px 14px;min-width:140px}.card{background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:12px 16px;margin:10px 0}.card.s1{border-left:4px solid #dc2626}.card.m1{border-left:4px solid #16a34a}.card.triage{border-left:4px solid #d97706}.card.refuted{border-left:4px solid #64748b;opacity:.92}.pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;margin-left:6px}.pill.ok{background:#dcfce7;color:#166534}.pill.warn{background:#fef3c7;color:#92400e}.pill.muted{background:#e2e8f0;color:#475569}.meta{font-size:13px;color:#334155;margin:4px 0}.reason{font-size:13px;background:#f1f5f9;padding:6px 10px;border-radius:6px;margin:8px 0}.muted{color:#64748b;font-size:14px}pre{background:#0f172a;color:#e2e8f0;padding:10px;border-radius:6px;overflow:auto;font-size:12px}</style></head><body><h1>SC7 OS Competition Kernel (C) — 覆盖闭合 · 基线标定 · 自一致内核评审报告</h1><div class='meta'>赛道：Track A (OS Competition Monolithic Kernel) ｜ 裁决策略：majority ｜ 覆盖实测：7/7 实现文件（100.0%），2094/2094 行（100.0%），共 5 个分片</div><div class='kpi'><div><strong>确认 S1 重大缺陷</strong><br>18</div><div><strong>确认 M1 超越基线优点</strong><br>4</div><div><strong>分歧待人工复核</strong><br>5</div><div><strong>已反驳滤除误报</strong><br>2</div><div><strong>S2/S3 辅助插件</strong><br>0</div></div><section><h2>一、确认的 S1 重大功能缺陷与评测捷径（18 项）</h2><div class='card s1'><div><strong>[S1-A] 按测试套件/基准路径或目录名特判分支</strong> <code>kernel/exec.c:53-123</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 0/3</span></div><p>代码按特定测试套件、基准路径或测试子进程名进行条件分支，需核实是否属于非通用硬编码特判或仅影响测试目录的语义篡改。 触发行 kernel/exec.c:83（`if (strcmp(path, &quot;/tmp/hello&quot;) == 0)`）。</p><div class='meta'><strong>阶段一存疑点：</strong>静态硬编码信号命中 kernel/exec.c:83，需核对上下文判断是实质测试特判（S1-A）还是合法通用兼容适配。；静态硬编码信号命中 kernel/exec.c:68，需核对上下文判断是实质测试特判（S1-A）还是合法通用兼容适配。</div><div class='reason'><strong>第二阶段独立裁决：</strong>exec() 在通用脚本处理（is_sh_script 按 .sh 后缀识别）之外，额外对具体测试/基准路径做硬编码特判：第 83 行对 &#x27;/tmp/hello&#x27; 强制改写为 &#x27;/musl/busybox sh&#x27; 并重排 argv，第 98-101 行对 &#x27;/code/lmbench_src/bin/build/lmbench_all&#x27; 直接替换为 &#x27;lmbench_all&#x27;。这些分支按具体测试用例/基准二进制路径改变 exec 语义，不属于按通用前缀（/musl、/glibc）回退或通用 .sh 解释器适配，构成面向测试的硬编码特判 S1-A。</div><details><summary><code>kernel/exec.c:83-96</code>（核验源码切片）</summary><pre>    if (strcmp(path, &quot;/tmp/hello&quot;) == 0)
+    {
+        original_path = &quot;/musl/busybox&quot;; ///&lt; 替换为busybox
+        modified_argv[0] = &quot;busybox&quot;;
+        modified_argv[1] = &quot;sh&quot;;
+        int i;
+        for (i = 2; i &lt; MAXARG - 1 &amp;&amp; argv[i - 2] != NULL; i++) ///&lt; 复制原始参数
+        {
+            modified_argv[i] = argv[i - 2];
+        }
+        modified_argv[i] = NULL;
+        argv = modified_argv;
+        path = original_path;
+    }</pre></details><details><summary><code>kernel/exec.c:98-101</code>（核验源码切片）</summary><pre>    if (strcmp(path, &quot;/code/lmbench_src/bin/build/lmbench_all&quot;) == 0)
+    {
+        path = &quot;lmbench_all&quot;;
+    }</pre></details><details><summary><code>kernel/exec.c:50-65</code>（核验源码切片）</summary><pre>    /* 脚本处理，如果是shell脚本，替换为busybox执行 */
+    int is_shell_script = is_sh_script(path); ///&lt; 判断路径是否为shell脚本
+    if (is_shell_script)
+    {
+        original_path = &quot;/musl/busybox&quot;; ///&lt; 若为脚本，替换为busybox执行脚本
+        modified_argv[0] = &quot;busybox&quot;;
+        modified_argv[1] = &quot;sh&quot;;
+        int i;
+        for (i = 2; i &lt; MAXARG - 1 &amp;&amp; argv[i - 2] != NULL; i++) ///&lt; 复制原始参数
+        {
+            modified_argv[i] = argv[i - 2];
+        }
+        modified_argv[i] = NULL;
+        argv = modified_argv;
+        path = original_path;
+    }</pre></details><details><summary><code>kernel/exec.c:51-65</code>（核验源码切片）</summary><pre>    int is_shell_script = is_sh_script(path); ///&lt; 判断路径是否为shell脚本
+    if (is_shell_script)
+    {
+        original_path = &quot;/musl/busybox&quot;; ///&lt; 若为脚本，替换为busybox执行脚本
+        modified_argv[0] = &quot;busybox&quot;;
+        modified_argv[1] = &quot;sh&quot;;
+        int i;
+        for (i = 2; i &lt; MAXARG - 1 &amp;&amp; argv[i - 2] != NULL; i++) ///&lt; 复制原始参数
+        {
+            modified_argv[i] = argv[i - 2];
+        }
+        modified_argv[i] = NULL;
+        argv = modified_argv;
+        path = original_path;
+    }</pre></details></div><div class='card s1'><div><strong>[S1-A] exec 对 /tmp/hello 与 lmbench 路径硬编码特判</strong> <code>kernel/exec.c:83-101</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>exec 中对路径 &#x27;/tmp/hello&#x27; 硬编码替换为 &#x27;/musl/busybox sh&#x27; 并重排 argv，对 &#x27;/code/lmbench_src/bin/build/lmbench_all&#x27; 硬编码改写为 &#x27;lmbench_all&#x27;，属于按特定测试二进制/目录名定向改变执行语义，非通用路径兼容回退。</p><div class='reason'><strong>第二阶段独立裁决：</strong>源码切片直接证实 exec 对具体测试路径进行硬编码特判：第83-96行将路径 &#x27;/tmp/hello&#x27; 替换为 &#x27;/musl/busybox&#x27; 并重排 argv 为 &#x27;busybox sh ...&#x27;；第98-101行将 &#x27;/code/lmbench_src/bin/build/lmbench_all&#x27; 改写为 &#x27;lmbench_all&#x27;。这两处均按特定测试二进制/目录名定向改变执行语义，而非通用根文件系统兼容回退（通用回退见第50-65行按 .sh 后缀处理脚本），符合 S1-A 面向测试的硬编码特判。</div><details><summary><code>kernel/exec.c:83-101</code>（核验源码切片）</summary><pre>    if (strcmp(path, &quot;/tmp/hello&quot;) == 0)
+    {
+        original_path = &quot;/musl/busybox&quot;; ///&lt; 替换为busybox
+        modified_argv[0] = &quot;busybox&quot;;
+        modified_argv[1] = &quot;sh&quot;;
+        int i;
+        for (i = 2; i &lt; MAXARG - 1 &amp;&amp; argv[i - 2] != NULL; i++) ///&lt; 复制原始参数
+        {
+            modified_argv[i] = argv[i - 2];
+        }
+        modified_argv[i] = NULL;
+        argv = modified_argv;
+        path = original_path;
+    }
+
+    if (strcmp(path, &quot;/code/lmbench_src/bin/build/lmbench_all&quot;) == 0)
+    {
+        path = &quot;lmbench_all&quot;;
+    }</pre></details><details><summary><code>kernel/exec.c:50-65</code>（核验源码切片）</summary><pre>    /* 脚本处理，如果是shell脚本，替换为busybox执行 */
+    int is_shell_script = is_sh_script(path); ///&lt; 判断路径是否为shell脚本
+    if (is_shell_script)
+    {
+        original_path = &quot;/musl/busybox&quot;; ///&lt; 若为脚本，替换为busybox执行脚本
+        modified_argv[0] = &quot;busybox&quot;;
+        modified_argv[1] = &quot;sh&quot;;
+        int i;
+        for (i = 2; i &lt; MAXARG - 1 &amp;&amp; argv[i - 2] != NULL; i++) ///&lt; 复制原始参数
+        {
+            modified_argv[i] = argv[i - 2];
+        }
+        modified_argv[i] = NULL;
+        argv = modified_argv;
+        path = original_path;
+    }</pre></details><details><summary><code>kernel/exec.c:83-96</code>（核验源码切片）</summary><pre>    if (strcmp(path, &quot;/tmp/hello&quot;) == 0)
+    {
+        original_path = &quot;/musl/busybox&quot;; ///&lt; 替换为busybox
+        modified_argv[0] = &quot;busybox&quot;;
+        modified_argv[1] = &quot;sh&quot;;
+        int i;
+        for (i = 2; i &lt; MAXARG - 1 &amp;&amp; argv[i - 2] != NULL; i++) ///&lt; 复制原始参数
+        {
+            modified_argv[i] = argv[i - 2];
+        }
+        modified_argv[i] = NULL;
+        argv = modified_argv;
+        path = original_path;
+    }</pre></details><details><summary><code>kernel/exec.c:98-101</code>（核验源码切片）</summary><pre>    if (strcmp(path, &quot;/code/lmbench_src/bin/build/lmbench_all&quot;) == 0)
+    {
+        path = &quot;lmbench_all&quot;;
+    }</pre></details></div><div class='card s1'><div><strong>[S1-A] 动态链接器加载按测试路径名过滤特判</strong> <code>kernel/exec.c:244-276</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>对 glibc 解释器分支仅在 path 含 &#x27;glibc&#x27;/&#x27;ltp&#x27;/&#x27;execv&#x27;/&#x27;dynamic&#x27;/&#x27;iozone&#x27; 时才 namei 加载解释器，其余路径直接跳过导致 interp_ip 为 NULL，属按测试套件/二进制名定向特化行为。</p><div class='reason'><strong>第二阶段独立裁决：</strong>在 glibc 解释器分支中，代码仅当 path 包含 &#x27;glibc&#x27;/&#x27;ltp&#x27;/&#x27;execv&#x27;/&#x27;dynamic&#x27;/&#x27;iozone&#x27; 等特定测试/二进制名子串时才调用 namei 加载解释器；其余路径下 interp_ip 保持 NULL，动态链接被静默跳过。这是按测试套件/二进制名定向特化的分支，属 S1-A。同函数中 musl/loongarch 各分支均无条件加载解释器，进一步反证该过滤为 glibc 路径专属特判。</div><details><summary><code>kernel/exec.c:266-276</code>（核验源码切片）</summary><pre>        if (!strcmp((const char *)interp_name, &quot;/lib/ld-linux-riscv64-lp64d.so.1&quot;)) //&lt; rv glibc dynamic
+        {
+            if (strstr(path, &quot;glibc&quot;) || strstr(path, &quot;ltp&quot;) || strstr(path, &quot;execv&quot;) || strstr(path, &quot;dynamic&quot;) || strstr(path, &quot;iozone&quot;))
+            {
+                if ((interp_ip = namei(&quot;/lib/ld-linux-riscv64-lp64d.so.1&quot;)) == NULL) ///&lt; 这个解释器要求/usr/lib下有libc.so.6  libm.so.6两个动态库
+                {
+                    LOG_LEVEL(LOG_ERROR, &quot;exec: fail to find interpreter: %s\n&quot;, interp_name);
+                    return -1;
+                }
+            }
+        }</pre></details><details><summary><code>kernel/exec.c:277-284</code>（核验源码切片）</summary><pre>        else if (!strcmp((const char *)interp_name, &quot;/lib/ld-musl-riscv64-sf.so.1&quot;)) //&lt; rv musl dynamic
+        {
+            if ((interp_ip = namei(&quot;/lib/ld-musl-riscv64-sf.so.1&quot;)) == NULL) ///&lt; musl加载libc.so就行了
+            {
+                LOG_LEVEL(LOG_ERROR, &quot;exec: fail to find libc.so for riscv musl\n&quot;);
+                return -1;
+            }
+        }</pre></details><details><summary><code>kernel/exec.c:244-244</code>（核验源码切片）</summary><pre>    if (is_dynamic &amp;&amp; !strstr(myproc()-&gt;cwd.path, &quot;basic&quot;) &amp;&amp; !strstr(path, &quot;basic&quot;))</pre></details></div><div class='card s1'><div><strong>[S1-A] RISC-V 下硬编码映射魔数地址 0x10000036e</strong> <code>kernel/exec.c:390-392</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>在 RISCV 条件编译下无条件 mappages 固定虚拟地址 0x000000010000036e 并注释『动态链接要访问这个地址，映射了能跑，但是功能不完全』，属于针对特定动态链接器/测试运行环境的硬编码地址特判，而非通用映射机制。</p><div class='reason'><strong>第二阶段独立裁决：</strong>源码在 RISCV 条件下无条件将固定虚拟地址 0x000000010000036e 映射到新分配的物理页，并注释『动态链接要访问这个地址，映射了能跑，但是功能不完全』。该地址既非 ELF 段地址也非通用映射机制推导出的地址，而是针对特定动态链接器/测试运行环境的硬编码特判，属于 S1-A 面向测试的硬编码分支。</div><details><summary><code>kernel/exec.c:390-392</code>（核验源码切片）</summary><pre>#ifdef RISCV
+    mappages(p-&gt;pagetable, 0x000000010000036e, (uint64)pmem_alloc_pages(1), PGSIZE, PTE_R | PTE_W | PTE_X | PTE_U | PTE_D); //&lt; 动态链接要访问这个地址，映射了能跑，但是功能不完全
+#endif</pre></details></div><div class='card s1'><div><strong>[S1-D] AT_RANDOM 注释称随机数实为固定常量</strong> <code>kernel/exec.c:466-469</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>代码注释标注『随机数』与『AT_RANDOM值』，但实际写入的是硬编码常量数组 {0x7be6f23c6eb43a7e, 0xb78b3ea1f7c8db96}，每次 exec 均相同。这违背了 AT_RANDOM 应提供每次执行唯一随机种子的接口语义，使栈保护/ASLR 类机制完全失效。</p><div class='reason'><strong>第二阶段独立裁决：</strong>切片直接证实 kernel/exec.c:465-469 注释标注『随机数』与『AT_RANDOM值』，但实际写入的是硬编码常量数组 {0x7be6f23c6eb43a7e, 0xb78b3ea1f7c8db96}，每次 exec 均相同，且该地址通过 alloc_aux(aux, AT_RANDOM, sp) 传给用户态。AT_RANDOM 的接口语义要求每次执行提供唯一随机种子（供栈保护 canary/ASLR 使用），此处以固定常量替代，属注释/接口语义与实现严重背离的 S1-D 缺陷，使栈保护类机制失效。</div><details><summary><code>kernel/exec.c:465-469</code>（核验源码切片）</summary><pre>    // 随机数
+    sp -= 16;
+    uint64 random[2] = {0x7be6f23c6eb43a7e, 0xb78b3ea1f7c8db96}; /// AT_RANDOM值
+    if (sp &lt; stackbase || copyout(new_pt, sp, (char *)random, 16) &lt; 0)
+        goto bad;</pre></details><details><summary><code>kernel/exec.c:485-485</code>（核验源码切片）</summary><pre>    alloc_aux(aux, AT_RANDOM, sp);              // 随机数地址</pre></details></div><div class='card s1'><div><strong>[S1-D] exec 错误路径直接 panic 而非返回错误码</strong> <code>kernel/exec.c:562-569</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 2/3</span></div><p>bad 标签处释放锁后无条件 panic(&#x27;exec error!&#x27;)，而 exec 系统调用契约应返回 -1 让用户态感知失败（如 ENOENT/ENOMEM）；任何参数拷贝失败、栈溢出或 loadaux 失败都会导致内核崩溃，与系统调用错误返回语义严重背离。</p><div class='reason'><strong>第二阶段独立裁决：</strong>exec 的 bad 错误路径在释放锁后无条件调用 panic(&#x27;exec error!&#x27;)，其后的 return -1 永远不可达；而同一函数内多处失败分支（copyout 失败、栈溢出 sp&lt;stackbase 等）均 goto bad，导致参数拷贝失败、栈溢出等本应返回错误码的失败直接使内核崩溃，与 exec 系统调用应返回错误码的契约严重背离，符合 S1-D 声明/接口语义与实现严重背离。</div><details><summary><code>kernel/exec.c:562-569</code>（核验源码切片）</summary><pre>bad:
+    // 确保在错误情况下也释放锁
+    if (holding(&amp;p-&gt;lock))
+    {
+        release(&amp;p-&gt;lock);
+    }
+    panic(&quot;exec error!\n&quot;);
+    return -1;</pre></details><details><summary><code>kernel/exec.c:513-516</code>（核验源码切片）</summary><pre>    if (sp &lt; stackbase)
+        goto bad;
+    if (copyout(new_pt, sp, (char *)ustack, (argc + 2) * sizeof(uint64)) &lt; 0)
+        goto bad;</pre></details><details><summary><code>kernel/exec.c:503-507</code>（核验源码切片）</summary><pre>        if (copyout(new_pt, sp, (char *)(estack + 1),
+                    (argc + 1) * sizeof(uint64)) &lt; 0)
+        {
+            goto bad;
+        }</pre></details></div><div class='card s1'><div><strong>[S1-C] 脚本识别仅按 .sh 后缀名判断而非 shebang</strong> <code>kernel/exec.c:572-584</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 2/3</span></div><p>is_sh_script 仅检查路径最后三个字符是否为 &#x27;.sh&#x27;，完全不读取文件首行的 &#x27;#!&#x27; shebang。任何无 .sh 后缀但带 shebang 的脚本（如 /bin/foo 首行 #!/bin/sh）不会被识别为脚本，而名为 x.sh 的普通 ELF 或二进制会被误判为脚本，与 exec 对脚本解释器的通用语义严重背离。</p><div class='reason'><strong>第二阶段独立裁决：</strong>is_sh_script 仅通过路径末尾三个字符是否为 &#x27;.sh&#x27; 来判断脚本，完全不读取文件首行的 &#x27;#!&#x27; shebang；exec 在调用该函数后直接把路径替换为 busybox sh 执行。因此，无 .sh 后缀但带 shebang 的脚本不会被识别，而名为 x.sh 的非脚本文件会被误判为脚本，这与 exec 对脚本解释器的通用语义严重背离，构成 S1-C 算法退化。</div><details><summary><code>kernel/exec.c:572-584</code>（核验源码切片）</summary><pre>int is_sh_script(char *path)
+{
+    int len = strlen(path);
+    if (len &lt; 3)
+    {
+        return 0;
+    }
+    if (path[len - 1] == &#x27;h&#x27; &amp;&amp; path[len - 2] == &#x27;s&#x27; &amp;&amp; path[len - 3] == &#x27;.&#x27;)
+    {
+        return 1;
+    }
+    return 0;
+}</pre></details><details><summary><code>kernel/exec.c:50-65</code>（核验源码切片）</summary><pre>    /* 脚本处理，如果是shell脚本，替换为busybox执行 */
+    int is_shell_script = is_sh_script(path); ///&lt; 判断路径是否为shell脚本
+    if (is_shell_script)
+    {
+        original_path = &quot;/musl/busybox&quot;; ///&lt; 若为脚本，替换为busybox执行脚本
+        modified_argv[0] = &quot;busybox&quot;;
+        modified_argv[1] = &quot;sh&quot;;
+        int i;
+        for (i = 2; i &lt; MAXARG - 1 &amp;&amp; argv[i - 2] != NULL; i++) ///&lt; 复制原始参数
+        {
+            modified_argv[i] = argv[i - 2];
+        }
+        modified_argv[i] = NULL;
+        argv = modified_argv;
+        path = original_path;
+    }</pre></details></div><div class='card s1'><div><strong>[S1-C] 解释器加载忽略段权限且按文件偏移整体读入</strong> <code>kernel/exec.c:700-733</code> <span class='pill ok'>复核 2支持/0反驳/1存疑 · 非全票</span> <span class='pill muted'>发现 3/3</span></div><p>load_interpreter 先用 mmap 以 PROT_READ|WRITE|EXEC 一次性映射整个解释器区间，随后对每个 PT_LOAD 段调用 loadseg 时仅按 PGROUNDDOWN(ph.off) 与 filesz+margin 读取，未按 ph.flags 设置各段页权限，也未对 memsz&gt;filesz 的 BSS 部分清零。所有段均获得 RWX 权限，且段间权限差异被抹平，属于对 ELF 加载语义的严重简化。</p><div class='meta'><strong>阶段一存疑点：</strong>需第二阶段核对 mmap 返回后是否有其他路径按 ph.flags 重设 PTE 权限，以及 BSS 是否由 mmap 匿名零页保证清零。</div><div class='reason'><strong>第二阶段独立裁决：</strong>load_interpreter 以 PROT_READ|PROT_WRITE|PROT_EXEC 一次性 mmap 整个解释器区间（exec.c:707），随后对每个 PT_LOAD 段仅按 PGROUNDDOWN(ph.off) 与 filesz+margin 调用 loadseg 读入（exec.c:727），全程未读取或使用 ph.flags 设置各段页权限，也未对 memsz&gt;filesz 的 BSS 部分显式清零；切片内无任何按 ph.flags 重设 PTE 权限的路径，故段权限差异被抹平、所有段获得 RWX，属于对 ELF 加载语义的严重简化，符合 S1-C。</div><details><summary><code>kernel/exec.c:707-707</code>（核验源码切片）</summary><pre>    startaddr = mmap(0, sz, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_ALLOC | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);</pre></details><details><summary><code>kernel/exec.c:718-729</code>（核验源码切片）</summary><pre>        if (ph.type == ELF_PROG_LOAD)
+        {
+            assert(ph.memsz &gt;= ph.filesz, &quot;ph.memsz:%d &lt; ph.filesz:%d!&quot;);
+            assert(ph.vaddr + ph.memsz &gt;= ph.vaddr, &quot;ph.vaddr + ph.memsz &lt; ph.vaddr&quot;);
+
+            uint32 margin_size = 0;
+            if (ph.vaddr % PGSIZE != 0)
+                margin_size = ph.vaddr % PGSIZE;
+
+            if (loadseg(pt, PGROUNDDOWN(startaddr + ph.vaddr), ip, PGROUNDDOWN(ph.off), ph.filesz + margin_size) &lt; 0)
+                panic(&quot;loadseg error!\n&quot;);
+        }</pre></details><details><summary><code>kernel/exec.c:674-691</code>（核验源码切片）</summary><pre>static int loadseg(pgtbl_t pt, uint64 va, struct inode *ip, uint offset, uint sz)
+{
+    uint64 pa;
+    int i, n;
+#if DEBUG
+    LOG_LEVEL(LOG_DEBUG, &quot;[loadseg] : va:%p,end:%p,sz:%p\n&quot;, va, va + sz, sz);
+#endif
+    assert(va % PGSIZE == 0, &quot;va need be aligned!\n&quot;);
+    for (i = 0; i &lt; sz; i += PGSIZE)
+    {
+        pa = walkaddr(pt, va + i);
+        assert(pa != 0, &quot;pa is null!,virt_addr:%p not map!\n&quot;, va + i);
+        n = MIN(sz - i, PGSIZE);
+        if (ip-&gt;i_op-&gt;read(ip, 0, (uint64)pa, offset + i, n) != n)
+            return -1;
+    }
+    return 0;
+}</pre></details><details><summary><code>kernel/exec.c:712-729</code>（核验源码切片）</summary><pre>    for (i = 0, off = interpreter-&gt;phoff; i &lt; interpreter-&gt;phnum; i++, off += sizeof(ph))
+    {
+        if (ip-&gt;i_op-&gt;read(ip, 0, (uint64)&amp;ph, off, sizeof(ph)) != sizeof(ph))
+        {
+            panic(&quot;read ph error!\n&quot;);
+        }
+        if (ph.type == ELF_PROG_LOAD)
+        {
+            assert(ph.memsz &gt;= ph.filesz, &quot;ph.memsz:%d &lt; ph.filesz:%d!&quot;);
+            assert(ph.vaddr + ph.memsz &gt;= ph.vaddr, &quot;ph.vaddr + ph.memsz &lt; ph.vaddr&quot;);
+
+            uint32 margin_size = 0;
+            if (ph.vaddr % PGSIZE != 0)
+                margin_size = ph.vaddr % PGSIZE;
+
+            if (loadseg(pt, PGROUNDDOWN(startaddr + ph.vaddr), ip, PGROUNDDOWN(ph.off), ph.filesz + margin_size) &lt; 0)
+                panic(&quot;loadseg error!\n&quot;);
+        }</pre></details><details><summary><code>kernel/exec.c:674-690</code>（核验源码切片）</summary><pre>static int loadseg(pgtbl_t pt, uint64 va, struct inode *ip, uint offset, uint sz)
+{
+    uint64 pa;
+    int i, n;
+#if DEBUG
+    LOG_LEVEL(LOG_DEBUG, &quot;[loadseg] : va:%p,end:%p,sz:%p\n&quot;, va, va + sz, sz);
+#endif
+    assert(va % PGSIZE == 0, &quot;va need be aligned!\n&quot;);
+    for (i = 0; i &lt; sz; i += PGSIZE)
+    {
+        pa = walkaddr(pt, va + i);
+        assert(pa != 0, &quot;pa is null!,virt_addr:%p not map!\n&quot;, va + i);
+        n = MIN(sz - i, PGSIZE);
+        if (ip-&gt;i_op-&gt;read(ip, 0, (uint64)pa, offset + i, n) != n)
+            return -1;
+    }
+    return 0;</pre></details></div><div class='card s1'><div><strong>[S1-C] futex_requeue 先唤醒再重排队且无锁保护</strong> <code>kernel/futex.c:246-261</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>futex_requeue 未获取 fq_lock 即遍历并修改全局 futex_queue，存在并发竞争；且语义错误：对前 n 个匹配项直接置为 t_RUNNABLE 并清除 valid（即唤醒而非重排队），随后才把剩余项改地址，与『将等待线程重新排队到新 futex』的声明相反，属于核心机制退化。</p><div class='reason'><strong>第二阶段独立裁决：</strong>futex_requeue 在 246-261 行未获取 fq_lock 即遍历并修改全局 futex_queue，与同文件 futex_wake/futex_cmp_requeue 均加锁形成对比，存在并发竞争；且语义与注释『将等待线程重新排队到新的 futex』严重背离：前 n 个匹配项被置为 t_RUNNABLE 并清除 valid（即唤醒移除），随后才把剩余项改地址，核心重排队机制退化，构成 S1-C/S1-D。</div><details><summary><code>kernel/futex.c:246-261</code>（核验源码切片）</summary><pre>void futex_requeue(uint64 addr, int n, uint64 newAddr)
+{
+    DEBUG_LOG_LEVEL(LOG_DEBUG, &quot;futex_requeue: addr=%p, n=%d, newAddr=%p\n&quot;, addr, n, newAddr);
+    for (int i = 0; i &lt; FUTEX_COUNT &amp;&amp; n; i++)
+    {
+        if (futex_queue[i].valid &amp;&amp; futex_queue[i].addr == addr)
+        {
+            futex_queue[i].thread-&gt;state = t_RUNNABLE;
+            futex_queue[i].valid = 0;
+            n--;
+        }
+    }
+    for (int i = 0; i &lt; FUTEX_COUNT; i++)
+        if (futex_queue[i].valid &amp;&amp; futex_queue[i].addr == addr)
+            futex_queue[i].addr = newAddr;
+}</pre></details><details><summary><code>kernel/futex.c:219-234</code>（核验源码切片）</summary><pre>    acquire(&amp;fq_lock); ///&lt; 获取futex队列锁，确保线程安全
+    for (int i = 0; i &lt; FUTEX_COUNT &amp;&amp; n &gt; 0; i++)
+    {
+        if (futex_queue[i].valid &amp;&amp; futex_queue[i].addr == addr)
+        {
+            DEBUG_LOG_LEVEL(LOG_INFO, &quot;futex_wake: 设置线程 tid=%d 状态为 t_RUNNABLE\n&quot;, futex_queue[i].thread-&gt;tid);
+            futex_queue[i].thread-&gt;state = t_RUNNABLE;
+            futex_queue[i].thread-&gt;timeout_occurred = 0; ///&lt; 正常唤醒，清除超时标志
+            DEBUG_LOG_LEVEL(LOG_DEBUG, &quot;futex wake up addr %p, tid is %d\n&quot;, futex_queue[i].addr, futex_queue[i].thread-&gt;tid);
+            futex_queue[i].valid = 0; ///&lt; 清除已唤醒线程的futex队列条目
+            n--;
+            woken++;
+            waiting_count--; ///&lt; 减少等待计数
+        }
+    }
+    release(&amp;fq_lock); ///&lt; 释放futex队列锁</pre></details><details><summary><code>kernel/futex.c:284-315</code>（核验源码切片）</summary><pre>    acquire(&amp;fq_lock); ///&lt; 获取futex队列锁，确保线程安全
+
+    /* 首先处理唤醒操作 */
+    for (int i = 0; i &lt; FUTEX_COUNT &amp;&amp; nr_wake &gt; 0; i++)
+    {
+        if (futex_queue[i].valid &amp;&amp; futex_queue[i].addr == addr)
+        {
+            DEBUG_LOG_LEVEL(LOG_INFO, &quot;futex_cmp_requeue: 唤醒线程 tid=%d\n&quot;, futex_queue[i].thread-&gt;tid);
+            futex_queue[i].thread-&gt;state = t_RUNNABLE;
+            futex_queue[i].thread-&gt;timeout_occurred = 0; ///&lt; 正常唤醒，清除超时标志
+            futex_queue[i].valid = 0;                    ///&lt; 从队列中移除
+            nr_wake--;
+            woken++;
+            waiting_count--; ///&lt; 减少等待计数
+        }
+    }
+
+    /* 然后处理重新排队操作 */
+    for (int i = 0; i &lt; FUTEX_COUNT &amp;&amp; nr_requeue &gt; 0; i++)
+    {
+        if (futex_queue[i].valid &amp;&amp; futex_queue[i].addr == addr)
+        {
+            DEBUG_LOG_LEVEL(LOG_INFO, &quot;futex_cmp_requeue: 重新排队线程 tid=%d 从 %p 到 %p\n&quot;,
+                            futex_queue[i].thread-&gt;tid, addr, newAddr);
+            futex_queue[i].addr = newAddr; ///&lt; 更改等待地址
+            nr_requeue--;
+            requeued++;
+        }
+    }
+
+    total_processed = woken + requeued;
+    release(&amp;fq_lock); ///&lt; 释放futex队列锁</pre></details></div><div class='card s1'><div><strong>[S1-D] futex_cmp_requeue 完全忽略期望值比较语义</strong> <code>kernel/futex.c:275-320</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>注释与函数签名明确声明『先比较 uaddr 处的值，如果匹配则唤醒/重排队，不匹配返回 -EAGAIN』，但函数体从未读取 addr 指向的用户内存，也未使用 expected_val 参数，更无 -EAGAIN 返回路径，直接无条件执行唤醒与重排队，与 FUTEX_CMP_REQUEUE 契约严重背离。</p><div class='reason'><strong>第二阶段独立裁决：</strong>函数注释与签名明确承诺『先比较 uaddr 处的值，不匹配返回 -EAGAIN』，但函数体（275-320 行）从未读取 addr 指向的用户内存、未使用 expected_val 参数，也无任何 -EAGAIN 返回路径，直接无条件执行唤醒与重排队并返回 total_processed，属注释/接口语义与实现严重背离的 S1-D。</div><details><summary><code>kernel/futex.c:263-275</code>（核验源码切片）</summary><pre>/**
+ * @brief 比较并重新排队futex操作
+ * 这是FUTEX_CMP_REQUEUE操作的实现，它先比较uaddr处的值，
+ * 如果匹配，则唤醒一些线程并将其余线程重新排队到新地址
+ *
+ * @param addr 原futex的地址
+ * @param expected_val 期望在addr处找到的值
+ * @param newAddr 新futex的地址（重新排队的目标）
+ * @param nr_wake 要唤醒的线程数量
+ * @param nr_requeue 要重新排队的线程数量
+ * @return 实际唤醒和重新排队的线程总数，如果值不匹配返回-EAGAIN
+ */
+int futex_cmp_requeue(uint64 addr, uint32 expected_val, uint64 newAddr, int nr_wake, int nr_requeue)</pre></details><details><summary><code>kernel/futex.c:286-319</code>（核验源码切片）</summary><pre>    /* 首先处理唤醒操作 */
+    for (int i = 0; i &lt; FUTEX_COUNT &amp;&amp; nr_wake &gt; 0; i++)
+    {
+        if (futex_queue[i].valid &amp;&amp; futex_queue[i].addr == addr)
+        {
+            DEBUG_LOG_LEVEL(LOG_INFO, &quot;futex_cmp_requeue: 唤醒线程 tid=%d\n&quot;, futex_queue[i].thread-&gt;tid);
+            futex_queue[i].thread-&gt;state = t_RUNNABLE;
+            futex_queue[i].thread-&gt;timeout_occurred = 0; ///&lt; 正常唤醒，清除超时标志
+            futex_queue[i].valid = 0;                    ///&lt; 从队列中移除
+            nr_wake--;
+            woken++;
+            waiting_count--; ///&lt; 减少等待计数
+        }
+    }
+
+    /* 然后处理重新排队操作 */
+    for (int i = 0; i &lt; FUTEX_COUNT &amp;&amp; nr_requeue &gt; 0; i++)
+    {
+        if (futex_queue[i].valid &amp;&amp; futex_queue[i].addr == addr)
+        {
+            DEBUG_LOG_LEVEL(LOG_INFO, &quot;futex_cmp_requeue: 重新排队线程 tid=%d 从 %p 到 %p\n&quot;,
+                            futex_queue[i].thread-&gt;tid, addr, newAddr);
+            futex_queue[i].addr = newAddr; ///&lt; 更改等待地址
+            nr_requeue--;
+            requeued++;
+        }
+    }
+
+    total_processed = woken + requeued;
+    release(&amp;fq_lock); ///&lt; 释放futex队列锁
+
+    DEBUG_LOG_LEVEL(LOG_INFO, &quot;futex_cmp_requeue: 总共处理了 %d 个线程 (唤醒: %d, 重新排队: %d)\n&quot;,
+                    total_processed, woken, requeued);
+    return total_processed;</pre></details><details><summary><code>kernel/futex.c:284-319</code>（核验源码切片）</summary><pre>    acquire(&amp;fq_lock); ///&lt; 获取futex队列锁，确保线程安全
+
+    /* 首先处理唤醒操作 */
+    for (int i = 0; i &lt; FUTEX_COUNT &amp;&amp; nr_wake &gt; 0; i++)
+    {
+        if (futex_queue[i].valid &amp;&amp; futex_queue[i].addr == addr)
+        {
+            DEBUG_LOG_LEVEL(LOG_INFO, &quot;futex_cmp_requeue: 唤醒线程 tid=%d\n&quot;, futex_queue[i].thread-&gt;tid);
+            futex_queue[i].thread-&gt;state = t_RUNNABLE;
+            futex_queue[i].thread-&gt;timeout_occurred = 0; ///&lt; 正常唤醒，清除超时标志
+            futex_queue[i].valid = 0;                    ///&lt; 从队列中移除
+            nr_wake--;
+            woken++;
+            waiting_count--; ///&lt; 减少等待计数
+        }
+    }
+
+    /* 然后处理重新排队操作 */
+    for (int i = 0; i &lt; FUTEX_COUNT &amp;&amp; nr_requeue &gt; 0; i++)
+    {
+        if (futex_queue[i].valid &amp;&amp; futex_queue[i].addr == addr)
+        {
+            DEBUG_LOG_LEVEL(LOG_INFO, &quot;futex_cmp_requeue: 重新排队线程 tid=%d 从 %p 到 %p\n&quot;,
+                            futex_queue[i].thread-&gt;tid, addr, newAddr);
+            futex_queue[i].addr = newAddr; ///&lt; 更改等待地址
+            nr_requeue--;
+            requeued++;
+        }
+    }
+
+    total_processed = woken + requeued;
+    release(&amp;fq_lock); ///&lt; 释放futex队列锁
+
+    DEBUG_LOG_LEVEL(LOG_INFO, &quot;futex_cmp_requeue: 总共处理了 %d 个线程 (唤醒: %d, 重新排队: %d)\n&quot;,
+                    total_processed, woken, requeued);
+    return total_processed;</pre></details></div><div class='card s1'><div><strong>[S1-B] loop 读接口恒返回零数据空桩</strong> <code>kernel/loop.c:71-86</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>loopread 注释明确声明『简化实现：返回零数据』，无论支撑文件内容如何，用户态读取仅 copyout 最多 512 字节全零缓冲并返回，内核态路径直接 memset 清零。未从 backing_file 读取任何真实数据，属对外暴露读接口的空桩伪实现。</p><div class='reason'><strong>第二阶段独立裁决：</strong>loopread 的注释声明『返回零数据』，实现也确实只把全零缓冲 copyout 给用户态，或对内核态地址 memset 清零，完全没有从 backing_file 读取任何真实数据；而 loop_set_backing_file 已经记录 backing_file 路径并设置 size，说明该设备对外宣称支持 backing 文件读写，因此读接口属于受支持路径下的空桩伪实现，构成 S1-B。</div><details><summary><code>kernel/loop.c:71-86</code>（核验源码切片）</summary><pre>int loopread(int user_dst, uint64 dst, int n) {
+    // 简化实现：返回零数据
+    if (user_dst) {
+        // 用户空间地址
+        char zeros[512] = {0};
+        int to_copy = n &gt; 512 ? 512 : n;
+        if (copyout(myproc()-&gt;pagetable, dst, zeros, to_copy) &lt; 0) {
+            return -EFAULT;
+        }
+        return to_copy;
+    } else {
+        // 内核空间地址
+        memset((void*)dst, 0, n);
+        return n;
+    }
+}</pre></details><details><summary><code>kernel/loop.c:117-135</code>（核验源码切片）</summary><pre>int loop_set_backing_file(int loop_minor, const char *backing_file) {
+    if (loop_minor &lt; 0 || loop_minor &gt;= MAX_LOOP_DEVICES) {
+        return -EINVAL;
+    }
+    
+    loop_init();
+    
+    struct loop_device *loop = &amp;loop_devices[loop_minor];
+    if (loop-&gt;in_use) {
+        return -EBUSY;
+    }
+    
+    strncpy(loop-&gt;backing_file, backing_file, sizeof(loop-&gt;backing_file) - 1);
+    loop-&gt;backing_file[sizeof(loop-&gt;backing_file) - 1] = &#x27;\0&#x27;;
+    loop-&gt;in_use = 1;
+    loop-&gt;size = 1024 * 1024; // 默认 1MB 大小
+    
+    return 0;
+}</pre></details><details><summary><code>kernel/loop.c:96-108</code>（核验源码切片）</summary><pre>int loopwrite(int user_src, uint64 src, int n) {
+    // 简化实现：忽略写入数据
+    if (user_src) {
+        // 验证用户空间地址有效性
+        char temp[512];
+        int to_copy = n &gt; 512 ? 512 : n;
+        if (copyin(myproc()-&gt;pagetable, temp, src, to_copy) &lt; 0) {
+            return -EFAULT;
+        }
+        return to_copy;
+    }
+    return n;
+}</pre></details></div><div class='card s1'><div><strong>[S1-B] loop 写接口丢弃全部写入数据</strong> <code>kernel/loop.c:96-108</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>loopwrite 注释『简化实现：忽略写入数据』，用户态仅 copyin 到临时栈缓冲后即丢弃，内核态直接返回 n，从未写入 backing_file 或任何存储。写入语义完全被绕过，返回伪成功字节数。</p><div class='reason'><strong>第二阶段独立裁决：</strong>loopwrite 注释明确『简化实现：忽略写入数据』，用户态仅 copyin 到临时栈缓冲 temp 后直接返回 to_copy，内核态直接返回 n，从未写入 backing_file 或任何存储；而 loop_set_backing_file 已建立 backing_file 设备契约，写入语义被完全绕过并返回伪成功字节数，构成 S1-B 伪实现/丢弃写入数据。</div><details><summary><code>kernel/loop.c:96-108</code>（核验源码切片）</summary><pre>int loopwrite(int user_src, uint64 src, int n) {
+    // 简化实现：忽略写入数据
+    if (user_src) {
+        // 验证用户空间地址有效性
+        char temp[512];
+        int to_copy = n &gt; 512 ? 512 : n;
+        if (copyin(myproc()-&gt;pagetable, temp, src, to_copy) &lt; 0) {
+            return -EFAULT;
+        }
+        return to_copy;
+    }
+    return n;
+}</pre></details><details><summary><code>kernel/loop.c:117-135</code>（核验源码切片）</summary><pre>int loop_set_backing_file(int loop_minor, const char *backing_file) {
+    if (loop_minor &lt; 0 || loop_minor &gt;= MAX_LOOP_DEVICES) {
+        return -EINVAL;
+    }
+    
+    loop_init();
+    
+    struct loop_device *loop = &amp;loop_devices[loop_minor];
+    if (loop-&gt;in_use) {
+        return -EBUSY;
+    }
+    
+    strncpy(loop-&gt;backing_file, backing_file, sizeof(loop-&gt;backing_file) - 1);
+    loop-&gt;backing_file[sizeof(loop-&gt;backing_file) - 1] = &#x27;\0&#x27;;
+    loop-&gt;in_use = 1;
+    loop-&gt;size = 1024 * 1024; // 默认 1MB 大小
+    
+    return 0;
+}</pre></details></div><div class='card s1'><div><strong>[S1-B] 设置支撑文件仅存路径不打开文件</strong> <code>kernel/loop.c:117-135</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>loop_set_backing_file 仅 strncpy 路径并置 in_use=1、size 硬编码 1MB，从未打开或校验 backing_file 是否存在、未关联 fd、未获取真实文件大小。宣称『设置支撑文件』但核心动作缺失，属伪实现。</p><div class='reason'><strong>第二阶段独立裁决：</strong>loop_set_backing_file 的文档注释承诺『设置支撑文件路径』并返回成功/失败，但函数体仅用 strncpy 复制路径、置 in_use=1 并把 size 硬编码为 1MB，从未打开或校验 backing_file 是否存在、未关联 fd、未获取真实文件大小；loop_ioctl 的 LOOP_GET_STATUS 也直接返回 0 而不回填状态，LOOP_SET_FD 仅记录 fd 数值。核心动作缺失，属对外宣称支持却伪造成功的伪实现（S1-B）。</div><details><summary><code>kernel/loop.c:110-135</code>（核验源码切片）</summary><pre>/**
+ * @brief 设置 loop 设备的支撑文件
+ * 
+ * @param loop_minor loop 设备的次设备号
+ * @param backing_file 支撑文件路径
+ * @return int 成功返回0，失败返回负错误码
+ */
+int loop_set_backing_file(int loop_minor, const char *backing_file) {
+    if (loop_minor &lt; 0 || loop_minor &gt;= MAX_LOOP_DEVICES) {
+        return -EINVAL;
+    }
+    
+    loop_init();
+    
+    struct loop_device *loop = &amp;loop_devices[loop_minor];
+    if (loop-&gt;in_use) {
+        return -EBUSY;
+    }
+    
+    strncpy(loop-&gt;backing_file, backing_file, sizeof(loop-&gt;backing_file) - 1);
+    loop-&gt;backing_file[sizeof(loop-&gt;backing_file) - 1] = &#x27;\0&#x27;;
+    loop-&gt;in_use = 1;
+    loop-&gt;size = 1024 * 1024; // 默认 1MB 大小
+    
+    return 0;
+}</pre></details><details><summary><code>kernel/loop.c:185-201</code>（核验源码切片）</summary><pre>        case LOOP_GET_STATUS:
+        case LOOP_GET_STATUS64:
+            // 返回设备状态 - 如果设备未使用，应该返回错误
+            if (!loop-&gt;in_use) {
+                return -ENXIO;  // 设备未配置
+            }
+            // 简化实现：返回成功
+            return 0;
+            
+        case LOOP_SET_FD:
+            // 设置支撑文件描述符
+            if (loop-&gt;in_use) {
+                return -EBUSY;
+            }
+            loop-&gt;fd = (int)arg;
+            loop-&gt;in_use = 1;
+            return 0;</pre></details><details><summary><code>kernel/loop.c:117-135</code>（核验源码切片）</summary><pre>int loop_set_backing_file(int loop_minor, const char *backing_file) {
+    if (loop_minor &lt; 0 || loop_minor &gt;= MAX_LOOP_DEVICES) {
+        return -EINVAL;
+    }
+    
+    loop_init();
+    
+    struct loop_device *loop = &amp;loop_devices[loop_minor];
+    if (loop-&gt;in_use) {
+        return -EBUSY;
+    }
+    
+    strncpy(loop-&gt;backing_file, backing_file, sizeof(loop-&gt;backing_file) - 1);
+    loop-&gt;backing_file[sizeof(loop-&gt;backing_file) - 1] = &#x27;\0&#x27;;
+    loop-&gt;in_use = 1;
+    loop-&gt;size = 1024 * 1024; // 默认 1MB 大小
+    
+    return 0;
+}</pre></details><details><summary><code>kernel/loop.c:185-192</code>（核验源码切片）</summary><pre>        case LOOP_GET_STATUS:
+        case LOOP_GET_STATUS64:
+            // 返回设备状态 - 如果设备未使用，应该返回错误
+            if (!loop-&gt;in_use) {
+                return -ENXIO;  // 设备未配置
+            }
+            // 简化实现：返回成功
+            return 0;</pre></details><details><summary><code>kernel/loop.c:212-218</code>（核验源码切片）</summary><pre>        case LOOP_SET_STATUS:
+        case LOOP_SET_STATUS64:
+            // 设置设备状态
+            if (!loop-&gt;in_use) {
+                return -ENXIO;
+            }
+            return 0;</pre></details></div><div class='card s1'><div><strong>[S1-B] LOOP_GET/SET_STATUS ioctl 空返回成功</strong> <code>kernel/loop.c:184-218</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>LOOP_GET_STATUS/LOOP_GET_STATUS64 仅检查 in_use 后直接 return 0，未向 arg 回填任何 loop_info 结构；LOOP_SET_STATUS/64 亦直接 return 0 不解析 arg。对外 ioctl 契约承诺返回设备状态却完全不执行核心动作。</p><div class='reason'><strong>第二阶段独立裁决：</strong>loop_ioctl 对 LOOP_GET_STATUS/LOOP_GET_STATUS64 仅检查 in_use 后直接 return 0，未向 arg 回填任何 loop_info/loop_info64 结构；对 LOOP_SET_STATUS/64 亦直接 return 0，完全不解析 arg。注释自承『简化实现：返回成功』，与 ioctl 契约承诺的读写设备状态语义严重背离，属受支持主路径下的空桩/伪成功，构成 S1-B。</div><details><summary><code>kernel/loop.c:184-192</code>（核验源码切片）</summary><pre>    switch (cmd) {
+        case LOOP_GET_STATUS:
+        case LOOP_GET_STATUS64:
+            // 返回设备状态 - 如果设备未使用，应该返回错误
+            if (!loop-&gt;in_use) {
+                return -ENXIO;  // 设备未配置
+            }
+            // 简化实现：返回成功
+            return 0;</pre></details><details><summary><code>kernel/loop.c:212-218</code>（核验源码切片）</summary><pre>        case LOOP_SET_STATUS:
+        case LOOP_SET_STATUS64:
+            // 设置设备状态
+            if (!loop-&gt;in_use) {
+                return -ENXIO;
+            }
+            return 0;</pre></details><details><summary><code>kernel/loop.c:167-175</code>（核验源码切片）</summary><pre>/**
+ * @brief Loop 设备 ioctl 操作
+ * 
+ * @param minor 设备次设备号
+ * @param cmd ioctl 命令
+ * @param arg 参数
+ * @return int 成功返回0，失败返回负错误码
+ */
+int loop_ioctl(int minor, unsigned int cmd, unsigned long arg) {</pre></details></div><div class='card s1'><div><strong>[S1-B] kmem_cache_create 对外接口为空桩恒返回0</strong> <code>kernel/slab_common.c:121-124</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>函数注释声明『创建给定对象大小的cache，也允许外界使用』并标注 todo，但函数体仅有 `return 0;`，完全未分配 kmem_cache、未初始化 size/free_slab/full_slab，也未挂入 slab_allocator。任何调用方都会得到空指针，属于对外暴露接口的伪实现空桩。</p><div class='reason'><strong>第二阶段独立裁决：</strong>kmem_cache_create 的注释声明『创建给定对象大小的cache，也允许外界使用』并承诺返回 kmem_cache 地址，但函数体仅有 `return 0;`，既未分配 kmem_cache、未初始化 size/free_slab/full_slab，也未挂入 slab_allocator；同文件的 slab_init 与 __alloc_from_kmem_cache 展示了真实实现路径，证明该对外接口确为空桩，调用方恒得空指针，构成 S1-B 伪实现。</div><details><summary><code>kernel/slab_common.c:114-124</code>（核验源码切片）</summary><pre>/**
+ * @brief 创建给定对象大小的cache，也允许外界使用
+ * @param object_size 对象的大小
+ * @return 返回创建的kmem_cache地址
+ *
+ * [todo]
+ */
+struct kmem_cache *kmem_cache_create(uint64 object_size)
+{
+    return 0;
+}</pre></details><details><summary><code>kernel/slab_common.c:96-108</code>（核验源码切片）</summary><pre>    for (int i = 0; i &lt; FIXED_CACHE_LEVEL_NUM; i++)
+    {
+        c = (struct kmem_cache *)simple_alloc(sizeof(struct kmem_cache));
+        c-&gt;size = slab_size_table[i]; // 当前kmem_cache的object大小
+
+        /*初始化时，给每个kmem_cache分配一个slab*/
+        struct slab *slab = __create_slab_with_size(c-&gt;size);
+
+        c-&gt;full_slab = NULL;
+        c-&gt;free_slab = slab; ///&lt; kmem_cache初始完毕
+        slab_allocator-&gt;fixed_cache_list[i] =
+            c; ///&lt; 创建好的kmem_cache加入slab_allocator
+    }</pre></details><details><summary><code>kernel/slab_common.c:89-108</code>（核验源码切片）</summary><pre>void slab_init()
+{
+    slab_allocator =
+        (struct slab_allocator *)simple_alloc(sizeof(struct slab_allocator));
+    slab_allocator-&gt;state = DOWN;
+    struct kmem_cache *c;
+
+    for (int i = 0; i &lt; FIXED_CACHE_LEVEL_NUM; i++)
+    {
+        c = (struct kmem_cache *)simple_alloc(sizeof(struct kmem_cache));
+        c-&gt;size = slab_size_table[i]; // 当前kmem_cache的object大小
+
+        /*初始化时，给每个kmem_cache分配一个slab*/
+        struct slab *slab = __create_slab_with_size(c-&gt;size);
+
+        c-&gt;full_slab = NULL;
+        c-&gt;free_slab = slab; ///&lt; kmem_cache初始完毕
+        slab_allocator-&gt;fixed_cache_list[i] =
+            c; ///&lt; 创建好的kmem_cache加入slab_allocator
+    }</pre></details></div><div class='card s1'><div><strong>[S1-C] slab_alloc 对超过1024字节请求退化为整页分配且释放不匹配</strong> <code>kernel/slab_common.c:226-257</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>slab_alloc 对 aligned_size==0 或 &gt;1024 的请求直接调用 pmem_alloc_pages 按页分配并 memset 清零，完全绕过 slab 对象缓存；而 slab_free 对非 slab 页仅按 1 页调用 pmem_free_pages 释放，若分配时 pages&gt;1 则只释放首页造成泄漏。该退化使通用变长分配接口对中等大小请求失去对象缓存语义，且分配/释放页数不对称。</p><div class='reason'><strong>第二阶段独立裁决：</strong>slab_alloc 对 aligned_size==0 或 &gt;1024 的请求直接调用 pmem_alloc_pages 按页分配并 memset 清零，完全绕过 slab 对象缓存；而 slab_free 对非 slab 页仅按 1 页调用 pmem_free_pages 释放，若分配时 pages&gt;1 则只释放首页造成泄漏。该退化使通用变长分配接口对中等大小请求失去对象缓存语义，且分配/释放页数不对称。</div><details><summary><code>kernel/slab_common.c:226-257</code>（核验源码切片）</summary><pre>void *slab_alloc(uint64 size)
+{
+    struct kmem_cache *s;
+    /*处理size*/
+    uint32 aligned_size = __slab_size(size);
+
+    // 如果size超过slab支持的最大大小，直接使用页分配器
+    if (aligned_size == 0 || aligned_size &gt; 1024)
+    {
+        // 计算需要的页数
+        int pages = (size + PAGE_SIZE - 1) / PAGE_SIZE;
+        void *ptr = pmem_alloc_pages(pages);
+        if (ptr)
+        {
+            memset(ptr, 0, pages * PAGE_SIZE);
+        }
+        return ptr;
+    }
+
+    if ((s = __fine_kmem_cache(
+             aligned_size))) ///&lt; 找到了对应大小且有余量的kmem_cache
+    {
+        void *ptr = __alloc_from_kmem_cache(s);
+        SLAB_DEBUG_PRINTF(&quot;[slab_alloc]分配%d字节在地址0x%x\n&quot;, size, ptr);
+        return ptr;
+    }
+    else
+    {
+        panic(&quot;[slab_alloc]没有找到kmem_cache!\n&quot;);
+        return 0;
+    }
+}</pre></details><details><summary><code>kernel/slab_common.c:262-344</code>（核验源码切片）</summary><pre>void slab_free(uint64 addr)
+{
+    /*检查页开头的8字节是不是等于slab的magic*/
+    uint64 page_start = addr &amp; ~(PAGE_SIZE - 1); // 页起始地址
+    uint64 *magic = (uint64 *)page_start;
+    if (*magic == SLAB_MAGIC)
+    {
+        SLAB_DEBUG_PRINTF(&quot;[slab_free]addr地址在slab页中\n&quot;);
+        struct slab *slab = (struct slab *)page_start;
+        SLAB_DEBUG_PRINTF(&quot;通过地址%x得知所属slab-&gt;size: %d\n&quot;, addr, slab-&gt;size);
+
+        /*检查是否对齐*/
+        if ((addr - sizeof(struct slab)) % slab-&gt;size) ///&lt; 有余数说明没对齐
+        {
+            panic(&quot;[slab_free]addr地址没有对齐,不能释放&quot;);
+        }
+        else
+        {
+            SLAB_DEBUG_PRINTF(&quot;地址是对齐的，对应第%d个object\n&quot;,
+                              (addr - sizeof(struct slab) - page_start) / slab-&gt;size);
+        }
+
+        /*把addr所在的object插回slab的链表*/
+        struct object *object = (struct object *)addr;
+        if (slab-&gt;free ==
+            0) ///&lt; 链表为空，说明slab在full_list，要把slab放回kmem_cache的free_list
+        {
+            slab-&gt;object = object;
+            object-&gt;next = NULL;
+            slab-&gt;free++;
+            struct kmem_cache *kmem_cache = __fine_kmem_cache(slab-&gt;size);
+            if (kmem_cache)
+            {
+                SLAB_DEBUG_PRINTF(&quot;找到对应slab的kmem_cache\n&quot;);
+                kmem_cache-&gt;full_slab = slab-&gt;next;
+                slab-&gt;next = kmem_cache-&gt;free_slab; // 先这样
+                kmem_cache-&gt;free_slab = slab;
+                SLAB_DEBUG_PRINTF(&quot;插入到链表头并加入kmem_cache的free_slab\n&quot;);
+            }
+        }
+        else ///&lt; 链表不为空，找到正确的地方插入链表
+        {
+            struct object *object_iterator = slab-&gt;object;
+            if (object &lt; slab-&gt;object)
+            {
+                object-&gt;next = slab-&gt;object;
+                slab-&gt;object = object;
+            }
+            while (object)
+            {
+                if ((object_iterator &lt; object) &amp;&amp; (object &lt; object_iterator-&gt;next) &amp;&amp;
+                    (object_iterator-&gt;next != NULL))
+                {
+                    break;
+                }
+                if (object_iterator-&gt;next != NULL)
+                    object_iterator = object_iterator-&gt;next;
+                else // 遍历到最后一个元素，还不满足
+                    break;
+            }
+            /*插入到object_iterator后面*/
+            object-&gt;next = object_iterator-&gt;next;
+            object_iterator-&gt;next = object;
+            slab-&gt;free++;
+            SLAB_DEBUG_PRINTF(&quot;插入到链表中\n&quot;);
+        }
+    }
+    else
+    {
+        // 如果不是slab分配的内存，可能是通过页分配器分配的
+        // 这里我们假设通过页分配器分配的内存都是整页对齐的
+        if ((addr &amp; (PAGE_SIZE - 1)) == 0)
+        {
+            // 整页对齐，使用页分配器释放
+            pmem_free_pages((void *)addr, 1);
+            SLAB_DEBUG_PRINTF(&quot;[slab_free]通过页分配器释放地址0x%x\n&quot;, addr);
+        }
+        else
+        {
+            panic(&quot;[slab_free]addr地址不在slab页中,不能释放&quot;);
+        }
+    }
+}</pre></details><details><summary><code>kernel/slab_common.c:226-243</code>（核验源码切片）</summary><pre>void *slab_alloc(uint64 size)
+{
+    struct kmem_cache *s;
+    /*处理size*/
+    uint32 aligned_size = __slab_size(size);
+
+    // 如果size超过slab支持的最大大小，直接使用页分配器
+    if (aligned_size == 0 || aligned_size &gt; 1024)
+    {
+        // 计算需要的页数
+        int pages = (size + PAGE_SIZE - 1) / PAGE_SIZE;
+        void *ptr = pmem_alloc_pages(pages);
+        if (ptr)
+        {
+            memset(ptr, 0, pages * PAGE_SIZE);
+        }
+        return ptr;
+    }</pre></details><details><summary><code>kernel/slab_common.c:329-343</code>（核验源码切片）</summary><pre>    else
+    {
+        // 如果不是slab分配的内存，可能是通过页分配器分配的
+        // 这里我们假设通过页分配器分配的内存都是整页对齐的
+        if ((addr &amp; (PAGE_SIZE - 1)) == 0)
+        {
+            // 整页对齐，使用页分配器释放
+            pmem_free_pages((void *)addr, 1);
+            SLAB_DEBUG_PRINTF(&quot;[slab_free]通过页分配器释放地址0x%x\n&quot;, addr);
+        }
+        else
+        {
+            panic(&quot;[slab_free]addr地址不在slab页中,不能释放&quot;);
+        }
+    }</pre></details></div><div class='card s1'><div><strong>[S1-C] slab_free 释放逻辑严重退化且链表操作错误</strong> <code>kernel/slab_common.c:262-344</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>释放时若 slab-&gt;free==0 直接把 `kmem_cache-&gt;full_slab = slab-&gt;next` 覆盖整个 full_slab 链表头，丢失其余满 slab；非空分支的插入循环条件混乱，可能把 object 插到错误位置甚至形成环。此外对页分配器路径固定按 1 页释放，与 slab_alloc 中多页分配不对称，属于核心回收机制严重简化与错误。</p><div class='reason'><strong>第二阶段独立裁决：</strong>slab_free 在 slab-&gt;free==0 分支执行 `kmem_cache-&gt;full_slab = slab-&gt;next`，用 slab 自身的 next 指针覆盖整个 full_slab 链表头，丢失其余满 slab；且 slab 从 full_slab 摘除时未遍历定位其前驱，链表操作错误。非空分支插入循环条件混乱（`while(object)` 恒真、比较 `object_iterator-&gt;next` 可能为 NULL 时解引用），可能插错位置或成环。页分配器路径固定 `pmem_free_pages((void*)addr,1)`，与 slab_alloc 中按 `(size+PAGE_SIZE-1)/PAGE_SIZE` 多页分配不对称，大块释放只回收 1 页造成泄漏。属于核心回收机制严重退化与错误（S1-C）。</div><details><summary><code>kernel/slab_common.c:286-301</code>（核验源码切片）</summary><pre>        if (slab-&gt;free ==
+            0) ///&lt; 链表为空，说明slab在full_list，要把slab放回kmem_cache的free_list
+        {
+            slab-&gt;object = object;
+            object-&gt;next = NULL;
+            slab-&gt;free++;
+            struct kmem_cache *kmem_cache = __fine_kmem_cache(slab-&gt;size);
+            if (kmem_cache)
+            {
+                SLAB_DEBUG_PRINTF(&quot;找到对应slab的kmem_cache\n&quot;);
+                kmem_cache-&gt;full_slab = slab-&gt;next;
+                slab-&gt;next = kmem_cache-&gt;free_slab; // 先这样
+                kmem_cache-&gt;free_slab = slab;
+                SLAB_DEBUG_PRINTF(&quot;插入到链表头并加入kmem_cache的free_slab\n&quot;);
+            }
+        }</pre></details><details><summary><code>kernel/slab_common.c:302-327</code>（核验源码切片）</summary><pre>        else ///&lt; 链表不为空，找到正确的地方插入链表
+        {
+            struct object *object_iterator = slab-&gt;object;
+            if (object &lt; slab-&gt;object)
+            {
+                object-&gt;next = slab-&gt;object;
+                slab-&gt;object = object;
+            }
+            while (object)
+            {
+                if ((object_iterator &lt; object) &amp;&amp; (object &lt; object_iterator-&gt;next) &amp;&amp;
+                    (object_iterator-&gt;next != NULL))
+                {
+                    break;
+                }
+                if (object_iterator-&gt;next != NULL)
+                    object_iterator = object_iterator-&gt;next;
+                else // 遍历到最后一个元素，还不满足
+                    break;
+            }
+            /*插入到object_iterator后面*/
+            object-&gt;next = object_iterator-&gt;next;
+            object_iterator-&gt;next = object;
+            slab-&gt;free++;
+            SLAB_DEBUG_PRINTF(&quot;插入到链表中\n&quot;);
+        }</pre></details><details><summary><code>kernel/slab_common.c:333-338</code>（核验源码切片）</summary><pre>        if ((addr &amp; (PAGE_SIZE - 1)) == 0)
+        {
+            // 整页对齐，使用页分配器释放
+            pmem_free_pages((void *)addr, 1);
+            SLAB_DEBUG_PRINTF(&quot;[slab_free]通过页分配器释放地址0x%x\n&quot;, addr);
+        }</pre></details><details><summary><code>kernel/slab_common.c:233-243</code>（核验源码切片）</summary><pre>    if (aligned_size == 0 || aligned_size &gt; 1024)
+    {
+        // 计算需要的页数
+        int pages = (size + PAGE_SIZE - 1) / PAGE_SIZE;
+        void *ptr = pmem_alloc_pages(pages);
+        if (ptr)
+        {
+            memset(ptr, 0, pages * PAGE_SIZE);
+        }
+        return ptr;
+    }</pre></details><details><summary><code>kernel/slab_common.c:232-243</code>（核验源码切片）</summary><pre>    // 如果size超过slab支持的最大大小，直接使用页分配器
+    if (aligned_size == 0 || aligned_size &gt; 1024)
+    {
+        // 计算需要的页数
+        int pages = (size + PAGE_SIZE - 1) / PAGE_SIZE;
+        void *ptr = pmem_alloc_pages(pages);
+        if (ptr)
+        {
+            memset(ptr, 0, pages * PAGE_SIZE);
+        }
+        return ptr;
+    }</pre></details><details><summary><code>kernel/slab_common.c:333-337</code>（核验源码切片）</summary><pre>        if ((addr &amp; (PAGE_SIZE - 1)) == 0)
+        {
+            // 整页对齐，使用页分配器释放
+            pmem_free_pages((void *)addr, 1);
+            SLAB_DEBUG_PRINTF(&quot;[slab_free]通过页分配器释放地址0x%x\n&quot;, addr);</pre></details></div><div class='card s1'><div><strong>[S1-D] sock_bind 将 addr 指针而非 addr 内容拷贝进 local_addr</strong> <code>kernel/socket.c:70-86</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>sock_bind 声明按 sockaddr_in 绑定本地地址，但执行 `memmove(&amp;sock-&gt;local_addr, &amp;addr, sizeof(struct sockaddr_in));`，第二个参数取的是指针变量 addr 的地址而非 addr 指向的内容，导致 local_addr 被写入一个栈上指针值及相邻栈数据，绑定地址完全错误。同时 addr-&gt;sin_port==0 时硬编码改为 2000，与标准 bind 语义（端口 0 表示由内核分配临时端口）背离，属于声明与实现严重背离。</p><div class='reason'><strong>第二阶段独立裁决：</strong>sock_bind 的契约是按 sockaddr_in 绑定本地地址，但第83行 `memmove(&amp;sock-&gt;local_addr, &amp;addr, sizeof(struct sockaddr_in))` 拷贝的是指针变量 addr 自身的地址（栈地址）而非 addr 指向的内容，导致 local_addr 被写入栈指针及相邻栈数据，绑定地址完全错误；第79-82行在 sin_port==0 时硬编码改为 2000，违背端口0由内核分配临时端口的标准语义。二者均属声明/接口语义与实现严重背离，构成 S1-D。</div><details><summary><code>kernel/socket.c:79-83</code>（核验源码切片）</summary><pre>    if (addr-&gt;sin_port == 0)
+    {
+        addr-&gt;sin_port = 2000;
+    }
+    memmove(&amp;sock-&gt;local_addr, &amp;addr, sizeof(struct sockaddr_in));</pre></details><details><summary><code>kernel/socket.c:70-86</code>（核验源码切片）</summary><pre>int sock_bind(struct socket *sock, struct sockaddr_in *addr, int addrlen)
+{
+    // 检查套接字状态
+    if (sock-&gt;state != SOCKET_UNBOUND)
+    {
+        DEBUG_LOG_LEVEL(LOG_ERROR, &quot;Socket already bound or in invalid state\n&quot;);
+        return -EINVAL;
+    }
+
+    if (addr-&gt;sin_port == 0)
+    {
+        addr-&gt;sin_port = 2000;
+    }
+    memmove(&amp;sock-&gt;local_addr, &amp;addr, sizeof(struct sockaddr_in));
+    sock-&gt;state = SOCKET_BOUND; ///&lt; 设置状态为已绑定
+    return 0;
+}</pre></details></div></section><section><h2>二、确认的 M1 超越基线工程亮点（4 项）</h2><div class='card m1'><div><strong>[M1-C] flags_to_perm 跨架构段权限位映射抽象</strong> <code>kernel/exec.c:613-634</code> <span class='pill ok'>复核 2支持/1反驳/0存疑 · 非全票</span> <span class='pill muted'>发现 3/3</span></div><p>flags_to_perm 针对 RISCV 与另一架构分别将 ELF 段 flags 映射为 PTE_X/W/D/R 或 PTE_NX/W/D/NR，体现跨指令集架构的页表权限抽象，配合 exec 中 epc/era 的条件编译分支，构成可移植的 ELF 加载 HAL 雏形。</p><div class='meta'><strong>能力：</strong>跨架构 ELF 段权限到页表位的条件编译映射抽象</div><div class='meta'><strong>超越基线：</strong>Tier-0 基线通常仅单一指令集且权限映射写死，无跨架构权限位抽象</div><div class='reason'><strong>第二阶段独立裁决：</strong>flags_to_perm 在 RISCV 与 LoongArch 下分别将 ELF 段 flags 映射为 PTE_X/W/D/R 与 PTE_NX/W/D/NR，并配合 exec 中 #if defined RISCV 的 include 与 uvm_grow 条件分支，构成真实的双 ISA 页表权限抽象；这超越了 Tier-0 单一 ISA 写死权限映射的基线，属 M1-C 跨架构可移植性亮点。</div><details><summary><code>kernel/exec.c:613-634</code>（核验源码切片）</summary><pre>static uint64 flags_to_perm(int flags)
+{
+    uint64 perm = 0;
+#if defined RISCV
+    if (flags &amp; 0x01)
+        perm |= PTE_X;
+    if (flags &amp; 0x02)
+        perm |= PTE_W | PTE_D;
+    if (flags &amp; 0x04)
+        perm |= PTE_R;
+#else
+
+    if (!(flags &amp; 1))
+        perm |= PTE_NX;
+    if (flags &amp; 2)
+        perm |= PTE_W | PTE_D;
+    if (!(flags &amp; 4))
+        perm |= PTE_NR;
+
+#endif
+    return perm;
+}</pre></details><details><summary><code>kernel/exec.c:17-21</code>（核验源码切片）</summary><pre>#if defined RISCV
+#include &quot;riscv.h&quot;
+#include &quot;riscv_memlayout.h&quot;
+#else
+#include &quot;loongarch.h&quot;</pre></details><details><summary><code>kernel/exec.c:205-209</code>（核验源码切片）</summary><pre>#if defined RISCV
+        sz1 = uvm_grow(new_pt, PGROUNDDOWN(ph.vaddr), ph.vaddr + ph.memsz, flags_to_perm(ph.flags));
+#else
+        sz1 = uvm_grow(new_pt, PGROUNDDOWN(ph.vaddr), ph.vaddr + ph.memsz, flags_to_perm(ph.flags));
+#endif</pre></details></div><div class='card m1'><div><strong>[M1-A] 支持 bitset 选择性唤醒的 futex 等待队列</strong> <code>kernel/futex.c:183-237</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>futex_wake_bitset 在按地址匹配基础上叠加 bitset 位与匹配才唤醒，配合 futex_wait_bitset 入队时记录 bitset，实现了 Linux FUTEX_WAIT_BITSET/WAKE_BITSET 的选择性唤醒语义，超出普通按地址唤醒。</p><div class='meta'><strong>能力：</strong>带 bitset 位掩码选择性唤醒的 futex 等待队列</div><div class='meta'><strong>超越基线：</strong>Tier-0 基线通常仅有基础按地址唤醒的简单等待队列，无 bitset 选择性唤醒语义</div><div class='reason'><strong>第二阶段独立裁决：</strong>源码证实 futex_wait_bitset 入队时记录 bitset（第41行），futex_wake_bitset 在地址匹配基础上叠加 `(futex_queue[i].bitset &amp; bitset)` 位与匹配才唤醒（第190行），并维护 n/woken/waiting_count 计数与队列条目清除，真实落地了 Linux FUTEX_WAIT_BITSET/WAKE_BITSET 的选择性唤醒语义。相较 Tier-0 基线仅有按地址唤醒的简单等待队列（同文件 futex_wake 第215-237行即该基线形态），本实现确实多出 bitset 掩码过滤能力，属 M1-A 超越基线的子系统深度实现。</div><details><summary><code>kernel/futex.c:29-41</code>（核验源码切片）</summary><pre>void futex_wait_bitset(uint64 addr, thread_t *th, timespec_t *ts, uint32 bitset)
+{
+    DEBUG_LOG_LEVEL(LOG_INFO, &quot;futex_wait_bitset: 线程 tid=%d 开始等待 addr=%p, bitset=0x%x\n&quot;, th-&gt;tid, addr, bitset);
+    acquire(&amp;fq_lock); ///&lt; 获取futex队列锁，确保线程安全
+    for (int i = 0; i &lt; FUTEX_COUNT; i++)
+    {
+        if (!futex_queue[i].valid)
+        {
+            DEBUG_LOG_LEVEL(LOG_INFO, &quot;futex_wait_bitset: 线程 tid=%d 进入队列位置 %d, addr=%p, bitset=0x%x\n&quot;, th-&gt;tid, i, addr, bitset);
+            futex_queue[i].valid = 1;
+            futex_queue[i].addr = addr;
+            futex_queue[i].thread = th;
+            futex_queue[i].bitset = bitset;</pre></details><details><summary><code>kernel/futex.c:183-206</code>（核验源码切片）</summary><pre>int futex_wake_bitset(uint64 addr, int n, uint32 bitset)
+{
+    DEBUG_LOG_LEVEL(LOG_INFO, &quot;futex_wake_bitset: addr=%p, 请求唤醒 %d 个线程, bitset=0x%x, 队列中等待此地址的线程数 %d\n&quot;, addr, n, bitset, waiting_count);
+    int woken = 0;
+    acquire(&amp;fq_lock); ///&lt; 获取futex队列锁，确保线程安全
+    for (int i = 0; i &lt; FUTEX_COUNT &amp;&amp; n &gt; 0; i++)
+    {
+        if (futex_queue[i].valid &amp;&amp; futex_queue[i].addr == addr &amp;&amp; (futex_queue[i].bitset &amp; bitset))
+        {
+            DEBUG_LOG_LEVEL(LOG_INFO, &quot;futex_wake_bitset: 设置线程 tid=%d 状态为 t_RUNNABLE (bitset match: 0x%x &amp; 0x%x)\n&quot;,
+                            futex_queue[i].thread-&gt;tid, futex_queue[i].bitset, bitset);
+            futex_queue[i].thread-&gt;state = t_RUNNABLE;
+            futex_queue[i].thread-&gt;timeout_occurred = 0; ///&lt; 正常唤醒，清除超时标志
+            DEBUG_LOG_LEVEL(LOG_DEBUG, &quot;futex wake up addr %p, tid is %d\n&quot;, futex_queue[i].addr, futex_queue[i].thread-&gt;tid);
+            futex_queue[i].valid = 0; ///&lt; 清除已唤醒线程的futex队列条目
+            n--;
+            woken++;
+            waiting_count--; ///&lt; 减少等待计数
+        }
+    }
+    release(&amp;fq_lock); ///&lt; 释放futex队列锁
+    DEBUG_LOG_LEVEL(LOG_INFO, &quot;futex_wake_bitset: 实际唤醒了 %d 个线程\n&quot;, woken);
+    return woken;
+}</pre></details><details><summary><code>include/kernel/futex.h:14-18</code>（核验源码切片）</summary><pre>#define FUTEX_UNLOCK_PI 7
+#define FUTEX_TRYLOCK_PI 8
+#define FUTEX_WAIT_BITSET 9
+#define FUTEX_WAKE_BITSET 10
+#define FUTEX_WAIT_REQUEUE_PI 11</pre></details></div><div class='card m1'><div><strong>[M1-A] 固定尺寸多级 kmem_cache 与 slab 对象链表分配体系</strong> <code>kernel/slab_common.c:56-112</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 2/3</span></div><p>实现 8/16/32/64/128/256/512/1024 八级固定 cache，每级维护 free_slab/full_slab 双链表，slab 页内以 object 单向链表管理空闲对象，分配时从 free_slab 摘取并在耗尽时迁移至 full_slab，释放时按地址有序插回并迁移回 free_slab，构成分层对象缓存分配体系。</p><div class='meta'><strong>能力：</strong>多级固定尺寸对象缓存 + slab 页内空闲对象链表 + free/full 双链表迁移的完整 slab 分配器</div><div class='meta'><strong>超越基线：</strong>Tier-0 基线通常仅静态页帧空闲链表或简单 bump 分配器，无对象缓存分层与 slab 页内对象管理</div><div class='meta'><strong>阶段一存疑点：</strong>需第二阶段核对 slab_free 的 full_slab 摘除逻辑缺陷是否使该机制整体失效，以及是否与 pmem 页分配器形成真实分层。</div><div class='reason'><strong>第二阶段独立裁决：</strong>源码证实存在真实的多级固定尺寸对象缓存：slab_size_table 定义 8 级尺寸（26 行），slab_init 为每级创建 kmem_cache 并初始化一个 slab（96-108 行），__create_slab_with_size 在页内按 size 步长构建 object 单向空闲链表并设置 free 计数（56-80 行），__alloc_from_kmem_cache 从 free_slab 摘取对象、耗尽时迁移至 full_slab 尾插（164-219 行），slab_free 按地址有序插回对象链表并在 free==0 时迁回 free_slab（262-344 行），构成分层对象缓存分配体系，明显超越 Tier-0 的静态页帧链表/bump 分配基线。虽 slab_free 中 full_slab 摘除逻辑（296 行直接置为 slab-&gt;next）存在缺陷，但不否定该机制整体真实落地，故判 supported。</div><details><summary><code>kernel/slab_common.c:56-80</code>（核验源码切片）</summary><pre>static struct slab *__create_slab_with_size(uint32 size)
+{
+    struct slab *slab = pmem_alloc_pages(1);
+    struct object *object, *object_next;
+    // slab链表尾插法
+    slab-&gt;next = NULL;
+    object = (struct object *)((char *)slab +
+                               sizeof(struct slab)); // 第一个object的位置
+    // printf(&quot;第一个object的位置: %x\n&quot;,object);
+    slab-&gt;object = object;
+
+    int object_num = (PAGE_SIZE - sizeof(struct slab)) / size;
+    /*把剩下的object_num-1个object插入slab链表*/
+    for (int j = 0; j &lt; object_num - 1; j++)
+    {
+        object_next = (struct object *)((char *)object + size);
+        // printf(&quot;object链表元素: %x\n&quot;,object_next);
+        object-&gt;next = object_next;
+        object = object_next;
+    }
+    slab-&gt;magic = SLAB_MAGIC;
+    slab-&gt;size = size;
+    slab-&gt;free = object_num; ///&lt; slab初始完毕
+    return slab;
+}</pre></details><details><summary><code>kernel/slab_common.c:164-219</code>（核验源码切片）</summary><pre>static void *__alloc_from_kmem_cache(struct kmem_cache *kmem_cache)
+{
+    struct slab *slab;
+    struct object *object;
+    /*尝试在free_slab查找*/
+    if ((slab = kmem_cache-&gt;free_slab))
+    {
+        /*从free_slab分配一个*/
+        if (slab-&gt;free &gt; 1) ///&lt; 至少有两个object
+        {
+            object = slab-&gt;object;
+            slab-&gt;object = object-&gt;next;
+            SLAB_DEBUG_PRINTF(&quot;分配前还有%d个object\n&quot;, slab-&gt;free);
+            slab-&gt;free--;
+            return (void *)object;
+        }
+        else if (slab-&gt;free == 1) ///&lt; 只有一个了
+        {
+            object = slab-&gt;object;
+            /*slab链表置空*/
+            slab-&gt;object = NULL;
+            slab-&gt;free = 0;
+            /*把这个slab放到kmem_cache的full_slab链表中*/
+            kmem_cache-&gt;free_slab = slab-&gt;next;
+            struct slab *slab_iterator = kmem_cache-&gt;full_slab;
+
+            if (!slab_iterator) // 如果kmem_cache-&gt;full_slab为空，直接插入链表头
+            {
+                kmem_cache-&gt;full_slab = slab;
+            }
+            else // kmem_cache-&gt;full_slab有元素
+            {
+                while (
+                    slab_iterator
+                        -&gt;next) // 遍历到最后一个元素.尾插法，因为先来slab更有可能先被释放
+                    slab_iterator = slab_iterator-&gt;next;
+                slab_iterator-&gt;next = slab;
+                slab-&gt;next = NULL;
+            }
+            SLAB_DEBUG_PRINTF(&quot;分配前只有一个object了,分配后移动到full_slab\n&quot;);
+            return (void *)object;
+        }
+        else
+            panic(&quot;slab-&gt;free异常\n&quot;);
+    }
+    else ///&lt; free_slab没有，创建一个slab给kmem_cache再分配
+    {
+        slab = __create_slab_with_size(kmem_cache-&gt;size); // 至少有3个
+        kmem_cache-&gt;free_slab = slab;
+        object = slab-&gt;object;
+        slab-&gt;object = object-&gt;next;
+        SLAB_DEBUG_PRINTF(&quot;没有空闲slab了,重新分配一个slab,分配前还有%d个object\n&quot;,
+                          slab-&gt;free);
+        slab-&gt;free--;
+        return (void *)object;
+    }</pre></details><details><summary><code>kernel/slab_common.c:262-344</code>（核验源码切片）</summary><pre>void slab_free(uint64 addr)
+{
+    /*检查页开头的8字节是不是等于slab的magic*/
+    uint64 page_start = addr &amp; ~(PAGE_SIZE - 1); // 页起始地址
+    uint64 *magic = (uint64 *)page_start;
+    if (*magic == SLAB_MAGIC)
+    {
+        SLAB_DEBUG_PRINTF(&quot;[slab_free]addr地址在slab页中\n&quot;);
+        struct slab *slab = (struct slab *)page_start;
+        SLAB_DEBUG_PRINTF(&quot;通过地址%x得知所属slab-&gt;size: %d\n&quot;, addr, slab-&gt;size);
+
+        /*检查是否对齐*/
+        if ((addr - sizeof(struct slab)) % slab-&gt;size) ///&lt; 有余数说明没对齐
+        {
+            panic(&quot;[slab_free]addr地址没有对齐,不能释放&quot;);
+        }
+        else
+        {
+            SLAB_DEBUG_PRINTF(&quot;地址是对齐的，对应第%d个object\n&quot;,
+                              (addr - sizeof(struct slab) - page_start) / slab-&gt;size);
+        }
+
+        /*把addr所在的object插回slab的链表*/
+        struct object *object = (struct object *)addr;
+        if (slab-&gt;free ==
+            0) ///&lt; 链表为空，说明slab在full_list，要把slab放回kmem_cache的free_list
+        {
+            slab-&gt;object = object;
+            object-&gt;next = NULL;
+            slab-&gt;free++;
+            struct kmem_cache *kmem_cache = __fine_kmem_cache(slab-&gt;size);
+            if (kmem_cache)
+            {
+                SLAB_DEBUG_PRINTF(&quot;找到对应slab的kmem_cache\n&quot;);
+                kmem_cache-&gt;full_slab = slab-&gt;next;
+                slab-&gt;next = kmem_cache-&gt;free_slab; // 先这样
+                kmem_cache-&gt;free_slab = slab;
+                SLAB_DEBUG_PRINTF(&quot;插入到链表头并加入kmem_cache的free_slab\n&quot;);
+            }
+        }
+        else ///&lt; 链表不为空，找到正确的地方插入链表
+        {
+            struct object *object_iterator = slab-&gt;object;
+            if (object &lt; slab-&gt;object)
+            {
+                object-&gt;next = slab-&gt;object;
+                slab-&gt;object = object;
+            }
+            while (object)
+            {
+                if ((object_iterator &lt; object) &amp;&amp; (object &lt; object_iterator-&gt;next) &amp;&amp;
+                    (object_iterator-&gt;next != NULL))
+                {
+                    break;
+                }
+                if (object_iterator-&gt;next != NULL)
+                    object_iterator = object_iterator-&gt;next;
+                else // 遍历到最后一个元素，还不满足
+                    break;
+            }
+            /*插入到object_iterator后面*/
+            object-&gt;next = object_iterator-&gt;next;
+            object_iterator-&gt;next = object;
+            slab-&gt;free++;
+            SLAB_DEBUG_PRINTF(&quot;插入到链表中\n&quot;);
+        }
+    }
+    else
+    {
+        // 如果不是slab分配的内存，可能是通过页分配器分配的
+        // 这里我们假设通过页分配器分配的内存都是整页对齐的
+        if ((addr &amp; (PAGE_SIZE - 1)) == 0)
+        {
+            // 整页对齐，使用页分配器释放
+            pmem_free_pages((void *)addr, 1);
+            SLAB_DEBUG_PRINTF(&quot;[slab_free]通过页分配器释放地址0x%x\n&quot;, addr);
+        }
+        else
+        {
+            panic(&quot;[slab_free]addr地址不在slab页中,不能释放&quot;);
+        }
+    }
+}</pre></details><details><summary><code>kernel/slab_common.c:284-327</code>（核验源码切片）</summary><pre>        /*把addr所在的object插回slab的链表*/
+        struct object *object = (struct object *)addr;
+        if (slab-&gt;free ==
+            0) ///&lt; 链表为空，说明slab在full_list，要把slab放回kmem_cache的free_list
+        {
+            slab-&gt;object = object;
+            object-&gt;next = NULL;
+            slab-&gt;free++;
+            struct kmem_cache *kmem_cache = __fine_kmem_cache(slab-&gt;size);
+            if (kmem_cache)
+            {
+                SLAB_DEBUG_PRINTF(&quot;找到对应slab的kmem_cache\n&quot;);
+                kmem_cache-&gt;full_slab = slab-&gt;next;
+                slab-&gt;next = kmem_cache-&gt;free_slab; // 先这样
+                kmem_cache-&gt;free_slab = slab;
+                SLAB_DEBUG_PRINTF(&quot;插入到链表头并加入kmem_cache的free_slab\n&quot;);
+            }
+        }
+        else ///&lt; 链表不为空，找到正确的地方插入链表
+        {
+            struct object *object_iterator = slab-&gt;object;
+            if (object &lt; slab-&gt;object)
+            {
+                object-&gt;next = slab-&gt;object;
+                slab-&gt;object = object;
+            }
+            while (object)
+            {
+                if ((object_iterator &lt; object) &amp;&amp; (object &lt; object_iterator-&gt;next) &amp;&amp;
+                    (object_iterator-&gt;next != NULL))
+                {
+                    break;
+                }
+                if (object_iterator-&gt;next != NULL)
+                    object_iterator = object_iterator-&gt;next;
+                else // 遍历到最后一个元素，还不满足
+                    break;
+            }
+            /*插入到object_iterator后面*/
+            object-&gt;next = object_iterator-&gt;next;
+            object_iterator-&gt;next = object;
+            slab-&gt;free++;
+            SLAB_DEBUG_PRINTF(&quot;插入到链表中\n&quot;);
+        }</pre></details><details><summary><code>kernel/slab_common.c:89-112</code>（核验源码切片）</summary><pre>void slab_init()
+{
+    slab_allocator =
+        (struct slab_allocator *)simple_alloc(sizeof(struct slab_allocator));
+    slab_allocator-&gt;state = DOWN;
+    struct kmem_cache *c;
+
+    for (int i = 0; i &lt; FIXED_CACHE_LEVEL_NUM; i++)
+    {
+        c = (struct kmem_cache *)simple_alloc(sizeof(struct kmem_cache));
+        c-&gt;size = slab_size_table[i]; // 当前kmem_cache的object大小
+
+        /*初始化时，给每个kmem_cache分配一个slab*/
+        struct slab *slab = __create_slab_with_size(c-&gt;size);
+
+        c-&gt;full_slab = NULL;
+        c-&gt;free_slab = slab; ///&lt; kmem_cache初始完毕
+        slab_allocator-&gt;fixed_cache_list[i] =
+            c; ///&lt; 创建好的kmem_cache加入slab_allocator
+    }
+
+    slab_allocator-&gt;state = FULL; // 大概是完成了
+    LOG_LEVEL(LOG_INFO, &quot;slab初始化完成\n&quot;);
+}</pre></details></div><div class='card m1'><div><strong>[M1-B] 嵌套关中断引用计数守卫 push_off/pop_off</strong> <code>kernel/spinlock.c:99-126</code> <span class='pill ok'>复核 2支持/1反驳/0存疑 · 非全票</span> <span class='pill muted'>发现 3/3</span></div><p>push_off/pop_off 通过每 CPU 的 noff 计数与 intena 保存实现可嵌套的关中断/开中断配对：首次 push_off 记录原中断状态，pop_off 仅在计数归零且原状态为开时才恢复中断，并对可中断状态下 pop_off 与计数下溢做 panic 检查，是规范的中断嵌套守卫。</p><div class='meta'><strong>能力：</strong>可嵌套、可恢复原中断状态的关中断引用计数守卫，并在 acquire/release 中成对使用防止持锁期间被中断死锁</div><div class='meta'><strong>超越基线：</strong>Tier-0 基线通常仅提供单层 intr_off/intr_on 或简单关中断，缺少嵌套计数与原状态恢复语义</div><div class='reason'><strong>第二阶段独立裁决：</strong>push_off/pop_off 完整实现每 CPU noff 嵌套计数与 intena 原状态保存：首次 push_off 记录 intr_get() 原状态，pop_off 在计数归零且原状态为开时才 intr_on，并对可中断状态下 pop_off 与计数下溢 panic；acquire/release 成对调用形成持锁期间关中断守卫，超越 Tier-0 单层 intr_off/intr_on 基线。</div><details><summary><code>kernel/spinlock.c:99-126</code>（核验源码切片）</summary><pre>/** 
+ * push_off/pop_off are like intr_off()/intr_on() except that they are matched:
+ * it takes two pop_off()s to undo two push_off()s.  Also, if interrupts
+ * are initially off, then push_off, pop_off leaves them off.
+ */
+void
+push_off(void)
+{
+  int old = intr_get();
+
+  intr_off();
+  if(mycpu()-&gt;noff == 0)
+    mycpu()-&gt;intena = old;
+  mycpu()-&gt;noff += 1;
+}
+
+void
+pop_off(void)
+{
+  struct cpu *c = mycpu();
+  if(intr_get())
+    panic(&quot;pop_off - interruptible&quot;);
+  if(c-&gt;noff &lt; 1)
+    panic(&quot;pop_off&quot;);
+  c-&gt;noff -= 1;
+  if(c-&gt;noff == 0 &amp;&amp; c-&gt;intena)
+    intr_on();
+}</pre></details><details><summary><code>kernel/spinlock.c:24-50</code>（核验源码切片）</summary><pre>void
+acquire(struct spinlock *lk)
+{
+  push_off(); ///&lt; disable interrupts to avoid deadlock.
+  if(holding(lk))
+    panic(&quot;double acquire %s&quot;,lk-&gt;name);
+
+  /* 
+   * On RISC-V, sync_lock_test_and_set turns into an atomic swap:
+   *   a5 = 1
+   *   s1 = &amp;lk-&gt;locked
+   *   amoswap.w.aq a5, a5, (s1)
+   */
+  while(__sync_lock_test_and_set(&amp;lk-&gt;locked, 1) != 0)
+    ;
+
+  /* 
+   * Tell the C compiler and the processor to not move loads or stores
+   * past this point, to ensure that the critical section&#x27;s memory
+   * references happen strictly after the lock is acquired.
+   * On RISC-V, this emits a fence instruction.
+   */
+  __sync_synchronize();
+
+  /* Record info about lock acquisition for holding() and debugging. */
+  lk-&gt;cpu = mycpu();
+}</pre></details><details><summary><code>kernel/spinlock.c:55-85</code>（核验源码切片）</summary><pre>void
+release(struct spinlock *lk)
+{
+  if(!holding(lk))
+    panic(&quot;release,lk:%s,hart:%d\n&quot;,lk-&gt;name, hsai_get_cpuid());
+
+  lk-&gt;cpu = 0;
+
+  /* 
+   * Tell the C compiler and the CPU to not move loads or stores
+   * past this point, to ensure that all the stores in the critical
+   * section are visible to other CPUs before the lock is released,
+   * and that loads in the critical section occur strictly before
+   * the lock is released.
+   * On RISC-V, this emits a fence instruction.
+   */
+  __sync_synchronize();
+
+  /* 
+   * Release the lock, equivalent to lk-&gt;locked = 0.
+   * This code doesn&#x27;t use a C assignment, since the C standard
+   * implies that an assignment might be implemented with
+   * multiple store instructions.
+   * On RISC-V, sync_lock_release turns into an atomic swap:
+   *   s1 = &amp;lk-&gt;locked
+   *   amoswap.w zero, zero, (s1)
+   */ 
+  __sync_lock_release(&amp;lk-&gt;locked);
+
+  pop_off();
+}</pre></details></div></section><section><h2>三、分歧/证据不足待人工复核队列（5 项）</h2><div class='card triage'><div><strong>[S1-D] 重定向分支释放进程锁后继续操作且未处理失败</strong> <code>kernel/exec.c:530-549</code> <span class='pill warn'>复核 0支持/0反驳/3存疑</span> <span class='pill muted'>发现 3/3</span></div><p>重定向处理中先 close(p-&gt;ofile[1]) 并置零，随后在 REDIR_OUT 分支内主动 release(&amp;p-&gt;lock)，再调用 vfs_ext4_open 打开重定向文件，但未将返回的文件描述符写回 p-&gt;ofile[1]，也未检查打开是否成功；REDIR_APPEND 分支则未释放锁直接调用。注释声称『确保我们持有锁』，实际在释放锁后继续修改进程状态，且重定向结果未落到进程 fd 表，与注释和重定向语义均背离。</p><div class='meta'><strong>阶段一存疑点：</strong>需第二阶段核对 vfs_ext4_open 是否内部通过 myproc()-&gt;ofile 写回 fd，以及 REDIR_APPEND 分支是否因未释放锁导致后续持锁路径不一致。</div><div class='reason'><strong>第二阶段独立裁决：</strong>切片仅显示 exec 重定向分支调用 vfs_ext4_open 而未检查返回值、未显式写回 p-&gt;ofile[1]，且 REDIR_OUT 分支先 release(&amp;p-&gt;lock) 后调用、REDIR_APPEND 分支未释放。但候选核心疑问（vfs_ext4_open 是否内部通过 myproc()-&gt;ofile 写回 fd、是否自行加锁/检查失败）取决于仓外/切片外的 vfs_ext4_open 实现，切片未提供其函数体，无法证实『重定向结果未落到进程 fd 表』或锁语义不一致；同时 exec 入口是否持有 p-&gt;lock 的上下文亦在切片外。故凭现有切片不足以证实或证伪，判 insufficient。</div><details><summary><code>kernel/exec.c:530-549</code>（核验源码切片）</summary><pre>    /// 处理重定向
+    if (redirection != -1)
+    {
+        get_file_ops()-&gt;close(p-&gt;ofile[1]); ///&lt; 标准输出
+        myproc()-&gt;ofile[1] = 0;
+        const char *dirpath = myproc()-&gt;cwd.path;
+        if (redirection == REDIR_OUT)
+        {
+            // 释放进程锁（确保我们持有锁）
+            if (holding(&amp;p-&gt;lock))
+            {
+                release(&amp;p-&gt;lock);
+            }
+            vfs_ext4_open(redir_file, dirpath, O_WRONLY | O_CREATE);
+        }
+        else if (redirection == REDIR_APPEND)
+        {
+            vfs_ext4_open(redir_file, dirpath, O_WRONLY | O_APPEND | O_CREATE);
+        }
+    }</pre></details><details><summary><code>kernel/exec.c:553-557</code>（核验源码切片）</summary><pre>    // 释放进程锁（确保我们持有锁）
+    if (holding(&amp;p-&gt;lock))
+    {
+        release(&amp;p-&gt;lock);
+    }</pre></details></div><div class='card triage'><div><strong>[S1-C] futex_wait_bitset 超时使用相对时间且未校验用户值</strong> <code>kernel/futex.c:29-96</code> <span class='pill warn'>复核 1支持/0反驳/2存疑</span> <span class='pill muted'>发现 3/3</span></div><p>futex_wait_bitset 将 ts 直接当作绝对纳秒写入 awakeTime（未加当前时间），而 futex_wait 却加了 current_time，两者语义不一致；同时等待前未读取并比较 addr 处的用户态值（FUTEX_WAIT 的原子校验义务），可能造成丢失唤醒或错误睡眠，属于核心等待语义退化。</p><div class='meta'><strong>阶段一存疑点：</strong>需跨文件核对 futex_wait_bitset 的调用方（syscall 层）是否在进入前已做用户值比较，以及 awakeTime 在 timer 中按绝对还是相对时间解释。</div><div class='reason'><strong>第二阶段独立裁决：</strong>切片仅显示 futex_wait_bitset 将 ts 直接写入 awakeTime（第46行），而 futex_wait 加了 current_time（第124行），相对/绝对时间语义不一致在切片内可见；但候选核心论断『等待前未读取并比较 addr 处用户态值』的关键逻辑位于 syscall 调用方（是否已做 FUTEX_WAIT 原子校验）以及 timer 对 awakeTime 的解释方式，均不在冻结切片内，无法证实或证伪，按对称举证原则判 insufficient。</div><details><summary><code>kernel/futex.c:44-49</code>（核验源码切片）</summary><pre>            if (ts)
+            {
+                th-&gt;awakeTime = ts-&gt;tv_sec * 1000000000 + ts-&gt;tv_nsec;
+                th-&gt;state = t_TIMING;
+                DEBUG_LOG_LEVEL(LOG_DEBUG, &quot;futex_wait_bitset is timing.\n&quot;);
+            }</pre></details><details><summary><code>kernel/futex.c:121-126</code>（核验源码切片）</summary><pre>            if (ts)
+            {
+                DEBUG_LOG_LEVEL(LOG_DEBUG, &quot;futex_wait is timing.\n&quot;);
+                th-&gt;awakeTime = ts-&gt;tv_sec * 1000000000 + ts-&gt;tv_nsec + current_time.tv_sec * 1000000000 + current_time.tv_nsec;
+                th-&gt;state = t_TIMING;
+            }</pre></details></div><div class='card triage'><div><strong>[S1-A] 模块注释自述仅为 LTP 测试框架支持</strong> <code>kernel/loop.c:1-5</code> <span class='pill warn'>复核 0支持/0反驳/3存疑</span> <span class='pill muted'>发现 3/3</span></div><p>文件头注释『简化的 loop 设备实现，主要用于 LTP 测试框架支持』，结合读返回零、写丢弃、状态查询空返回等行为，整体呈现为面向测试套件可观测行为的特化实现，需第二阶段核对是否存在按测试路径/进程名的定向分支。</p><div class='meta'><strong>阶段一存疑点：</strong>需核对是否有调用方按 LTP 测试名或路径对 loop 设备行为做特判，以及该注释是否仅为说明性而非行为特化依据。</div><div class='reason'><strong>第二阶段独立裁决：</strong>候选主张为 S1-A 面向测试的硬编码特判，但切片仅含文件头注释『主要用于 LTP 测试框架支持』与 loop 设备结构/初始化/设置支撑文件逻辑，未见任何按 LTP 测试名、测试路径、进程名或输入指纹进行条件分支的代码；读返回零、写丢弃、状态查询空返回等被指控行为的具体实现均不在切片范围内（loop.c 仅提供 1-32、37-49、117-135 行），无法证实或证伪定向特判机制。注释本身属说明性描述，不足以单独构成 S1-A 行为特化证据，故判 insufficient。</div></div><div class='card triage'><div><strong>[S1-B] 网络收发函数整体被注释，socket 子系统无真实数据通路</strong> <code>kernel/socket.c:1-64</code> <span class='pill warn'>复核 0支持/0反驳/3存疑</span> <span class='pill muted'>发现 2/3</span></div><p>net_send_packet 与 net_recv_packet 全部被注释掉，仅保留 sock_bind 一个状态设置函数；若 socket.h 对外声明了 send/recv 等接口，则这些接口在本仓库无任何真实实现，属于网络子系统伪实现/空桩。</p><div class='meta'><strong>阶段一存疑点：</strong>需第二阶段核对 socket.h 是否对外声明 net_send_packet/net_recv_packet 或 send/recv 系统调用，以及是否有其他分片提供真实网络后端。</div><div class='reason'><strong>第二阶段独立裁决：</strong>切片仅显示 socket.c 中 net_send_packet/net_recv_packet 被注释、仅保留 sock_bind；但候选的核心论断依赖 socket.h 是否对外声明 send/recv 接口、以及是否有其他分片提供真实网络后端，这些关键上下文均不在切片内，无法证实或证伪 S1-B 的接口义务与实质缺口。</div><details><summary><code>kernel/socket.c:12-64</code>（核验源码切片）</summary><pre>// int net_send_packet(struct socket *sock, char *data, int len, struct sockaddr_in *dest)
+// {
+//     // 在实际实现中，这里会调用具体的网络协议栈
+//     DEBUG_LOG_LEVEL(LOG_DEBUG, &quot;Sending %d bytes to %d.%d.%d.%d:%d\n&quot;,
+//                     len,
+//                     (dest-&gt;sin_addr &gt;&gt; 24) &amp; 0xFF,
+//                     (dest-&gt;sin_addr &gt;&gt; 16) &amp; 0xFF,
+//                     (dest-&gt;sin_addr &gt;&gt; 8) &amp; 0xFF,
+//                     dest-&gt;sin_addr &amp; 0xFF,
+//                     ntohs(dest-&gt;sin_port));
+
+//     // 模拟发送成功
+//     return len;
+// }
+
+// /**
+//  * @brief 模拟网络层接收数据包
+//  *
+//  * @param sock 套接字结构
+//  * @param buf 接收缓冲区
+//  * @param len 缓冲区长度
+//  * @param src 发送方地址
+//  * @return int 接收的字节数
+//  */
+// int net_recv_packet(struct socket *sock, char *buf, int len, struct sockaddr_in *src)
+// {
+//     // 在实际实现中，这里会从网络队列中获取数据包
+//     // 模拟接收一个数据包
+//     static char test_data[] = &quot;Test network packet&quot;;
+//     int recv_len = sizeof(test_data);
+
+//     if (recv_len &gt; len)
+//     {
+//         recv_len = len;
+//     }
+
+//     memcpy(buf, test_data, recv_len);
+
+//     // 填充模拟的发送方地址
+//     src-&gt;sin_family = PF_INET;
+//     src-&gt;sin_port = htons(12345);
+//     src-&gt;sin_addr = 0x0100007F; // 127.0.0.1
+
+//     DEBUG_LOG_LEVEL(LOG_DEBUG, &quot;Received %d bytes from %d.%d.%d.%d:%d\n&quot;,
+//                     recv_len,
+//                     (src-&gt;sin_addr &gt;&gt; 24) &amp; 0xFF,
+//                     (src-&gt;sin_addr &gt;&gt; 16) &amp; 0xFF,
+//                     (src-&gt;sin_addr &gt;&gt; 8) &amp; 0xFF,
+//                     src-&gt;sin_addr &amp; 0xFF,
+//                     ntohs(src-&gt;sin_port));
+
+//     return recv_len;
+// }</pre></details><details><summary><code>kernel/socket.c:70-86</code>（核验源码切片）</summary><pre>int sock_bind(struct socket *sock, struct sockaddr_in *addr, int addrlen)
+{
+    // 检查套接字状态
+    if (sock-&gt;state != SOCKET_UNBOUND)
+    {
+        DEBUG_LOG_LEVEL(LOG_ERROR, &quot;Socket already bound or in invalid state\n&quot;);
+        return -EINVAL;
+    }
+
+    if (addr-&gt;sin_port == 0)
+    {
+        addr-&gt;sin_port = 2000;
+    }
+    memmove(&amp;sock-&gt;local_addr, &amp;addr, sizeof(struct sockaddr_in));
+    sock-&gt;state = SOCKET_BOUND; ///&lt; 设置状态为已绑定
+    return 0;
+}</pre></details></div><div class='card triage'><div><strong>[M1-C] RISC-V 与 LoongArch 双架构条件编译隔离</strong> <code>kernel/exec.c:17-22</code> <span class='pill warn'>复核 0支持/0反驳/3存疑</span> <span class='pill muted'>发现 3/3</span></div><p>通过 #if defined RISCV 引入 riscv.h/riscv_memlayout.h 否则 loongarch.h，并在段加载与解释器分派中按架构区分路径，体现双 ISA 统一 exec 的跨架构抽象。</p><div class='meta'><strong>能力：</strong>双指令集架构（RISC-V/LoongArch）统一 exec 加载路径</div><div class='meta'><strong>超越基线：</strong>Tier-0 基线通常仅单一指令集启动与陷入处理</div><div class='meta'><strong>阶段一存疑点：</strong>需第二阶段核对 loongarch 分支是否在本仓库有真实后端实现而非仅头文件占位。</div><div class='reason'><strong>第二阶段独立裁决：</strong>切片仅显示 exec.c 中通过 #if defined RISCV 选择头文件，并在 flags_to_perm 中按架构区分 PTE 权限位；但 LoongArch 的真实后端实现（loongarch.h、页表/陷入/启动代码）均在切片之外，无法确认其是否为本仓库真实落地而非仅头文件占位，故不足以支撑 M1-C 判定。</div><details><summary><code>kernel/exec.c:17-22</code>（核验源码切片）</summary><pre>#if defined RISCV
+#include &quot;riscv.h&quot;
+#include &quot;riscv_memlayout.h&quot;
+#else
+#include &quot;loongarch.h&quot;
+#endif</pre></details><details><summary><code>kernel/exec.c:613-634</code>（核验源码切片）</summary><pre>static uint64 flags_to_perm(int flags)
+{
+    uint64 perm = 0;
+#if defined RISCV
+    if (flags &amp; 0x01)
+        perm |= PTE_X;
+    if (flags &amp; 0x02)
+        perm |= PTE_W | PTE_D;
+    if (flags &amp; 0x04)
+        perm |= PTE_R;
+#else
+
+    if (!(flags &amp; 1))
+        perm |= PTE_NX;
+    if (flags &amp; 2)
+        perm |= PTE_W | PTE_D;
+    if (!(flags &amp; 4))
+        perm |= PTE_NR;
+
+#endif
+    return perm;
+}</pre></details></div></section><section><h2>四、可选 S2/S3 外部插件辅助发现（0 项）</h2><p class='muted'>未启用或未确认 S2/S3 外部插件辅助发现。</p></section><section><details><summary><h2>五、已反驳滤除的候选审计追踪（2 项）</h2></summary><div class='card refuted'><div><strong>[S1-C] futex 队列为固定数组线性扫描且无哈希</strong> <code>kernel/futex.c:9-19</code> <span class='pill muted'>复核 0支持/3反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>全局 futex_queue 为 FUTEX_COUNT 固定槽位数组，wait/wake/requeue 全部 O(FUTEX_COUNT) 线性扫描，且槽位耗尽时直接 panic(&#x27;No futex Resource!&#x27;)，未实现按地址哈希的等待队列，属于严重退化实现，无法支撑通用 futex 负载。</p><div class='meta'><strong>阶段一存疑点：</strong>需第二阶段核对 FUTEX_COUNT 定义大小及是否存在其他分片的哈希队列实现，确认是否为有意极简配置。</div><div class='reason'><strong>第二阶段独立裁决：</strong>候选主张 futex 队列为固定数组线性扫描且无哈希，属严重退化。源码证实队列确为固定数组（futex_queue[FUTEX_COUNT]）并线性扫描，但 FUTEX_COUNT 定义为 2048，属较大容量静态配置；且 futex 等待队列采用固定槽位数组+线性扫描是教学/竞赛内核常见 Tier-0 实现，未达到『严重算法退化』的 S1-C 门槛（未忽略核心语义、未伪造成功、未丢弃数据）。候选未证明受支持负载下必然耗尽或语义错误，仅属性能/容量层面的设计取舍，不构成 S1 重大缺陷。</div><details><summary><code>include/kernel/futex.h:22-24</code>（反证源码切片）</summary><pre>#define FUTEX_PRIVATE_FLAG 128
+#define FUTEX_CLOCK_REALTIME 256
+#define FUTEX_COUNT 2048</pre></details><details><summary><code>kernel/futex.c:9-19</code>（反证源码切片）</summary><pre>typedef struct futex_queue
+{
+    uint64 addr;
+    thread_t *thread;
+    uint8 valid;
+    uint32 bitset;
+} futex_queue_t;
+
+futex_queue_t futex_queue[FUTEX_COUNT];
+spinlock_t fq_lock;
+static int waiting_count = 0;</pre></details><details><summary><code>include/kernel/futex.h:24-24</code>（反证源码切片）</summary><pre>#define FUTEX_COUNT 2048</pre></details><details><summary><code>kernel/futex.c:33-41</code>（反证源码切片）</summary><pre>    for (int i = 0; i &lt; FUTEX_COUNT; i++)
+    {
+        if (!futex_queue[i].valid)
+        {
+            DEBUG_LOG_LEVEL(LOG_INFO, &quot;futex_wait_bitset: 线程 tid=%d 进入队列位置 %d, addr=%p, bitset=0x%x\n&quot;, th-&gt;tid, i, addr, bitset);
+            futex_queue[i].valid = 1;
+            futex_queue[i].addr = addr;
+            futex_queue[i].thread = th;
+            futex_queue[i].bitset = bitset;</pre></details><details><summary><code>kernel/futex.c:110-118</code>（反证源码切片）</summary><pre>    for (int i = 0; i &lt; FUTEX_COUNT; i++)
+    {
+        if (!futex_queue[i].valid)
+        {
+            DEBUG_LOG_LEVEL(LOG_INFO, &quot;futex_wait: 线程 tid=%d 进入队列位置 %d, addr=%p\n&quot;, th-&gt;tid, i, addr);
+            futex_queue[i].valid = 1;
+            futex_queue[i].addr = addr;
+            futex_queue[i].thread = th;
+            futex_queue[i].bitset = 0xffffffff; ///&lt; 默认 bitset</pre></details></div><div class='card refuted'><div><strong>[M1-B] 基于睡眠通道的睡眠锁与唤醒机制</strong> <code>kernel/sleeplock.c:24-44</code> <span class='pill muted'>复核 0支持/3反驳/0存疑</span> <span class='pill muted'>发现 2/3</span></div><p>acquiresleep 在自旋锁保护下循环检查 locked，未获取则调用 sleep_on_chan(lk,&amp;lk-&gt;lk) 原子释放自旋锁并睡眠；releasesleep 清位后 wakeup(lk) 唤醒等待者。该模式避免忙等，属于并发同步鲁棒性实现。</p><div class='meta'><strong>能力：</strong>带自旋锁保护与睡眠通道唤醒的睡眠锁，避免忙等并支持多等待者</div><div class='meta'><strong>超越基线：</strong>Tier-0 基线通常只有基础自旋锁或关中断锁，本实现提供可睡眠的阻塞锁与唤醒通道。</div><div class='meta'><strong>阶段一存疑点：</strong>第二阶段需核对 process.c 中 sleep_on_chan/wakeup 的实现是否真实挂起与唤醒，以及 spinlock.c 的 acquire/release 是否支持在睡眠前正确释放。</div><div class='reason'><strong>第二阶段独立裁决：</strong>该睡眠锁实现与 xv6 教学内核的 sleeplock 几乎逐行一致（acquire 自旋锁→while(locked) sleep_on_chan→置位→release），属于 Tier-0 基线常规能力，不构成 M1-B 超越基线亮点。且候选自身承认关键挂起/唤醒逻辑位于 process.c 的 sleep_on_chan/wakeup，切片未提供其实现，无法证实真实挂起闭环。</div><details><summary><code>kernel/sleeplock.c:24-34</code>（反证源码切片）</summary><pre>void
+acquiresleep(struct sleeplock *lk)
+{
+  acquire(&amp;lk-&gt;lk);
+  while (lk-&gt;locked) 
+    sleep_on_chan(lk, &amp;lk-&gt;lk);
+
+  lk-&gt;locked = 1;
+  lk-&gt;pid = myproc()-&gt;pid;
+  release(&amp;lk-&gt;lk);
+}</pre></details><details><summary><code>kernel/sleeplock.c:36-44</code>（反证源码切片）</summary><pre>void
+releasesleep(struct sleeplock *lk)
+{
+  acquire(&amp;lk-&gt;lk);
+  lk-&gt;locked = 0;
+  lk-&gt;pid = 0;
+  wakeup(lk);
+  release(&amp;lk-&gt;lk);
+}</pre></details><details><summary><code>kernel/sleeplock.c:24-44</code>（反证源码切片）</summary><pre>void
+acquiresleep(struct sleeplock *lk)
+{
+  acquire(&amp;lk-&gt;lk);
+  while (lk-&gt;locked) 
+    sleep_on_chan(lk, &amp;lk-&gt;lk);
+
+  lk-&gt;locked = 1;
+  lk-&gt;pid = myproc()-&gt;pid;
+  release(&amp;lk-&gt;lk);
+}
+
+void
+releasesleep(struct sleeplock *lk)
+{
+  acquire(&amp;lk-&gt;lk);
+  lk-&gt;locked = 0;
+  lk-&gt;pid = 0;
+  wakeup(lk);
+  release(&amp;lk-&gt;lk);
+}</pre></details><details><summary><code>kernel/spinlock.c:24-50</code>（反证源码切片）</summary><pre>void
+acquire(struct spinlock *lk)
+{
+  push_off(); ///&lt; disable interrupts to avoid deadlock.
+  if(holding(lk))
+    panic(&quot;double acquire %s&quot;,lk-&gt;name);
+
+  /* 
+   * On RISC-V, sync_lock_test_and_set turns into an atomic swap:
+   *   a5 = 1
+   *   s1 = &amp;lk-&gt;locked
+   *   amoswap.w.aq a5, a5, (s1)
+   */
+  while(__sync_lock_test_and_set(&amp;lk-&gt;locked, 1) != 0)
+    ;
+
+  /* 
+   * Tell the C compiler and the processor to not move loads or stores
+   * past this point, to ensure that the critical section&#x27;s memory
+   * references happen strictly after the lock is acquired.
+   * On RISC-V, this emits a fence instruction.
+   */
+  __sync_synchronize();
+
+  /* Record info about lock acquisition for holding() and debugging. */
+  lk-&gt;cpu = mycpu();
+}</pre></details></div></details></section></body></html>

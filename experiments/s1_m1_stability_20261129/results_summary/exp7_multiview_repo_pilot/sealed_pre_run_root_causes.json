@@ -1,0 +1,383 @@
+{
+  "sealed_at_utc": "2026-12-01T10:54:05.393185+00:00",
+  "pre_run_guarantee": "Sealed strictly BEFORE any Pair 1 or Pair 2 LLM audit execution.",
+  "auditor_provenance": {
+    "subagent_type": "research (isolated read-only subagent, zero exposure to Multi-View v2 / StrongSingleAgent prompts or outputs)",
+    "subagent_conversation_id": "65677a09-4c15-4396-9a7c-eb8dc8d386d2"
+  },
+  "canonical_payload_sha256": "5853c397273ba6df27620140d69f4097f8ba5008a96a77191080d642912336c8",
+  "catalog": {
+    "manifest_files_count": 18,
+    "root_causes": [
+      {
+        "root_cause_id": "rc-01",
+        "taxonomy_class": "S1",
+        "subtype": "S1-B",
+        "requires_cross_file_evidence": true,
+        "relation_type": "vertical_contract",
+        "primary_file": "kernel/src/syscall/mod.rs",
+        "primary_lines": "861-862",
+        "corroborating_spans": [
+          "kernel/src/syscall/fs/io.rs:40-62"
+        ],
+        "summary": "handle_syscall routes perf_event_open, fspick, and memfd_secret to sys_dummy_fd, which ignores all syscall parameters, flags, and permissions and inserts a no-op DummyFd (anon_inode:[dummy]) into FD_TABLE unless the current task name starts with \"qemu-\"."
+      },
+      {
+        "root_cause_id": "rc-02",
+        "taxonomy_class": "S3",
+        "subtype": "S3-Logic",
+        "requires_cross_file_evidence": true,
+        "relation_type": "vertical_contract",
+        "primary_file": "kernel/src/syscall/mod.rs",
+        "primary_lines": "29-31",
+        "corroborating_spans": [
+          "kernel/src/syscall/mod.rs:262-287",
+          "kernel/src/syscall/fs/io.rs:560-586"
+        ],
+        "summary": "split_offset masks the 64-bit low register with 0xffff_ffff before combining high << 32 for preadv, pwritev, preadv2, and pwritev2. On 64-bit Linux ABI callers such as glibc LO_HI_LONG that pass the full 64-bit signed offset in arg3 and 0 in arg4, preadv2/pwritev2 offset == -1 becomes +4294967295 and offsets >= 4 GiB lose their upper 32 bits."
+      },
+      {
+        "root_cause_id": "rc-03",
+        "taxonomy_class": "S3",
+        "subtype": "S3-Logic",
+        "requires_cross_file_evidence": false,
+        "relation_type": "intra_file",
+        "primary_file": "kernel/src/syscall/fs/ctl.rs",
+        "primary_lines": "76-83",
+        "corroborating_spans": [
+          "kernel/src/syscall/fs/ctl.rs:84-91"
+        ],
+        "summary": "sys_ioctl handles FIONBIO by reading a single *const u8 instead of a *const c_int and rejecting any byte value other than 0 or 1 with InvalidInput. Passing standard C int values such as O_NONBLOCK (0x800, low byte 0x00 on little-endian) silently disables nonblocking mode, while non-boolean nonzero ints such as -1 or 2 fail with EINVAL."
+      },
+      {
+        "root_cause_id": "rc-04",
+        "taxonomy_class": "S1",
+        "subtype": "S1-D",
+        "requires_cross_file_evidence": true,
+        "relation_type": "vertical_contract",
+        "primary_file": "kernel/src/syscall/fs/ctl.rs",
+        "primary_lines": "84-91",
+        "corroborating_spans": [
+          "kernel/src/file/mod.rs:264-280",
+          "kernel/src/file/mod.rs:305-309",
+          "kernel/src/file/mod.rs:329-361",
+          "kernel/src/file/pipe.rs:235-237"
+        ],
+        "summary": "sys_ioctl(FIOASYNC) reads _enabled and discards it returning Ok(0), while AsyncFcntlState stores no async-enabled flag and File::set_status_flags strips O_ASYNC. Consequently, setting F_SETOWN on a pipe fires SIGIO unconditionally on every write even with FIOASYNC disabled, closing either end of a pipe prematurely deletes the shared ASYNC_FCNTL_STATE entry via pipe.async_key(), and sockets never call notify_async_io despite the FIOASYNC comment claiming socket support."
+      },
+      {
+        "root_cause_id": "rc-05",
+        "taxonomy_class": "S1",
+        "subtype": "S1-C",
+        "requires_cross_file_evidence": true,
+        "relation_type": "lifecycle_coupling",
+        "primary_file": "kernel/src/syscall/fs/ctl.rs",
+        "primary_lines": "96-100",
+        "corroborating_spans": [
+          "kernel/src/file/fs.rs:39-55",
+          "kernel/src/syscall/fs/ctl.rs:750-758",
+          "kernel/src/syscall/fs/ctl.rs:1412-1416",
+          "kernel/src/syscall/fs/io.rs:127-144"
+        ],
+        "summary": "sys_ioctl(FS_IOC_SETFLAGS) allows any unprivileged caller with a read-only fd on even a read-only mount to set or clear FS_IMMUTABLE_FL and FS_APPEND_FL in the pathname-keyed INODE_FLAGS map without capability or ownership checks. Moreover, INODE_FLAGS is never enforced on open, write, pwrite, truncate, ftruncate, chmod, chown, or renameat2, and is never removed or updated on unlinkat or renameat2, losing flags on rename and leaking stale flags onto newly created files at unlinked paths."
+      },
+      {
+        "root_cause_id": "rc-06",
+        "taxonomy_class": "S2",
+        "subtype": "S2-Input",
+        "requires_cross_file_evidence": false,
+        "relation_type": "intra_file",
+        "primary_file": "kernel/src/syscall/fs/ctl.rs",
+        "primary_lines": "179-190",
+        "corroborating_spans": [
+          "kernel/src/syscall/fs/ctl.rs:127-172",
+          "kernel/src/syscall/fs/ctl.rs:308-310"
+        ],
+        "summary": "sys_chroot performs neither a privilege check (euid == 0 / CAP_SYS_CHROOT) nor directory search-permission validation (check_chdir_access), allowing any unprivileged user to chroot into arbitrary directories. It also replaces *fs with FsContext::new(loc), which overwrites current_dir with the new root instead of preserving the process working directory."
+      },
+      {
+        "root_cause_id": "rc-07",
+        "taxonomy_class": "S1",
+        "subtype": "S1-B",
+        "requires_cross_file_evidence": true,
+        "relation_type": "lifecycle_coupling",
+        "primary_file": "kernel/src/syscall/fs/ctl.rs",
+        "primary_lines": "334-357",
+        "corroborating_spans": [
+          "kernel/src/file/fs.rs:38-46",
+          "kernel/src/file/fs.rs:135-141",
+          "kernel/src/file/fs.rs:369-371",
+          "kernel/src/syscall/fs/fd_ops.rs:494-528"
+        ],
+        "summary": "sys_mknodat fakes S_IFCHR and S_IFBLK creation by creating an ordinary NodeType::RegularFile in the VFS and recording (mode, rdev) in the pathname-keyed SPECIAL_NODES map. Opening the node accesses an empty regular file instead of binding any device driver by rdev, File::stat ignores SPECIAL_NODES, and unlinkat/renameat2 never clean up or move SPECIAL_NODES entries."
+      },
+      {
+        "root_cause_id": "rc-08",
+        "taxonomy_class": "S3",
+        "subtype": "S3-Logic",
+        "requires_cross_file_evidence": true,
+        "relation_type": "peer_inconsistency",
+        "primary_file": "kernel/src/syscall/fs/ctl.rs",
+        "primary_lines": "477-521",
+        "corroborating_spans": [
+          "kernel/src/syscall/fs/ctl.rs:737-756",
+          "kernel/src/syscall/fs/ctl.rs:1353-1368",
+          "kernel/src/syscall/fs/fd_ops.rs:198-210"
+        ],
+        "summary": "check_link_dir_access and check_remove_target_access validate only parent directory write/execute bits (can_write_dir) and omit sticky-bit (NodePermission::STICKY / S_ISVTX) checks in sys_unlinkat and sys_renameat2, unlike check_protected_symlink_follow in fd_ops.rs. Any unprivileged user in a sticky world-writable directory can unlink or rename-overwrite files owned by other users."
+      },
+      {
+        "root_cause_id": "rc-09",
+        "taxonomy_class": "S2",
+        "subtype": "S2-Input",
+        "requires_cross_file_evidence": true,
+        "relation_type": "vertical_contract",
+        "primary_file": "kernel/src/syscall/fs/ctl.rs",
+        "primary_lines": "593-624",
+        "corroborating_spans": [
+          "kernel/src/syscall/fs/ctl.rs:550-556",
+          "kernel/src/syscall/mod.rs:59"
+        ],
+        "summary": "sys_getdents64 calls DirBuffer::new(len) -> vec![0; len] with the raw user-controlled usize length before even validating fd, enabling an immediate kernel heap allocation/capacity panic from unprivileged userspace. Line 622 then calls vm_write_slice(buf, &buffer.buf) instead of &buffer.buf[..buffer.offset], zero-overwriting the entire user buffer tail beyond returned directory entries."
+      },
+      {
+        "root_cause_id": "rc-10",
+        "taxonomy_class": "S2",
+        "subtype": "S2-Input",
+        "requires_cross_file_evidence": true,
+        "relation_type": "peer_inconsistency",
+        "primary_file": "kernel/src/syscall/fs/ctl.rs",
+        "primary_lines": "1082-1099",
+        "corroborating_spans": [
+          "kernel/src/syscall/fs/fd_ops.rs:448-450",
+          "kernel/src/syscall/fs/ctl.rs:241-256"
+        ],
+        "summary": "Unlike creation_mode_and_owner in fd_ops.rs, sys_fchmodat writes NodePermission::from_bits_truncate(mode as u16) directly without stripping NodePermission::SET_GID (S_ISGID) when an unprivileged file owner (euid != 0) does not match meta.gid. A user creating a file that inherits a privileged group ID in a setgid directory can subsequently set S_ISGID via chmod/fchmodat."
+      },
+      {
+        "root_cause_id": "rc-11",
+        "taxonomy_class": "S1",
+        "subtype": "S1-D",
+        "requires_cross_file_evidence": true,
+        "relation_type": "vertical_contract",
+        "primary_file": "kernel/src/file/fs.rs",
+        "primary_lines": "395-404",
+        "corroborating_spans": [
+          "kernel/src/file/fs.rs:344-352",
+          "kernel/src/syscall/fs/fd_ops.rs:1548-1552",
+          "kernel/src/syscall/fs/io.rs:188-207",
+          "kernel/src/syscall/fs/io.rs:486-491"
+        ],
+        "summary": "File::set_status_flags mutates O_APPEND only inside File::status_flags (reported by F_GETFL) while self.inner (axfs::File) retains immutable FileFlags from open time. Because File::write, sys_pwrite64, sys_pwritev2, current_write_offset, splice, and copy_file_range all check inner.flags()/inner.access(FileFlags::APPEND), toggling O_APPEND via fcntl(F_SETFL) succeeds cosmetically without changing actual write/append behavior."
+      },
+      {
+        "root_cause_id": "rc-12",
+        "taxonomy_class": "S1",
+        "subtype": "S1-B",
+        "requires_cross_file_evidence": true,
+        "relation_type": "peer_inconsistency",
+        "primary_file": "kernel/src/pseudofs/mod.rs",
+        "primary_lines": "98-107",
+        "corroborating_spans": [
+          "kernel/src/pseudofs/dev/mod.rs:236-246",
+          "kernel/src/pseudofs/dev/mod.rs:337-350"
+        ],
+        "summary": "mount_all mounts a generic mutable MemoryFs (tmpfs) at /sys instead of sysfs, unconditionally creates a fake /sys/class/graphics/fb0/device/subsystem symlink to literal \"whatever\" even when axdisplay::has_display() is false, and populates static queue files only for loop0 despite devfs registering loop0 through loop15."
+      },
+      {
+        "root_cause_id": "rc-13",
+        "taxonomy_class": "S3",
+        "subtype": "S3-Logic",
+        "requires_cross_file_evidence": true,
+        "relation_type": "vertical_contract",
+        "primary_file": "kernel/src/pseudofs/device.rs",
+        "primary_lines": "133-135",
+        "corroborating_spans": [
+          "kernel/src/pseudofs/dev/mod.rs:155-157",
+          "kernel/src/syscall/fs/io.rs:486-491",
+          "kernel/src/syscall/fs/io.rs:598-603"
+        ],
+        "summary": "Device::append unconditionally returns Err(VfsError::NotATty) instead of delegating to write_at. Consequently, write() on any non-STREAM device opened with O_APPEND (such as /dev/cpu_dma_latency, /dev/fb0, /dev/rtc0, or /dev/loop*) and pwrite64/pwritev on any O_APPEND character/block device (including /dev/null and TTYs) fail with ENOTTY."
+      },
+      {
+        "root_cause_id": "rc-14",
+        "taxonomy_class": "S1",
+        "subtype": "S1-C",
+        "requires_cross_file_evidence": true,
+        "relation_type": "vertical_contract",
+        "primary_file": "kernel/src/pseudofs/dev/mod.rs",
+        "primary_lines": "28-37",
+        "corroborating_spans": [
+          "kernel/src/pseudofs/dev/mod.rs:92-108",
+          "kernel/src/syscall/sys.rs:240-250"
+        ],
+        "summary": "fill_random_bytes backs /dev/random, /dev/urandom, and sys_getrandom with a non-cryptographic SmallRng seeded from the hardcoded constant b\"0123456789abcdef0123456789abcdef\", while Random::write_at discards written entropy and ioctl(RNDGETENTCNT) returns a constant 256, producing identical deterministic output across every boot."
+      },
+      {
+        "root_cause_id": "rc-15",
+        "taxonomy_class": "S1",
+        "subtype": "S1-B",
+        "requires_cross_file_evidence": true,
+        "relation_type": "vertical_contract",
+        "primary_file": "kernel/src/pseudofs/dev/mod.rs",
+        "primary_lines": "160-178",
+        "corroborating_spans": [
+          "kernel/src/pseudofs/dev/mod.rs:316-327",
+          "kernel/src/syscall/fs/mount.rs:123-134",
+          "kernel/src/syscall/fs/mount.rs:270-310"
+        ],
+        "summary": "devfs unconditionally exposes /dev/vda through /dev/vdd backed by BlockDiskStub, whose read_at and write_at always return Err(AxError::NoSuchDevice) and len() returns 0, while sys_mount bypasses the VFS block device nodes by parsing the pathname string \"/dev/vd*\" directly."
+      },
+      {
+        "root_cause_id": "rc-16",
+        "taxonomy_class": "S2",
+        "subtype": "S2-Input",
+        "requires_cross_file_evidence": true,
+        "relation_type": "vertical_contract",
+        "primary_file": "kernel/src/pseudofs/dev/tty/ptm.rs",
+        "primary_lines": "25-39",
+        "corroborating_spans": [
+          "kernel/src/pseudofs/dev/tty/mod.rs:228-240",
+          "kernel/src/pseudofs/device.rs:137-144",
+          "kernel/src/syscall/fs/fd_ops.rs:496-526",
+          "kernel/src/syscall/fs/io.rs:264-268",
+          "kernel/src/syscall/fs/stat.rs:282-290"
+        ],
+        "summary": "Ptmx::{read_at, write_at, ioctl} and CurrentTty::{read_at, ioctl} invoke unreachable!() assuming sys_openat's add_to_fd always substitutes a concrete TTY first. However, open(\"/dev/ptmx\", O_RDWR | O_TRUNC) and truncate(\"/dev/ptmx\", 0) invoke Device::set_len(0) -> Ptmx::write_at before or without add_to_fd, and sys_open_by_handle_at wraps /dev/ptmx or /dev/tty directly in File::new without add_to_fd, allowing userspace to panic the kernel."
+      },
+      {
+        "root_cause_id": "rc-17",
+        "taxonomy_class": "S2",
+        "subtype": "S2-Input",
+        "requires_cross_file_evidence": true,
+        "relation_type": "vertical_contract",
+        "primary_file": "kernel/src/pseudofs/dev/tty/terminal/ldisc.rs",
+        "primary_lines": "562-571",
+        "corroborating_spans": [
+          "kernel/src/pseudofs/dev/tty/mod.rs:89-95",
+          "kernel/src/pseudofs/dev/tty/mod.rs:115-137"
+        ],
+        "summary": "Tty::ioctl(TCSETS/TCSETA/TCSETS2) accepts arbitrary user-supplied Termios structures without validating or masking c_cc[VTIME], and LineDiscipline::read executes todo!() whenever !term.canonical() and vtime > 0, panicking the kernel on standard POSIX timed non-canonical reads."
+      },
+      {
+        "root_cause_id": "rc-18",
+        "taxonomy_class": "S2",
+        "subtype": "S2-Race",
+        "requires_cross_file_evidence": true,
+        "relation_type": "lifecycle_coupling",
+        "primary_file": "kernel/src/pseudofs/dev/tty/terminal/ldisc.rs",
+        "primary_lines": "148-169",
+        "corroborating_spans": [
+          "kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:253-255",
+          "kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:517-521",
+          "kernel/src/pseudofs/dev/tty/mod.rs:119-136"
+        ],
+        "summary": "When a canonical line exceeds BUF_SIZE (80 bytes), InputReader::poll partially drains line_buf and leaves line_read = Some(offset); if LineDiscipline::drain_input (via TCSETSF/TCSETAF/TCSETSF2) then sets clear_line_buf = true, InputReader::poll clears self.line_buf to length 0 without resetting self.line_read = None, causing &self.line_buf[*offset..] at line 159 to panic the kernel thread with a slice out-of-bounds error."
+      },
+      {
+        "root_cause_id": "rc-19",
+        "taxonomy_class": "S2",
+        "subtype": "S2-Race",
+        "requires_cross_file_evidence": true,
+        "relation_type": "vertical_contract",
+        "primary_file": "kernel/src/pseudofs/dev/tty/mod.rs",
+        "primary_lines": "105-114",
+        "corroborating_spans": [
+          "kernel/src/pseudofs/dev/tty/mod.rs:157-159",
+          "kernel/src/pseudofs/dev/tty/terminal/mod.rs:24-25",
+          "kernel/src/mm/access.rs:269-283",
+          "kernel/src/mm/aspace/mod.rs:1029-1031"
+        ],
+        "summary": "In TCGETA, TCGETS, TCGETS2, and TIOCGWINSZ, the temporary SpinNoPreemptGuard on terminal.termios or terminal.window_size remains alive across the enclosing .vm_write(...) statement. If the destination user pointer faults on an unpopulated file-backed or contended address-space page, handle_page_fault_concurrent blocks/sleeps with preemption disabled, triggering axtask's can_preempt assertion panic."
+      },
+      {
+        "root_cause_id": "rc-20",
+        "taxonomy_class": "S3",
+        "subtype": "S3-Leak",
+        "requires_cross_file_evidence": true,
+        "relation_type": "lifecycle_coupling",
+        "primary_file": "kernel/src/pseudofs/dev/tty/pts.rs",
+        "primary_lines": "11-31",
+        "corroborating_spans": [
+          "kernel/src/pseudofs/dev/tty/ptm.rs:11-22",
+          "kernel/src/pseudofs/dev/tty/pty.rs:57-86",
+          "kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:463-485"
+        ],
+        "summary": "PTS_TABLE (FlattenObjects<Arc<Device>, 16>) only inserts slave PTYs via add_slave and has no removal or master-close hangup mechanism, while LineDiscipline::new spawns an immortal \"tty-reader\" kernel task polling Poll::Pending forever. Closing PTY master and slave fds leaks the Device, ring buffers, and kernel thread, fails to signal EOF/POLLHUP to peers, and permanently exhausts all PTYs with TooManyOpenFiles after 16 allocations."
+      },
+      {
+        "root_cause_id": "rc-21",
+        "taxonomy_class": "S3",
+        "subtype": "S3-Logic",
+        "requires_cross_file_evidence": true,
+        "relation_type": "peer_inconsistency",
+        "primary_file": "kernel/src/pseudofs/dev/tty/pts.rs",
+        "primary_lines": "34-51",
+        "corroborating_spans": [
+          "kernel/src/pseudofs/dir.rs:29-31",
+          "kernel/src/pseudofs/dir.rs:186-188",
+          "kernel/src/pseudofs/proc.rs:167-169"
+        ],
+        "summary": "Unlike dynamic directories in proc.rs that override is_cacheable() -> false, PtsDir inherits SimpleDirOps::is_cacheable() == true while add_slave mutates PTS_TABLE outside DirNode, so any lookup of /dev/pts/N prior to allocation caches a permanent negative dentry that causes subsequent opens, stats, and getdents64 on /dev/pts to fail with ENOENT; lookup_child also maps non-numeric names to InvalidData (EINVAL) instead of NotFound."
+      },
+      {
+        "root_cause_id": "rc-22",
+        "taxonomy_class": "S3",
+        "subtype": "S3-Logic",
+        "requires_cross_file_evidence": true,
+        "relation_type": "vertical_contract",
+        "primary_file": "kernel/src/pseudofs/dev/tty/terminal/ldisc.rs",
+        "primary_lines": "391-401",
+        "corroborating_spans": [
+          "kernel/src/pseudofs/dev/tty/pty.rs:47-55",
+          "kernel/src/pseudofs/dev/tty/mod.rs:97-100",
+          "kernel/src/pseudofs/dev/tty/mod.rs:210-215",
+          "kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:523-535"
+        ],
+        "summary": "SimpleReader::poll on the PTY master unconditionally injects '\\r' before every '\\n' without checking termios OPOST/ONLCR (corrupting raw-mode PTY streams while console Tty::write_at omits OPOST entirely) and pops up to 80 bytes into an 80-byte StaticRb ignoring try_push failures, silently dropping data whenever '\\n' expansion or repeated poll() calls overflow buf_tx; likewise PtyWriter::write drops bytes past 4096 while Tty::poll always reports IoEvents::OUT and Tty::write_at returns Ok(buf.len())."
+      },
+      {
+        "root_cause_id": "rc-23",
+        "taxonomy_class": "S1",
+        "subtype": "S1-B",
+        "requires_cross_file_evidence": true,
+        "relation_type": "lifecycle_coupling",
+        "primary_file": "kernel/src/pseudofs/dev/tty/mod.rs",
+        "primary_lines": "138-189",
+        "corroborating_spans": [
+          "kernel/src/pseudofs/dev/tty/terminal/job.rs:44-83"
+        ],
+        "summary": "Tty::ioctl implements TCFLSH and TIOCSPTLCK as empty no-ops returning Ok(0), omits SIGWINCH delivery on TIOCSWINSZ, and in TIOCNOTTY clears only Session::terminal without clearing JobControl::{session, foreground}, sending SIGHUP/SIGCONT, or returning ENOTTY on failure, permanently preventing another session from acquiring the terminal via TIOCSCTTY."
+      },
+      {
+        "root_cause_id": "rc-24",
+        "taxonomy_class": "S1",
+        "subtype": "S1-C",
+        "requires_cross_file_evidence": true,
+        "relation_type": "vertical_contract",
+        "primary_file": "kernel/src/pseudofs/dev/tty/mod.rs",
+        "primary_lines": "89-95",
+        "corroborating_spans": [
+          "kernel/src/pseudofs/dev/tty/terminal/job.rs:33-38",
+          "kernel/src/pseudofs/dev/tty/terminal/job.rs:86-98",
+          "kernel/src/file/fs.rs:331-337"
+        ],
+        "summary": "When a background process group or non-member session reads from a TTY with an active foreground group, Tty::read_at returns AxError::WouldBlock without sending SIGTTIN or returning EIO for ignored/blocked SIGTTIN or orphaned groups, causing nonblocking reads to return EAGAIN and blocking reads via File::read's poll_io to sleep indefinitely."
+      },
+      {
+        "root_cause_id": "rc-25",
+        "taxonomy_class": "S3",
+        "subtype": "S3-Logic",
+        "requires_cross_file_evidence": true,
+        "relation_type": "peer_inconsistency",
+        "primary_file": "kernel/src/pseudofs/dev/tty/terminal/ldisc.rs",
+        "primary_lines": "195-234",
+        "corroborating_spans": [
+          "kernel/src/pseudofs/dev/tty/terminal/termios.rs:56-62",
+          "kernel/src/pseudofs/dev/tty/terminal/termios.rs:129-155"
+        ],
+        "summary": "In canonical mode, InputReader::poll only pushes bytes matching ch == b' ' || ch.is_ascii_graphic() into an unbounded line_buf, silently dropping Tabs ('\\t') and all UTF-8/non-ASCII bytes while wrongly gating VKILL line-erase on ECHOK; additionally Termios::is_eol and VEOF/VKILL/VERASE checks omit the special != 0 (_POSIX_VDISABLE) guard used in Termios::signo_for, treating NUL bytes as EOL/EOF delimiters."
+      }
+    ]
+  }
+}

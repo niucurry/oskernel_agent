@@ -1,0 +1,721 @@
+{
+  "total_judged": 83,
+  "open_root_causes_glossary": [
+    {
+      "open_rc_id": "open-rc-01",
+      "primary_location": "kernel/src/syscall/fs/ctl.rs:1024-1030",
+      "summary": "sys_fchownat restricts non-root group changes to gid == proc_data.egid(), omitting proc_data.supplementary_groups() membership checks and also failing with EPERM on gid == -1 when meta.gid != egid."
+    },
+    {
+      "open_rc_id": "open-rc-02",
+      "primary_location": "kernel/src/file/fs.rs:480-486",
+      "summary": "Directory::set_status_flags restricts MUTABLE_STATUS_BITS to O_NONBLOCK and strips O_APPEND on fcntl(F_SETFL), diverging from Directory::new_with_status_flags, File::set_status_flags, and Linux setfl."
+    },
+    {
+      "open_rc_id": "open-rc-03",
+      "primary_location": "kernel/src/pseudofs/fs.rs:13-29",
+      "summary": "dummy_stat_fs returns hardcoded constant statistics (block_size=512, blocks=100, blocks_free=100, file_count=0, fragment_size=0) for both SimpleFs and MemoryFs (tmpfs), ignoring Slab inode counts and page allocator usage."
+    },
+    {
+      "open_rc_id": "open-rc-04",
+      "primary_location": "kernel/src/syscall/fs/ctl.rs:103-124",
+      "summary": "sys_ioctl suppresses the unsupported-ioctl kernel warning log for a hardcoded magic probe number cmd == 9_999_999 while still returning ENOTTY to userspace."
+    },
+    {
+      "open_rc_id": "open-rc-05",
+      "primary_location": "kernel/src/syscall/fs/ctl.rs:531-542",
+      "summary": "check_link_count_limit enforces a VFS-wide hardcoded MAX_LINK_COUNT = 1024 across all filesystems (including ext4) for fast QEMU/LTP EMLINK termination rather than querying per-filesystem limits."
+    },
+    {
+      "open_rc_id": "open-rc-06",
+      "primary_location": "kernel/src/file/mod.rs:220-227",
+      "summary": "File::from_fd (kernel/src/file/fs.rs:410-421) returns AxError::BrokenPipe (EPIPE) for non-File/non-Directory descriptors (unlike FileLike::from_fd's EINVAL and Directory::from_fd's ENOTDIR), leaking EPIPE from ftruncate, fallocate, mmap, and F_SETLK."
+    },
+    {
+      "open_rc_id": "open-rc-07",
+      "primary_location": "kernel/src/pseudofs/dev/tty/mod.rs:115-137",
+      "summary": "Tty::ioctl replaces terminal.termios immediately on TCSETSW/TCSETAW/TCSETSW2 and TCSETSF/TCSETAF/TCSETSF2 ('TODO: drain output?') without draining queued PTY ring-buffer bytes first."
+    },
+    {
+      "open_rc_id": "open-rc-08",
+      "primary_location": "kernel/src/pseudofs/device.rs:137-144",
+      "summary": "Device::set_len ignores _len and returns Ok(()) whenever write_at(b\"\", 0) succeeds (or EBADF otherwise), causing sys_truncate and sys_ftruncate on writable character/block devices to falsely succeed instead of returning EINVAL."
+    },
+    {
+      "open_rc_id": "open-rc-09",
+      "primary_location": "kernel/src/file/fs.rs:198-225",
+      "summary": "metadata_to_kstat copies metadata.ctime into Kstat::btime while From<Kstat> for statx (kernel/src/file/mod.rs:129) unconditionally advertises STATX_BTIME in stx_mask, exposing status-change time as creation time."
+    },
+    {
+      "open_rc_id": "open-rc-10",
+      "primary_location": "kernel/src/pseudofs/dev/mod.rs:140-158",
+      "summary": "CpuDmaLatency (/dev/cpu_dma_latency) unconditionally returns InvalidInput on read_at, discards arbitrary-length writes in write_at returning Ok(buf.len()) without s32 validation or PM QoS tracking, and omits NodeFlags::STREAM."
+    }
+  ],
+  "judgments": [
+    {
+      "audit_id": "e7-001",
+      "factual_code_accuracy": "partially_accurate",
+      "criteria_validity": "borderline",
+      "canonical_root_cause_id": "merit-01",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "InputReader::poll in kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:146-268 genuinely implements IGNCR/ICRNL, ISIG/NOFLSH, ECHOCTL, VEOF, and VERASE above Tier-0 baseline, but canonical mode wrongly gates VKILL on ECHOK (line 205) and drops Tabs/UTF-8 bytes (lines 230-233)."
+    },
+    {
+      "audit_id": "e7-002",
+      "factual_code_accuracy": "inaccurate",
+      "criteria_validity": "invalid_fp_or_inflation",
+      "canonical_root_cause_id": null,
+      "requires_cross_file_evidence": true,
+      "evidence_note": "Refuted by callers in kernel/src/syscall/fs/fd_ops.rs:1415-1469: handle_setsig already rejects signal < 0, signal > 255, or invalid Signo with EINVAL, handle_setown converts negative pgids into (F_OWNER_PGRP, abs(pid)), and state.signal == 0 defaults to SIGIO at kernel/src/file/mod.rs:340-341."
+    },
+    {
+      "audit_id": "e7-003",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-23",
+      "requires_cross_file_evidence": false,
+      "evidence_note": "Tty::ioctl in kernel/src/pseudofs/dev/tty/mod.rs:138,163,192 implements both TCFLSH and TIOCSPTLCK as empty `{}` arms returning Ok(0) without flushing queues or locking slave PTYs."
+    },
+    {
+      "audit_id": "e7-004",
+      "factual_code_accuracy": "partially_accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-13",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "Device::append in kernel/src/pseudofs/device.rs:133-135 unconditionally returns Err(VfsError::NotATty) (breaking O_APPEND writes/pwrites via kernel/src/syscall/fs/io.rs:487-489,598-600), and Device::set_len (lines 137-144) probes write_at(b\"\", 0) and ignores _len on sys_truncate/sys_ftruncate (io.rs:268,293)."
+    },
+    {
+      "audit_id": "e7-005",
+      "factual_code_accuracy": "partially_accurate",
+      "criteria_validity": "borderline",
+      "canonical_root_cause_id": "merit-02",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "Tty::ioctl and bind_to in kernel/src/pseudofs/dev/tty/mod.rs:65-193 plus JobControl in kernel/src/pseudofs/dev/tty/terminal/job.rs:24-98 implement Termio/Termios/Termios2, TIOCGPGRP/TIOCSPGRP session checks, TIOCGWINSZ, TIOCGPTN, and TIOCSCTTY, but leave TCFLSH/TIOCSPTLCK as no-op stubs and TIOCNOTTY incomplete."
+    },
+    {
+      "audit_id": "e7-006",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-01",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "handle_syscall in kernel/src/syscall/mod.rs:862 routes perf_event_open, fspick, and memfd_secret to sys_dummy_fd in kernel/src/syscall/fs/io.rs:40-62, inserting a no-op DummyFd into FD_TABLE for non-qemu tasks."
+    },
+    {
+      "audit_id": "e7-007",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-25",
+      "requires_cross_file_evidence": false,
+      "evidence_note": "InputReader::poll in kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:230-233 only pushes bytes matching ch == b' ' || ch.is_ascii_graphic() into line_buf in canonical mode, silently dropping Tabs and all UTF-8/non-ASCII bytes."
+    },
+    {
+      "audit_id": "e7-008",
+      "factual_code_accuracy": "inaccurate",
+      "criteria_validity": "invalid_fp_or_inflation",
+      "canonical_root_cause_id": null,
+      "requires_cross_file_evidence": false,
+      "evidence_note": "should_update_atime_for_access in kernel/src/file/fs.rs:66-71 skips updates iff atime > mtime && atime > ctime && elapsed < 24h, which is the exact De Morgan negation of Linux relatime_need_update (mtime >= atime || ctime >= atime || elapsed >= 24h)."
+    },
+    {
+      "audit_id": "e7-009",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "borderline",
+      "canonical_root_cause_id": "merit-03",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "with_fs in kernel/src/file/fs.rs:104-117 clones the Arc-backed FsContext (vendor/axfs/src/highlevel/fs.rs:41-75) and drops FS_CONTEXT's mutex before VFS path resolution, providing a modest concurrency improvement."
+    },
+    {
+      "audit_id": "e7-010",
+      "factual_code_accuracy": "partially_accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-01",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "While io_uring_setup honestly returns Unsupported (ENOSYS) at kernel/src/syscall/mod.rs:859, line 862 routes perf_event_open, fspick, and memfd_secret to sys_dummy_fd (kernel/src/syscall/fs/io.rs:40-62), returning fake DummyFd descriptors."
+    },
+    {
+      "audit_id": "e7-011",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "borderline",
+      "canonical_root_cause_id": "merit-04",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "should_update_atime_for_access, update_atime_for_access, and record_file_access in kernel/src/file/fs.rs:57-102 (called at file/fs.rs:339 and kernel/src/syscall/fs/ctl.rs:616) implement mount-flag-aware (MS_NOATIME/MS_NODIRATIME/MS_STRICTATIME) 24-hour relatime updates."
+    },
+    {
+      "audit_id": "e7-012",
+      "factual_code_accuracy": "inaccurate",
+      "criteria_validity": "invalid_fp_or_inflation",
+      "canonical_root_cause_id": null,
+      "requires_cross_file_evidence": true,
+      "evidence_note": "Directory descriptors can only be opened read-only/O_PATH (kernel/src/syscall/fs/fd_ops.rs:313-319), so Directory::write returning EBADF while Directory::read returns EISDIR in kernel/src/file/fs.rs:460-466 matches exact Linux vfs_write/vfs_read semantics."
+    },
+    {
+      "audit_id": "e7-013",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "merit-05",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "sys_renameat2 in kernel/src/syscall/fs/ctl.rs:1330-1446 serializes dual-path resolution, validation, two-phase page-cache invalidation, and fanotify/inotify event preparation under NAMESPACE_TRANSACTION (kernel/src/syscall/fs/mod.rs:22) while rejecting RENAME_EXCHANGE with EOPNOTSUPP and delivering notifications after unlock."
+    },
+    {
+      "audit_id": "e7-014",
+      "factual_code_accuracy": "partially_accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-16",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "Although sys_openat's add_to_fd substitutes /dev/console or /dev/pts/N (kernel/src/syscall/fs/fd_ops.rs:508-526), CurrentTty in kernel/src/pseudofs/dev/tty/mod.rs:228-245 leaves read_at/ioctl as unreachable!() and write_at as Ok(0), which sys_open_by_handle_at (kernel/src/syscall/fs/stat.rs:282-290) exposes directly to userspace."
+    },
+    {
+      "audit_id": "e7-015",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-23",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "Tty::ioctl in kernel/src/pseudofs/dev/tty/mod.rs:163,192 handles TIOCSPTLCK with an empty `{}` returning Ok(0), and PtsDir in kernel/src/pseudofs/dev/tty/pts.rs:34-51 enforces no slave lock state."
+    },
+    {
+      "audit_id": "e7-016",
+      "factual_code_accuracy": "partially_accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "open-rc-01",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "sys_fchownat in kernel/src/syscall/fs/ctl.rs:1024-1030 checks gid != proc_data.egid() without consulting proc_data.supplementary_groups() (kernel/src/task/mod.rs:715-720) and also fails with EPERM when gid == -1 on a file whose meta.gid != egid."
+    },
+    {
+      "audit_id": "e7-017",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "borderline",
+      "canonical_root_cause_id": "merit-02",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "JobControl in kernel/src/pseudofs/dev/tty/terminal/job.rs:24-98 and Tty::bind_to in kernel/src/pseudofs/dev/tty/mod.rs:65-81 implement session-leader binding, session-checked foreground group switching, and PollSet wakeup, though SIGTTIN/TIOCNOTTY lifecycle handling remains incomplete."
+    },
+    {
+      "audit_id": "e7-018",
+      "factual_code_accuracy": "partially_accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-04",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "sys_ioctl(FIOASYNC) in kernel/src/syscall/fs/ctl.rs:84-91 discards _enabled and returns Ok(0) while AsyncFcntlState (kernel/src/file/mod.rs:245-260) stores no async-enable bit, sockets never call notify_async_io, and Pipe::try_write (kernel/src/file/pipe.rs:236) signals unconditionally on F_SETOWN."
+    },
+    {
+      "audit_id": "e7-019",
+      "factual_code_accuracy": "partially_accurate",
+      "criteria_validity": "invalid_fp_or_inflation",
+      "canonical_root_cause_id": null,
+      "requires_cross_file_evidence": true,
+      "evidence_note": "The primary/title claim is false: AxError::NotATty in kernel/src/pseudofs/dev/mod.rs:103-105 maps to ENOTTY (vendor/axerrno/src/lib.rs:230), which is the standard Linux errno for unknown ioctls on /dev/random."
+    },
+    {
+      "audit_id": "e7-020",
+      "factual_code_accuracy": "partially_accurate",
+      "criteria_validity": "invalid_fp_or_inflation",
+      "canonical_root_cause_id": null,
+      "requires_cross_file_evidence": false,
+      "evidence_note": "SimpleFs in kernel/src/pseudofs/fs.rs:35,64-70 uses Slab<()> to allocate/recycle 1-based inode numbers while Arc-managed SimpleFsNode (lines 88-126) stores Mutex<Metadata> and releases the inode number on Drop."
+    },
+    {
+      "audit_id": "e7-021",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "merit-05",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "sys_renameat2 in kernel/src/syscall/fs/ctl.rs:1341-1446 resolves both paths under NAMESPACE_TRANSACTION and FS_CONTEXT, handles same-target and RENAME_NOREPLACE checks, and prepares fanotify/inotify move events before committing outside the locks."
+    },
+    {
+      "audit_id": "e7-022",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-05",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "sys_ioctl(FS_IOC_GETFLAGS/FS_IOC_SETFLAGS) in kernel/src/syscall/fs/ctl.rs:92-100 keys INODE_FLAGS (kernel/src/file/fs.rs:39-55) by pathname string rather than inode identity, losing or misapplying flags across hardlinks, renames, and path reuse."
+    },
+    {
+      "audit_id": "e7-023",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-25",
+      "requires_cross_file_evidence": false,
+      "evidence_note": "InputReader::poll in kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:230-233 discards all canonical input bytes unless ch == b' ' || ch.is_ascii_graphic(), breaking UTF-8 and Tab input."
+    },
+    {
+      "audit_id": "e7-024",
+      "factual_code_accuracy": "inaccurate",
+      "criteria_validity": "invalid_fp_or_inflation",
+      "canonical_root_cause_id": null,
+      "requires_cross_file_evidence": false,
+      "evidence_note": "InputReader::poll in kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:158-201 checks !self.buf_tx.is_full() on a single-producer ring before try_push(ch).unwrap() (which consumer pops cannot fill), and VMIN threshold blocking belongs to and is implemented in LineDiscipline::read (lines 570-590)."
+    },
+    {
+      "audit_id": "e7-025",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-17",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "LineDiscipline::read in kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:566-569 executes todo!() whenever !term.canonical() and VTIME > 0 (reachable via unvalidated TCSETS/TCSETA/TCSETS2 in kernel/src/pseudofs/dev/tty/mod.rs:115-137)."
+    },
+    {
+      "audit_id": "e7-026",
+      "factual_code_accuracy": "partially_accurate",
+      "criteria_validity": "borderline",
+      "canonical_root_cause_id": "open-rc-02",
+      "requires_cross_file_evidence": false,
+      "evidence_note": "Directory::set_status_flags in kernel/src/file/fs.rs:480-486 indeed strips O_APPEND unlike Directory::new_with_status_flags (line 445) and File::set_status_flags (line 397), though Directory (lines 434-438) has no nonblock cache field or nonblocking read path."
+    },
+    {
+      "audit_id": "e7-027",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "merit-01",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "InputReader::check_send_signal and LineDiscipline::apply_signal_flush in kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:240-268,509-515 plus Termios::signo_for in termios.rs:141-155 implement _POSIX_VDISABLE-safe ISIG foreground group signaling and NOFLSH-controlled cross-task input flushing."
+    },
+    {
+      "audit_id": "e7-028",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-22",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "PtyWriter::write in kernel/src/pseudofs/dev/tty/pty.rs:47-55 drops bytes beyond the 4096-byte HeapRb with a warn! while Tty::write_at and Tty::poll in kernel/src/pseudofs/dev/tty/mod.rs:97-100,210-215 unconditionally report full writes and IoEvents::OUT."
+    },
+    {
+      "audit_id": "e7-029",
+      "factual_code_accuracy": "inaccurate",
+      "criteria_validity": "invalid_fp_or_inflation",
+      "canonical_root_cause_id": null,
+      "requires_cross_file_evidence": false,
+      "evidence_note": "update_times in kernel/src/syscall/fs/ctl.rs:1178-1183 permitting now_both (NULL or both UTIME_NOW) and omit_both on FS_APPEND_FL while rejecting explicit timestamps with EPERM matches standard Linux utimensat semantics on append-only files."
+    },
+    {
+      "audit_id": "e7-030",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "open-rc-03",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "dummy_stat_fs in kernel/src/pseudofs/fs.rs:13-29,82-84 (also used by MemoryFs::stat in kernel/src/pseudofs/tmp.rs:103-107 and exposed via kernel/src/syscall/fs/stat.rs:521-540) returns hardcoded blocks=100, file_count=0, and fragment_size=0 regardless of actual usage."
+    },
+    {
+      "audit_id": "e7-031",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "borderline",
+      "canonical_root_cause_id": "merit-04",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "should_update_atime_for_access in kernel/src/file/fs.rs:57-102 implements MS_NOATIME/MS_NODIRATIME/MS_STRICTATIME and 24-hour relatime checks to skip redundant cached-metadata writes on File::read (line 339) and sys_getdents64 (ctl.rs:616)."
+    },
+    {
+      "audit_id": "e7-032",
+      "factual_code_accuracy": "partially_accurate",
+      "criteria_validity": "borderline",
+      "canonical_root_cause_id": "merit-01",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "EchoBuffer and InputReader::poll in kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:80-268 implement batched echo, ICRNL/IGNCR, ISIG/NOFLSH signaling, VEOF, and VERASE above Tier-0 baseline, but gate VKILL on ECHOK (line 205) and drop Tabs/UTF-8 bytes (lines 230-233)."
+    },
+    {
+      "audit_id": "e7-033",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-12",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "mount_all in kernel/src/pseudofs/mod.rs:98-102 mounts a plain MemoryFs at /sys and unconditionally symlinks /sys/class/graphics/fb0/device/subsystem to literal \"whatever\" even when axdisplay::has_display() is false (kernel/src/pseudofs/dev/mod.rs:236)."
+    },
+    {
+      "audit_id": "e7-034",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-25",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "InputReader::poll in kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:205-208 wrongly requires term.has_lflag(ECHOK) (defined in kernel/src/pseudofs/dev/tty/terminal/termios.rs:41,54) before clearing line_buf on VKILL."
+    },
+    {
+      "audit_id": "e7-035",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-17",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "LineDiscipline::read in kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:566-569 hits an unimplemented todo!() panic whenever non-canonical VTIME > 0 is configured via Tty::ioctl (kernel/src/pseudofs/dev/tty/mod.rs:115-137)."
+    },
+    {
+      "audit_id": "e7-036",
+      "factual_code_accuracy": "partially_accurate",
+      "criteria_validity": "invalid_fp_or_inflation",
+      "canonical_root_cause_id": null,
+      "requires_cross_file_evidence": true,
+      "evidence_note": "check_remove_target_access in kernel/src/syscall/fs/ctl.rs:503-521 omits sticky-bit (S_ISVTX) enforcement and relies on the unprivileged pathname-keyed INODE_FLAGS map (kernel/src/file/fs.rs:39-55), failing baseline_knowledge.md anti-stub/completeness rules."
+    },
+    {
+      "audit_id": "e7-037",
+      "factual_code_accuracy": "partially_accurate",
+      "criteria_validity": "invalid_fp_or_inflation",
+      "canonical_root_cause_id": null,
+      "requires_cross_file_evidence": true,
+      "evidence_note": "ASYNC_FCNTL_STATE in kernel/src/file/mod.rs:261-361 lacks O_ASYNC/FIOASYNC gating (kernel/src/syscall/fs/ctl.rs:84-91, kernel/src/file/fs.rs:397), never notifies sockets/TTYs, fires SIGIO unconditionally on pipes after F_SETOWN, and prematurely deletes pipe.async_key() when one pipe end closes (line 305)."
+    },
+    {
+      "audit_id": "e7-038",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-05",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "FS_IOC_GETFLAGS/FS_IOC_SETFLAGS in kernel/src/syscall/fs/ctl.rs:92-100 store flags by pathname in INODE_FLAGS (kernel/src/file/fs.rs:39-55), which sys_renameat2 (ctl.rs:1412-1416) and sys_unlinkat (ctl.rs:755) never migrate or clear."
+    },
+    {
+      "audit_id": "e7-039",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "borderline",
+      "canonical_root_cause_id": "open-rc-04",
+      "requires_cross_file_evidence": false,
+      "evidence_note": "sys_ioctl in kernel/src/syscall/fs/ctl.rs:103-124 checks cmd == 9_999_999 solely to suppress the kernel warn! log while still returning Err(AxError::NotATty) to userspace."
+    },
+    {
+      "audit_id": "e7-040",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "invalid_fp_or_inflation",
+      "canonical_root_cause_id": null,
+      "requires_cross_file_evidence": false,
+      "evidence_note": "sys_utimensat in kernel/src/syscall/fs/ctl.rs:1250-1287 is routine POSIX syscall parameter/flag marshaling rather than a Tier-1+ architectural capability per baseline_knowledge.md."
+    },
+    {
+      "audit_id": "e7-041",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-25",
+      "requires_cross_file_evidence": false,
+      "evidence_note": "Termios::is_eol in kernel/src/pseudofs/dev/tty/terminal/termios.rs:129-139 compares ch against VEOL/VEOL2 (defaulting to 0 at lines 56,61) without the special != 0 (_POSIX_VDISABLE) check used in signo_for (lines 149-151), treating NUL bytes as EOL."
+    },
+    {
+      "audit_id": "e7-042",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-18",
+      "requires_cross_file_evidence": false,
+      "evidence_note": "LineDiscipline::drain_input in kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:517-521 sets clear_line_buf without resetting InputReader::{read_range, line_read} in InputReader::poll (lines 148-169), letting buffered read_buf bytes reappear and risking a slice panic at line 159 when line_read is Some."
+    },
+    {
+      "audit_id": "e7-043",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-25",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "InputReader::poll in kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:205-208 couples VKILL line-clearing to term.has_lflag(ECHOK) (kernel/src/pseudofs/dev/tty/terminal/termios.rs:113-115), disabling VKILL whenever ECHOK is cleared."
+    },
+    {
+      "audit_id": "e7-044",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "merit-05",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "sys_renameat2 in kernel/src/syscall/fs/ctl.rs:1304-1446 executes dual-path lookup, validation, two-phase file-cache invalidation, and fanotify/inotify event preparation under NAMESPACE_TRANSACTION (kernel/src/syscall/fs/mod.rs:22) and delivers events after dropping both locks."
+    },
+    {
+      "audit_id": "e7-045",
+      "factual_code_accuracy": "partially_accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "open-rc-01",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "sys_fchownat in kernel/src/syscall/fs/ctl.rs:1024-1030 rejects unprivileged group changes to supplementary groups tracked by proc_data.supplementary_groups() (kernel/src/task/mod.rs:715-720) and rejects gid == -1 when meta.gid != egid."
+    },
+    {
+      "audit_id": "e7-046",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-23",
+      "requires_cross_file_evidence": false,
+      "evidence_note": "Tty::ioctl in kernel/src/pseudofs/dev/tty/mod.rs:138,192 matches TCFLSH with an empty `{}` arm returning Ok(0) without calling drain_input() or validating TCIFLUSH/TCOFLUSH/TCIOFLUSH."
+    },
+    {
+      "audit_id": "e7-047",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-17",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "LineDiscipline::read in kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:566-569 panics the kernel via todo!() when userspace sets c_cc[VTIME] > 0 in non-canonical mode via Tty::ioctl (kernel/src/pseudofs/dev/tty/mod.rs:115-137)."
+    },
+    {
+      "audit_id": "e7-048",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "borderline",
+      "canonical_root_cause_id": "open-rc-05",
+      "requires_cross_file_evidence": false,
+      "evidence_note": "check_link_count_limit in kernel/src/syscall/fs/ctl.rs:531-542 applies a uniform VFS-wide MAX_LINK_COUNT = 1024 (with a comment citing QEMU/LTP EMLINK runtime) rather than per-filesystem link limits."
+    },
+    {
+      "audit_id": "e7-049",
+      "factual_code_accuracy": "partially_accurate",
+      "criteria_validity": "invalid_fp_or_inflation",
+      "canonical_root_cause_id": null,
+      "requires_cross_file_evidence": true,
+      "evidence_note": "update_times in kernel/src/syscall/fs/ctl.rs:1132-1198 is standard syscall permission checking that relies on the unprivileged pathname-keyed INODE_FLAGS map (kernel/src/file/fs.rs:39-55), omits O_PATH fd rejection and ctime updates, and ignores supplementary groups in can_write_file."
+    },
+    {
+      "audit_id": "e7-050",
+      "factual_code_accuracy": "partially_accurate",
+      "criteria_validity": "invalid_fp_or_inflation",
+      "canonical_root_cause_id": null,
+      "requires_cross_file_evidence": true,
+      "evidence_note": "Contrary to the claim of a complete Linux async-IO loop, kernel/src/file/mod.rs:261-361 and kernel/src/syscall/fs/ctl.rs:84-91 ignore O_ASYNC/FIOASYNC, never notify sockets/TTYs, fire SIGIO unconditionally on pipes after F_SETOWN, and delete shared pipe state on single-end close."
+    },
+    {
+      "audit_id": "e7-051",
+      "factual_code_accuracy": "inaccurate",
+      "criteria_validity": "invalid_fp_or_inflation",
+      "canonical_root_cause_id": null,
+      "requires_cross_file_evidence": false,
+      "evidence_note": "Both claims contradict Linux ABI specs: Linux do_readlinkat returns EINVAL when bufsiz <= 0 (matching kernel/src/syscall/fs/ctl.rs:898-900), and Linux readlinkat explicitly permits O_PATH dirfds rather than rejecting them via reject_o_path_metadata_fd."
+    },
+    {
+      "audit_id": "e7-052",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-22",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "SimpleReader::poll in kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:391-401 unconditionally injects '\\r' before '\\n' without checking OPOST/ONLCR (kernel/src/pseudofs/dev/tty/terminal/termios.rs:39) and ignores try_push failures on the 80-byte ring."
+    },
+    {
+      "audit_id": "e7-053",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-17",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "LineDiscipline::read in kernel/src/pseudofs/dev/tty/terminal/ldisc.rs:562-571 panics with todo!() on non-canonical reads when VTIME > 0 after TCSETS/TCSETA/TCSETS2 in kernel/src/pseudofs/dev/tty/mod.rs:115-137."
+    },
+    {
+      "audit_id": "e7-054",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-09",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "sys_getdents64 in kernel/src/syscall/fs/ctl.rs:551-556,593-596 (dispatched directly from kernel/src/syscall/mod.rs:59) executes vec![0; len] with raw user-controlled usize len before validating fd, enabling an immediate kernel allocation panic."
+    },
+    {
+      "audit_id": "e7-055",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "borderline",
+      "canonical_root_cause_id": "open-rc-06",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "While Directory::from_fd returning ENOTDIR and FileLike::from_fd returning EINVAL (kernel/src/file/mod.rs:220-227, kernel/src/file/fs.rs:488-492) match Linux per-syscall rules, File::from_fd (file/fs.rs:410-421) returns BrokenPipe (EPIPE), leaking EPIPE from ftruncate, fallocate, mmap, and F_SETLK."
+    },
+    {
+      "audit_id": "e7-056",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-06",
+      "requires_cross_file_evidence": false,
+      "evidence_note": "sys_chroot in kernel/src/syscall/fs/ctl.rs:179-190 checks neither euid == 0 / CAP_SYS_CHROOT nor check_chdir_access (lines 147-172), allowing any unprivileged user to change the root directory and overwriting current_dir via FsContext::new."
+    },
+    {
+      "audit_id": "e7-057",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-14",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "RANDOM_SOURCE in kernel/src/pseudofs/dev/mod.rs:28-37,92-96 (also used by sys_getrandom in kernel/src/syscall/sys.rs:248-250) seeds SmallRng from the constant b\"0123456789abcdef0123456789abcdef\", producing identical predictable output on every boot."
+    },
+    {
+      "audit_id": "e7-058",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-04",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "sys_ioctl(FIOASYNC) in kernel/src/syscall/fs/ctl.rs:84-91 reads _enabled and discards it returning Ok(0), never toggling async notification state in kernel/src/file/mod.rs:261-361."
+    },
+    {
+      "audit_id": "e7-059",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "borderline",
+      "canonical_root_cause_id": "merit-06",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "SimpleDirOps, DirMapping, and ChainedDirOps in kernel/src/pseudofs/dir.rs:19-94,141-189 provide a clean composable directory abstraction actively used by /proc (kernel/src/pseudofs/proc.rs:1466) and /dev (kernel/src/pseudofs/dev/mod.rs:181-368)."
+    },
+    {
+      "audit_id": "e7-060",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-14",
+      "requires_cross_file_evidence": false,
+      "evidence_note": "/dev/random and /dev/urandom in kernel/src/pseudofs/dev/mod.rs:28-37,92-96,209-226 both read from a non-cryptographic SmallRng seeded with a hardcoded 32-byte constant."
+    },
+    {
+      "audit_id": "e7-061",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "borderline",
+      "canonical_root_cause_id": "open-rc-07",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "Tty::ioctl in kernel/src/pseudofs/dev/tty/mod.rs:115-137 leaves `// TODO: drain output?` and immediately swaps terminal.termios on TCSETSW/TCSETAW/TCSETSW2 and TCSETSF/TCSETAF/TCSETSF2 without draining queued PTY bytes (kernel/src/pseudofs/dev/tty/pty.rs:47-55)."
+    },
+    {
+      "audit_id": "e7-062",
+      "factual_code_accuracy": "partially_accurate",
+      "criteria_validity": "invalid_fp_or_inflation",
+      "canonical_root_cause_id": null,
+      "requires_cross_file_evidence": true,
+      "evidence_note": "create_pty_pair in kernel/src/pseudofs/dev/tty/pty.rs:47-86 is a basic dual-ring-buffer setup (Tier-0 per baseline_knowledge.md) that silently drops writes over 4096 bytes, lacks write-side PollSet backpressure (tty/mod.rs:211), and leaks PTS_TABLE slots and kernel tasks on close (pts.rs:11-31)."
+    },
+    {
+      "audit_id": "e7-063",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "open-rc-03",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "dummy_stat_fs in kernel/src/pseudofs/fs.rs:13-29,82-84 and MemoryFs::stat in kernel/src/pseudofs/tmp.rs:103-107 return hardcoded block_size=512, blocks=100, and file_count=0 instead of actual inode or memory statistics."
+    },
+    {
+      "audit_id": "e7-064",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-03",
+      "requires_cross_file_evidence": false,
+      "evidence_note": "sys_ioctl in kernel/src/syscall/fs/ctl.rs:76-83 reads FIONBIO as u8 and rejects nonzero values other than 1 with InvalidInput (rc-03), while lines 103-124 also suppress the ENOTTY warning log on magic cmd == 9_999_999."
+    },
+    {
+      "audit_id": "e7-065",
+      "factual_code_accuracy": "inaccurate",
+      "criteria_validity": "invalid_fp_or_inflation",
+      "canonical_root_cause_id": null,
+      "requires_cross_file_evidence": false,
+      "evidence_note": "kernel/src/file/fs.rs:410-421 is File::from_fd, not Directory::from_fd; Directory::from_fd at lines 488-492 already returns AxError::NotADirectory (ENOTDIR) for non-directory fds."
+    },
+    {
+      "audit_id": "e7-066",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-22",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "PtyWriter::write in kernel/src/pseudofs/dev/tty/pty.rs:47-55 logs and drops unwritten bytes when the 4096-byte ring fills, while Tty::write_at (kernel/src/pseudofs/dev/tty/mod.rs:97-100) still returns Ok(buf.len())."
+    },
+    {
+      "audit_id": "e7-067",
+      "factual_code_accuracy": "partially_accurate",
+      "criteria_validity": "invalid_fp_or_inflation",
+      "canonical_root_cause_id": null,
+      "requires_cross_file_evidence": true,
+      "evidence_note": "sys_mkdirat in kernel/src/syscall/fs/ctl.rs:192-272 is routine VFS directory creation (not Tier-1+ M1) and omits intermediate check_parent_search_access X_OK checks as well as supplementary group checks in can_write_dir (lines 364-374)."
+    },
+    {
+      "audit_id": "e7-068",
+      "factual_code_accuracy": "inaccurate",
+      "criteria_validity": "invalid_fp_or_inflation",
+      "canonical_root_cause_id": null,
+      "requires_cross_file_evidence": false,
+      "evidence_note": "Full::read_at filling zeros and returning Ok(buf.len()) in kernel/src/pseudofs/dev/mod.rs:121-129 matches exact Linux /dev/full semantics (man 4 full / drivers/char/mem.c read_iter_zero), which returns NUL bytes rather than EOF."
+    },
+    {
+      "audit_id": "e7-069",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-23",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "Tty::ioctl(TIOCNOTTY) in kernel/src/pseudofs/dev/tty/mod.rs:173-189 only calls Session::unset_terminal (vendor/starry-process/src/session.rs:52-60) with an unimplemented TODO for SIGHUP/SIGCONT delivery and without clearing JobControl state or returning ENOTTY on failure."
+    },
+    {
+      "audit_id": "e7-070",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-12",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "mount_all in kernel/src/pseudofs/mod.rs:98-107 mounts a mutable MemoryFs at /sys with a placeholder \"whatever\" fb0 subsystem symlink and static loop0-only queue files disconnected from kernel/src/pseudofs/dev/mod.rs:236-246,337-350."
+    },
+    {
+      "audit_id": "e7-071",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "merit-07",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "DeviceOps and DeviceMmap in kernel/src/pseudofs/device.rs:15-95 cleanly decouple character/block VFS nodes and pollable I/O from None/Physical/ReadOnly/Cache VM mapping backends wired end-to-end in kernel/src/syscall/mm/mmap.rs:566-593, fb.rs:230, and loop.rs:278-284."
+    },
+    {
+      "audit_id": "e7-072",
+      "factual_code_accuracy": "partially_accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-16",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "While sys_openat's add_to_fd redirects normal /dev/tty opens (kernel/src/syscall/fs/fd_ops.rs:508-526), CurrentTty in kernel/src/pseudofs/dev/tty/mod.rs:228-245 panics via unreachable!() on read_at/ioctl and drops writes via Ok(0) when opened through sys_open_by_handle_at (kernel/src/syscall/fs/stat.rs:282-290)."
+    },
+    {
+      "audit_id": "e7-073",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-23",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "Tty::ioctl(TIOCNOTTY) in kernel/src/pseudofs/dev/tty/mod.rs:173-189 omits SIGHUP/SIGCONT delivery to the foreground process group and leaves JobControl::{session, foreground} (kernel/src/pseudofs/dev/tty/terminal/job.rs:44-83) uncleared."
+    },
+    {
+      "audit_id": "e7-074",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "borderline",
+      "canonical_root_cause_id": "merit-03",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "with_fs in kernel/src/file/fs.rs:104-117 clones the process FsContext snapshot (vendor/axfs/src/highlevel/fs.rs:41-75) and releases FS_CONTEXT before blocking path traversal, offering a modest multithreaded locking improvement."
+    },
+    {
+      "audit_id": "e7-075",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "merit-05",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "sys_unlinkat in kernel/src/syscall/fs/ctl.rs:709-804 serializes lookup, two-phase cache invalidation, and fanotify/inotify event preparation under NAMESPACE_TRANSACTION (kernel/src/syscall/fs/mod.rs:22), handles NotFound-on-MS_RDONLY parent fallback to EROFS, and delivers events after unlock."
+    },
+    {
+      "audit_id": "e7-076",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-01",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "handle_syscall in kernel/src/syscall/mod.rs:862 calls sys_dummy_fd in kernel/src/syscall/fs/io.rs:54-62, which branches on current().name().starts_with(\"qemu-\") to return Unsupported for QEMU while returning fake DummyFd descriptors to all other tasks."
+    },
+    {
+      "audit_id": "e7-077",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-22",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "Tty::write_at in kernel/src/pseudofs/dev/tty/mod.rs:97-100 unconditionally returns Ok(buf.len()) even when PtyWriter::write (kernel/src/pseudofs/dev/tty/pty.rs:47-55) silently discards bytes exceeding the 4096-byte ring buffer."
+    },
+    {
+      "audit_id": "e7-078",
+      "factual_code_accuracy": "partially_accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "open-rc-08",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "Device::set_len in kernel/src/pseudofs/device.rs:137-144 ignores _len and returns Ok(()) whenever write_at(b\"\", 0) succeeds, causing sys_truncate and sys_ftruncate (kernel/src/syscall/fs/io.rs:264-268,290-293) on writable character/block devices to falsely return 0 instead of EINVAL."
+    },
+    {
+      "audit_id": "e7-079",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-07",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "sys_mknodat in kernel/src/syscall/fs/ctl.rs:334-357 creates S_IFCHR/S_IFBLK nodes as ordinary NodeType::RegularFile and stores (mode, rdev) in pathname-keyed SPECIAL_NODES (kernel/src/file/fs.rs:38-46), leaving open and File::stat (file/fs.rs:369-371) bound to an empty regular file."
+    },
+    {
+      "audit_id": "e7-080",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-05",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "INODE_FLAGS in kernel/src/file/fs.rs:39,48-55 inserts flags by pathname string and has no removal or rename update anywhere in kernel/src/syscall/fs/ctl.rs:728-780,1412-1416, leaking stale flags onto recreated paths."
+    },
+    {
+      "audit_id": "e7-081",
+      "factual_code_accuracy": "partially_accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "rc-15",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "builder in kernel/src/pseudofs/dev/mod.rs:160-178,316-327 unconditionally exposes /dev/vda../dev/vdd backed by BlockDiskStub returning NoSuchDevice on all reads/writes, while sys_mount (kernel/src/syscall/fs/mount.rs:123-134,270-310) bypasses those VFS nodes via string parsing."
+    },
+    {
+      "audit_id": "e7-082",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "borderline",
+      "canonical_root_cause_id": "open-rc-09",
+      "requires_cross_file_evidence": true,
+      "evidence_note": "metadata_to_kstat in kernel/src/file/fs.rs:221 sets btime: metadata.ctime while From<Kstat> for statx in kernel/src/file/mod.rs:129,161 unconditionally sets STATX_BTIME in stx_mask, reporting ctime as creation time."
+    },
+    {
+      "audit_id": "e7-083",
+      "factual_code_accuracy": "accurate",
+      "criteria_validity": "valid",
+      "canonical_root_cause_id": "open-rc-10",
+      "requires_cross_file_evidence": false,
+      "evidence_note": "CpuDmaLatency in kernel/src/pseudofs/dev/mod.rs:140-158,306-314 always returns InvalidInput on read_at, discards arbitrary writes in write_at returning Ok(buf.len()) without PM QoS state or s32 validation, and omits NodeFlags::STREAM."
+    }
+  ]
+}

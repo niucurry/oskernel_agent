@@ -137,7 +137,7 @@ class RecordingProxy:
                 with proxy._lock:
                     proxy._seq += 1
                     seq = proxy._seq
-                label = proxy.label
+                label = self.headers.get("X-Request-Label") or proxy.label
                 try:
                     payload = json.loads(body)
                 except ValueError:

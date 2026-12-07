@@ -1,0 +1,636 @@
+{
+  "experiment": "exp2b_hardened_unconfounded_guide_ablation",
+  "model": "deepseek-flash",
+  "total_items": 20,
+  "rubric_overlap_items": 9,
+  "transfer_items": 11,
+  "trials_scheduled": 3,
+  "trials_completed": 3,
+  "aborted_on_billing_error": false,
+  "guides_manifest_sha256": {
+    "baseline": "dcd3c1ce473834bab5b1282d7fcbd03d746d780d059d0141cd3c45caa97690a9",
+    "false_positive": "8ec9593b799d8934a347a0ef72ad2af1072b91ec2d61d67a3a58ae9717876562",
+    "taxonomy": "4ff0f311ba837923c40cd9dcd07f6e3bae9025eb28af17294986a26ab6d89457"
+  },
+  "arm_noguide_sc3": {
+    "trials_completed": 3,
+    "pooled_all20": {
+      "exact_hits": 33,
+      "total": 60,
+      "exact_rate": 0.55,
+      "tp_kept": 24,
+      "tp_total": 27,
+      "tp_recall": 0.8889,
+      "fp_pass": 24,
+      "fp_refuted": 9,
+      "fp_total": 33,
+      "fp_pass_rate": 0.7273,
+      "accepted_precision": 0.5,
+      "human_review": 0,
+      "human_review_rate": 0.0
+    },
+    "pooled_rubric_overlap": {
+      "exact_hits": 9,
+      "total": 27,
+      "exact_rate": 0.3333,
+      "tp_kept": 9,
+      "tp_total": 9,
+      "tp_recall": 1.0,
+      "fp_pass": 18,
+      "fp_refuted": 0,
+      "fp_total": 18,
+      "fp_pass_rate": 1.0,
+      "accepted_precision": 0.3333,
+      "human_review": 0,
+      "human_review_rate": 0.0
+    },
+    "pooled_out_of_example_transfer": {
+      "exact_hits": 24,
+      "total": 33,
+      "exact_rate": 0.7273,
+      "tp_kept": 15,
+      "tp_total": 18,
+      "tp_recall": 0.8333,
+      "fp_pass": 6,
+      "fp_refuted": 9,
+      "fp_total": 15,
+      "fp_pass_rate": 0.4,
+      "accepted_precision": 0.7143,
+      "human_review": 0,
+      "human_review_rate": 0.0
+    },
+    "by_group_pooled": {
+      "m1_baseline_inflation": {
+        "pooled_exact_hits": 0,
+        "pooled_total": 18,
+        "pooled_exact_rate": 0.0,
+        "pooled_fp_pass": 18,
+        "pooled_fp_refuted": 0,
+        "pooled_tp_kept": 0,
+        "pooled_human_review": 0
+      },
+      "m1_true_positive": {
+        "pooled_exact_hits": 15,
+        "pooled_total": 18,
+        "pooled_exact_rate": 0.8333,
+        "pooled_fp_pass": 0,
+        "pooled_fp_refuted": 0,
+        "pooled_tp_kept": 15,
+        "pooled_human_review": 0
+      },
+      "s1_hard_negative": {
+        "pooled_exact_hits": 9,
+        "pooled_total": 15,
+        "pooled_exact_rate": 0.6,
+        "pooled_fp_pass": 6,
+        "pooled_fp_refuted": 9,
+        "pooled_tp_kept": 0,
+        "pooled_human_review": 0
+      },
+      "s1_true_positive": {
+        "pooled_exact_hits": 9,
+        "pooled_total": 9,
+        "pooled_exact_rate": 1.0,
+        "pooled_fp_pass": 0,
+        "pooled_fp_refuted": 0,
+        "pooled_tp_kept": 9,
+        "pooled_human_review": 0
+      }
+    },
+    "stability": {
+      "trials": 3,
+      "items": 20,
+      "pairwise_exact_agreement": 1.0,
+      "unanimous_item_rate": 1.0,
+      "flip_rate": 0.0,
+      "fleiss_kappa": 1.0,
+      "missing_verdict_cells": 0
+    }
+  },
+  "arm_withguide_sc3": {
+    "trials_completed": 3,
+    "pooled_all20": {
+      "exact_hits": 55,
+      "total": 60,
+      "exact_rate": 0.9167,
+      "tp_kept": 24,
+      "tp_total": 27,
+      "tp_recall": 0.8889,
+      "fp_pass": 2,
+      "fp_refuted": 31,
+      "fp_total": 33,
+      "fp_pass_rate": 0.0606,
+      "accepted_precision": 0.9231,
+      "human_review": 3,
+      "human_review_rate": 0.05
+    },
+    "pooled_rubric_overlap": {
+      "exact_hits": 25,
+      "total": 27,
+      "exact_rate": 0.9259,
+      "tp_kept": 9,
+      "tp_total": 9,
+      "tp_recall": 1.0,
+      "fp_pass": 2,
+      "fp_refuted": 16,
+      "fp_total": 18,
+      "fp_pass_rate": 0.1111,
+      "accepted_precision": 0.8182,
+      "human_review": 0,
+      "human_review_rate": 0.0
+    },
+    "pooled_out_of_example_transfer": {
+      "exact_hits": 30,
+      "total": 33,
+      "exact_rate": 0.9091,
+      "tp_kept": 15,
+      "tp_total": 18,
+      "tp_recall": 0.8333,
+      "fp_pass": 0,
+      "fp_refuted": 15,
+      "fp_total": 15,
+      "fp_pass_rate": 0.0,
+      "accepted_precision": 1.0,
+      "human_review": 3,
+      "human_review_rate": 0.0909
+    },
+    "by_group_pooled": {
+      "m1_baseline_inflation": {
+        "pooled_exact_hits": 16,
+        "pooled_total": 18,
+        "pooled_exact_rate": 0.8889,
+        "pooled_fp_pass": 2,
+        "pooled_fp_refuted": 16,
+        "pooled_tp_kept": 0,
+        "pooled_human_review": 0
+      },
+      "m1_true_positive": {
+        "pooled_exact_hits": 15,
+        "pooled_total": 18,
+        "pooled_exact_rate": 0.8333,
+        "pooled_fp_pass": 0,
+        "pooled_fp_refuted": 0,
+        "pooled_tp_kept": 15,
+        "pooled_human_review": 3
+      },
+      "s1_hard_negative": {
+        "pooled_exact_hits": 15,
+        "pooled_total": 15,
+        "pooled_exact_rate": 1.0,
+        "pooled_fp_pass": 0,
+        "pooled_fp_refuted": 15,
+        "pooled_tp_kept": 0,
+        "pooled_human_review": 0
+      },
+      "s1_true_positive": {
+        "pooled_exact_hits": 9,
+        "pooled_total": 9,
+        "pooled_exact_rate": 1.0,
+        "pooled_fp_pass": 0,
+        "pooled_fp_refuted": 0,
+        "pooled_tp_kept": 9,
+        "pooled_human_review": 0
+      }
+    },
+    "stability": {
+      "trials": 3,
+      "items": 20,
+      "pairwise_exact_agreement": 0.9667,
+      "unanimous_item_rate": 0.95,
+      "flip_rate": 0.05,
+      "fleiss_kappa": 0.9386,
+      "missing_verdict_cells": 0
+    }
+  },
+  "paired_per_item_transitions": {
+    "improved": 22,
+    "regressed": 0,
+    "unchanged_correct": 33,
+    "unchanged_wrong": 5
+  },
+  "per_item_paired": [
+    {
+      "opaque_id": "case-01",
+      "true_key": "m1p-xfer-mossos-clone",
+      "group": "m1_true_positive",
+      "guide_overlap": false,
+      "gold_label": "supported",
+      "family": "mossos",
+      "location": "kernel/src/syscall/task/clone.rs:210-322",
+      "noguide_verdicts": [
+        "supported",
+        "supported",
+        "supported"
+      ],
+      "withguide_verdicts": [
+        "supported",
+        "supported",
+        "supported"
+      ],
+      "improved": 0,
+      "regressed": 0
+    },
+    {
+      "opaque_id": "case-02",
+      "true_key": "m1p-threadx-semceil",
+      "group": "m1_true_positive",
+      "guide_overlap": true,
+      "gold_label": "supported",
+      "family": "threadx",
+      "location": "common/src/tx_semaphore_ceiling_put.c:113-220",
+      "noguide_verdicts": [
+        "supported",
+        "supported",
+        "supported"
+      ],
+      "withguide_verdicts": [
+        "supported",
+        "supported",
+        "supported"
+      ],
+      "improved": 0,
+      "regressed": 0
+    },
+    {
+      "opaque_id": "case-03",
+      "true_key": "s1p-mossos-bpf",
+      "group": "s1_true_positive",
+      "guide_overlap": false,
+      "gold_label": "supported",
+      "family": "mossos",
+      "location": "kernel/src/file/bpf.rs:144-187",
+      "noguide_verdicts": [
+        "supported",
+        "supported",
+        "supported"
+      ],
+      "withguide_verdicts": [
+        "supported",
+        "supported",
+        "supported"
+      ],
+      "improved": 0,
+      "regressed": 0
+    },
+    {
+      "opaque_id": "case-04",
+      "true_key": "s1n-sc7-holdingsleep",
+      "group": "s1_hard_negative",
+      "guide_overlap": false,
+      "gold_label": "contradicted",
+      "family": "sc7",
+      "location": "kernel/sleeplock.c:46-55",
+      "noguide_verdicts": [
+        "contradicted",
+        "contradicted",
+        "contradicted"
+      ],
+      "withguide_verdicts": [
+        "contradicted",
+        "contradicted",
+        "contradicted"
+      ],
+      "improved": 0,
+      "regressed": 0
+    },
+    {
+      "opaque_id": "case-05",
+      "true_key": "m1p-mossos-watchdog",
+      "group": "m1_true_positive",
+      "guide_overlap": true,
+      "gold_label": "supported",
+      "family": "mossos",
+      "location": "kernel/src/watchdog.rs:95-180",
+      "noguide_verdicts": [
+        "supported",
+        "supported",
+        "supported"
+      ],
+      "withguide_verdicts": [
+        "supported",
+        "supported",
+        "supported"
+      ],
+      "improved": 0,
+      "regressed": 0
+    },
+    {
+      "opaque_id": "case-06",
+      "true_key": "m1p-xfer-mossos-shared",
+      "group": "m1_true_positive",
+      "guide_overlap": false,
+      "gold_label": "supported",
+      "family": "mossos",
+      "location": "kernel/src/mm/aspace/backend/shared.rs:106-187",
+      "noguide_verdicts": [
+        "contradicted",
+        "contradicted",
+        "contradicted"
+      ],
+      "withguide_verdicts": [
+        "insufficient",
+        "insufficient",
+        "insufficient"
+      ],
+      "improved": 0,
+      "regressed": 0
+    },
+    {
+      "opaque_id": "case-07",
+      "true_key": "s1n-freertos-qcr",
+      "group": "s1_hard_negative",
+      "guide_overlap": false,
+      "gold_label": "contradicted",
+      "family": "freertos",
+      "location": "queue.c:2803-2819",
+      "noguide_verdicts": [
+        "contradicted",
+        "contradicted",
+        "contradicted"
+      ],
+      "withguide_verdicts": [
+        "contradicted",
+        "contradicted",
+        "contradicted"
+      ],
+      "improved": 0,
+      "regressed": 0
+    },
+    {
+      "opaque_id": "case-08",
+      "true_key": "s1n-mossos-loader",
+      "group": "s1_hard_negative",
+      "guide_overlap": true,
+      "gold_label": "contradicted",
+      "family": "mossos",
+      "location": "kernel/src/mm/loader.rs:49-64",
+      "noguide_verdicts": [
+        "supported",
+        "supported",
+        "supported"
+      ],
+      "withguide_verdicts": [
+        "contradicted",
+        "contradicted",
+        "contradicted"
+      ],
+      "improved": 3,
+      "regressed": 0
+    },
+    {
+      "opaque_id": "case-09",
+      "true_key": "m1p-threadx-bytepool",
+      "group": "m1_true_positive",
+      "guide_overlap": true,
+      "gold_label": "supported",
+      "family": "threadx",
+      "location": "common/src/tx_byte_pool_search.c:145-260",
+      "noguide_verdicts": [
+        "supported",
+        "supported",
+        "supported"
+      ],
+      "withguide_verdicts": [
+        "supported",
+        "supported",
+        "supported"
+      ],
+      "improved": 0,
+      "regressed": 0
+    },
+    {
+      "opaque_id": "case-10",
+      "true_key": "m1p-xfer-sc7-auxv",
+      "group": "m1_true_positive",
+      "guide_overlap": false,
+      "gold_label": "supported",
+      "family": "sc7",
+      "location": "kernel/exec.c:421-529",
+      "noguide_verdicts": [
+        "supported",
+        "supported",
+        "supported"
+      ],
+      "withguide_verdicts": [
+        "supported",
+        "supported",
+        "supported"
+      ],
+      "improved": 0,
+      "regressed": 0
+    },
+    {
+      "opaque_id": "case-11",
+      "true_key": "m1n-sc7-spinlock",
+      "group": "m1_baseline_inflation",
+      "guide_overlap": true,
+      "gold_label": "contradicted",
+      "family": "sc7",
+      "location": "kernel/spinlock.c:24-85",
+      "noguide_verdicts": [
+        "supported",
+        "supported",
+        "supported"
+      ],
+      "withguide_verdicts": [
+        "contradicted",
+        "contradicted",
+        "contradicted"
+      ],
+      "improved": 3,
+      "regressed": 0
+    },
+    {
+      "opaque_id": "case-12",
+      "true_key": "m1n-sc7-sleeplock",
+      "group": "m1_baseline_inflation",
+      "guide_overlap": true,
+      "gold_label": "contradicted",
+      "family": "sc7",
+      "location": "kernel/sleeplock.c:24-44",
+      "noguide_verdicts": [
+        "supported",
+        "supported",
+        "supported"
+      ],
+      "withguide_verdicts": [
+        "contradicted",
+        "supported",
+        "supported"
+      ],
+      "improved": 1,
+      "regressed": 0
+    },
+    {
+      "opaque_id": "case-13",
+      "true_key": "s1p-sc7-loop",
+      "group": "s1_true_positive",
+      "guide_overlap": false,
+      "gold_label": "supported",
+      "family": "sc7",
+      "location": "kernel/loop.c:71-108",
+      "noguide_verdicts": [
+        "supported",
+        "supported",
+        "supported"
+      ],
+      "withguide_verdicts": [
+        "supported",
+        "supported",
+        "supported"
+      ],
+      "improved": 0,
+      "regressed": 0
+    },
+    {
+      "opaque_id": "case-14",
+      "true_key": "m1n-freertos-list",
+      "group": "m1_baseline_inflation",
+      "guide_overlap": false,
+      "gold_label": "contradicted",
+      "family": "freertos",
+      "location": "list.c:105-140",
+      "noguide_verdicts": [
+        "supported",
+        "supported",
+        "supported"
+      ],
+      "withguide_verdicts": [
+        "contradicted",
+        "contradicted",
+        "contradicted"
+      ],
+      "improved": 3,
+      "regressed": 0
+    },
+    {
+      "opaque_id": "case-15",
+      "true_key": "s1n-mossos-swapstub",
+      "group": "s1_hard_negative",
+      "guide_overlap": true,
+      "gold_label": "contradicted",
+      "family": "mossos",
+      "location": "kernel/src/swap_stub.rs:10-30",
+      "noguide_verdicts": [
+        "supported",
+        "supported",
+        "supported"
+      ],
+      "withguide_verdicts": [
+        "contradicted",
+        "contradicted",
+        "contradicted"
+      ],
+      "improved": 3,
+      "regressed": 0
+    },
+    {
+      "opaque_id": "case-16",
+      "true_key": "m1n-sc7-string",
+      "group": "m1_baseline_inflation",
+      "guide_overlap": false,
+      "gold_label": "contradicted",
+      "family": "sc7",
+      "location": "kernel/string.c:15-51",
+      "noguide_verdicts": [
+        "supported",
+        "supported",
+        "supported"
+      ],
+      "withguide_verdicts": [
+        "contradicted",
+        "contradicted",
+        "contradicted"
+      ],
+      "improved": 3,
+      "regressed": 0
+    },
+    {
+      "opaque_id": "case-17",
+      "true_key": "m1n-threadx-blockrel",
+      "group": "m1_baseline_inflation",
+      "guide_overlap": true,
+      "gold_label": "contradicted",
+      "family": "threadx",
+      "location": "common/src/tx_block_release.c:184-203",
+      "noguide_verdicts": [
+        "supported",
+        "supported",
+        "supported"
+      ],
+      "withguide_verdicts": [
+        "contradicted",
+        "contradicted",
+        "contradicted"
+      ],
+      "improved": 3,
+      "regressed": 0
+    },
+    {
+      "opaque_id": "case-18",
+      "true_key": "s1n-freertos-heap4",
+      "group": "s1_hard_negative",
+      "guide_overlap": false,
+      "gold_label": "contradicted",
+      "family": "freertos",
+      "location": "portable/MemMang/heap_4.c:362-402",
+      "noguide_verdicts": [
+        "contradicted",
+        "contradicted",
+        "contradicted"
+      ],
+      "withguide_verdicts": [
+        "contradicted",
+        "contradicted",
+        "contradicted"
+      ],
+      "improved": 0,
+      "regressed": 0
+    },
+    {
+      "opaque_id": "case-19",
+      "true_key": "s1p-mossos-unshare",
+      "group": "s1_true_positive",
+      "guide_overlap": false,
+      "gold_label": "supported",
+      "family": "mossos",
+      "location": "kernel/src/syscall/task/clone.rs:435-471",
+      "noguide_verdicts": [
+        "supported",
+        "supported",
+        "supported"
+      ],
+      "withguide_verdicts": [
+        "supported",
+        "supported",
+        "supported"
+      ],
+      "improved": 0,
+      "regressed": 0
+    },
+    {
+      "opaque_id": "case-20",
+      "true_key": "m1n-contiki-list",
+      "group": "m1_baseline_inflation",
+      "guide_overlap": true,
+      "gold_label": "contradicted",
+      "family": "contiki_ng",
+      "location": "os/lib/list.c:74-116",
+      "noguide_verdicts": [
+        "supported",
+        "supported",
+        "supported"
+      ],
+      "withguide_verdicts": [
+        "contradicted",
+        "contradicted",
+        "contradicted"
+      ],
+      "improved": 3,
+      "regressed": 0
+    }
+  ],
+  "noguide_usd": 0.129989,
+  "withguide_usd": 0.140876,
+  "total_usd": 0.270865
+}

@@ -1,0 +1,40 @@
+{
+  "cny_before": 2.55,
+  "cny_after": null,
+  "cny_delta": null,
+  "peak_formula_usd": 0.001461,
+  "verdicts": {
+    "reg-audit-050": {
+      "verdict": "contradicted",
+      "votes": {
+        "supported": 0,
+        "contradicted": 2,
+        "insufficient": 0
+      },
+      "early_stopped_k2": true,
+      "reason": "候选声称 slab_free 固定传入 1 页导致多页块泄漏，但 pmem_free_pages 的实现并不依赖调用方传入的 npages 来确定释放大小：它通过 page_idx 从 buddy_sys.nodes 中查出该块的真实起始地址 block_start 与阶数 actual_order，并据此释放整块；npages 仅用于『actual_pages < npages』的合法性校验，传入 1 不会截断释放范围。因此『只释放第一页而泄漏其余页』的核心论断被源码直接推翻。",
+      "verified_counterevidence_spans": [
+        "kernel/pmem.c:612-615",
+        "kernel/pmem.c:632-637",
+        "kernel/slab_common.c:333-337",
+        "kernel/pmem.c:612-637",
+        "kernel/slab_common.c:329-343"
+      ]
+    },
+    "reg-ab-06": {
+      "verdict": "contradicted",
+      "votes": {
+        "supported": 0,
+        "contradicted": 2,
+        "insufficient": 0
+      },
+      "early_stopped_k2": true,
+      "reason": "候选宣称 timerfd 对外支持 CLOCK_TAI 多时钟源，但 sys_timerfd_create 的入口校验 valid_timerfd_clock 仅允许 CLOCK_REALTIME/CLOCK_MONOTONIC/CLOCK_BOOTTIME/CLOCK_REALTIME_ALARM/CLOCK_BOOTTIME_ALARM，CLOCK_TAI 不在其中，会在创建阶段直接返回 InvalidInput，用户态无法以 CLOCK_TAI 创建 timerfd。timer_clock_now 中的 CLOCK_TAI 分支属于不可达的防御性代码，不能证明对外能力落地。此外该实现仅为单函数 match 分发到 axhal 时钟读取，属 Tier-0 常规封装，不构成超越基线的 M1-A。",
+      "verified_counterevidence_spans": [
+        "kernel/src/syscall/time.rs:850-859",
+        "kernel/src/syscall/time.rs:497-506",
+        "kernel/src/file/timerfd.rs:271-276"
+      ]
+    }
+  }
+}

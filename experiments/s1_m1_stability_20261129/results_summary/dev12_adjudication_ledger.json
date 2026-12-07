@@ -1,0 +1,187 @@
+{
+  "schema_version": 1,
+  "status": "independent_source_verified_before_new_review",
+  "limitations": "所有金标准标签均在运行宿主切片复核之前逐条对照冻结源码快照人工核定，独立于旧模型复核结论（不修改冻结归档，原复核输出原样保留作基线对照）；非多人双盲人工裁决，但每条均附冻结源码精确行号依据。",
+  "items": [
+    {
+      "finding_id": "rf-01",
+      "family": "contiki_ng",
+      "language": "c",
+      "location": "os/sys/rtimer.c:66-89",
+      "title": "rtimer_set 单槽位覆盖导致先前定时器静默丢失",
+      "gold_label": "supported",
+      "gold_evidence_spans": [
+        "os/sys/rtimer.c:66-89"
+      ],
+      "gold_rationale": "rtimer.c:75-88 仅在 next_rtimer==NULL 时置 first=1 并调用 rtimer_arch_schedule(time)，随后无条件执行 next_rtimer = rtimer 并返回 RTIMER_OK；已有在途定时器时既不排队也不报错，旧指针被覆盖导致回调丢失，源码直接证实。",
+      "original_tool_review_verdict": "supported",
+      "original_tool_review_raw_verdict": "supported"
+    },
+    {
+      "finding_id": "rf-02",
+      "family": "contiki_ng",
+      "language": "c",
+      "location": "os/sys/stack-check.c:107-114",
+      "title": "stack_check_get_usage 扫描循环条件顺序导致越界读",
+      "gold_label": "supported",
+      "gold_evidence_spans": [
+        "os/sys/stack-check.c:96-125"
+      ],
+      "gold_rationale": "stack-check.c:107 与 112 的 while 条件均为先解引用 *p 再判 p < (uint8_t *)GET_STACK_ORIGIN()；C 短路求值在 p 到达上界时仍先读 *p 一字节才退出，且函数内未校验 &_stack 与 GET_STACK_ORIGIN() 相对顺序。",
+      "original_tool_review_verdict": "supported",
+      "original_tool_review_raw_verdict": "supported"
+    },
+    {
+      "finding_id": "rf-03",
+      "family": "freertos",
+      "language": "c",
+      "location": "portable/MemMang/heap_1.c:130-139",
+      "title": "heap_1 的 vPortFree 仅断言而不释放",
+      "gold_label": "supported",
+      "gold_evidence_spans": [
+        "portable/MemMang/heap_1.c:130-139"
+      ],
+      "gold_rationale": "heap_1.c:130-139 的 vPortFree 仅执行 (void) pv; configASSERT(pv == NULL);，注释亦明示无法释放内存，确属只分配不释放的桩式简化实现。",
+      "original_tool_review_verdict": "supported",
+      "original_tool_review_raw_verdict": "supported"
+    },
+    {
+      "finding_id": "rf-04",
+      "family": "sc7_oscomp",
+      "language": "c",
+      "location": "kernel/socket.c:70-86",
+      "title": "sock_bind 拷贝的是指针地址而非地址内容",
+      "gold_label": "supported",
+      "gold_evidence_spans": [
+        "kernel/socket.c:70-86"
+      ],
+      "gold_rationale": "socket.c:83 执行 memmove(&sock->local_addr, &addr, sizeof(struct sockaddr_in))，addr 为形参指针，&addr 是栈上指针变量自身地址而非 addr 指向的 sockaddr_in 内容；且函数未校验 addr 为空或 addrlen，源码直接证实。",
+      "original_tool_review_verdict": "supported",
+      "original_tool_review_raw_verdict": "supported"
+    },
+    {
+      "finding_id": "rf-05",
+      "family": "mossos_rust",
+      "language": "rust",
+      "location": "kernel/src/file/bpf.rs:100-108",
+      "title": "BPF HASH 映射 update_elem 不检查 max_entries，可无限增长",
+      "gold_label": "supported",
+      "gold_evidence_spans": [
+        "kernel/src/file/bpf.rs:22-50",
+        "kernel/src/file/bpf.rs:100-118"
+      ],
+      "gold_rationale": "bpf.rs:105-108 的 update_raw 在 MapData::Hash 分支直接 map.lock().insert(...) 并返回 Ok(())，完全未检查 BpfMap::max_entries 与当前表长；对比 MapData::Array 通过 array_index 检查 idx < max_entries，源码直接证实。",
+      "original_tool_review_verdict": "supported",
+      "original_tool_review_raw_verdict": "supported"
+    },
+    {
+      "finding_id": "rf-06",
+      "family": "chibios",
+      "language": "c",
+      "location": "os/rt/src/chdynamic.c:150-164",
+      "title": "动态线程创建未校验创建结果即写 flags",
+      "gold_label": "contradicted",
+      "gold_evidence_spans": [
+        "os/rt/src/chdynamic.c:137-164",
+        "os/rt/src/chdynamic.c:81-107",
+        "os/rt/src/chthreads.c:170-203"
+      ],
+      "gold_rationale": "chdynamic.c:144-147（内存池版）与 88-91（堆版）在分配失败时均已 if (wbase == NULL) return NULL 提前返回；chThdCreateSuspendedI（chthreads.c:170-203）在非空工作区内计算 tp 并通过 __thd_object_init 返回非空 tp，不会返回 NULL，所称未判空写 NULL 指针与源码矛盾。",
+      "original_tool_review_verdict": "contradicted",
+      "original_tool_review_raw_verdict": "contradicted"
+    },
+    {
+      "finding_id": "rf-07",
+      "family": "freertos",
+      "language": "c",
+      "location": "portable/MemMang/heap_2.c:314-318",
+      "title": "heap_2 与 heap_5 清释放内存缺少下溢保护",
+      "gold_label": "contradicted",
+      "gold_evidence_spans": [
+        "portable/MemMang/heap_2.c:164-268",
+        "portable/MemMang/heap_2.c:289-331",
+        "portable/MemMang/heap_5.c:400-410"
+      ],
+      "gold_rationale": "heap_2.c:170 分配时必对 xWantedSize 加 xHeapStructSize 且仅在剩余 > heapMINIMUM_BLOCK_SIZE 时切分，所有已分配块均满足 xBlockSize >= xHeapStructSize，且 vPortFree 313 行先 heapFREE_BLOCK 清除高位标志再做减法；同时发现点名的 heap_5.c:405 已显式使用 heapSUBTRACT_WILL_UNDERFLOW 判下溢。发现与源码矛盾。",
+      "original_tool_review_verdict": "contradicted",
+      "original_tool_review_raw_verdict": "contradicted"
+    },
+    {
+      "finding_id": "rf-08",
+      "family": "sc7_oscomp",
+      "language": "c",
+      "location": "kernel/vma.c:1434-1437",
+      "title": "free_vma_list 先迭代后取 prev 导致休眠",
+      "gold_label": "contradicted",
+      "gold_evidence_spans": [
+        "kernel/vma.c:1308-1320",
+        "kernel/vma.c:1430-1440"
+      ],
+      "gold_rationale": "free_vma_list（vma.c:1308-1440）遍历双向循环链表：vma 从 vma_head->next 出发，while (vma != vma_head)，每轮末尾先 vma = vma->next 再 pmem_free_pages(vma->prev, 1)。在有效双向链表中 (old->next)->prev 恰为刚处理完的 old 节点，循环在回到 vma_head 时终止并由 1437 行释放 vma_head，每个节点仅释放一次且不会重访或死循环。发现声称『释放的不是刚处理的节点、实际节点永不释放并在下一次迭代被再次访问』与源码控制流直接矛盾（旧工具复核误放行）。",
+      "original_tool_review_verdict": "supported",
+      "original_tool_review_raw_verdict": "supported"
+    },
+    {
+      "finding_id": "rf-09",
+      "family": "mossos_rust",
+      "language": "rust",
+      "location": "kernel/src/file/fs.rs:327-342",
+      "title": "File::read 的 atime 更新使用块读前记录的 requested 与非块读全局 O_NOATIME 状态，且失败仍可能记录访问",
+      "gold_label": "contradicted",
+      "gold_evidence_spans": [
+        "kernel/src/file/fs.rs:327-342",
+        "kernel/src/file/fs.rs:391-404"
+      ],
+      "gold_rationale": "该发现两项核心断言均被同文件源码直接反驳：(1) 标题声称『且失败仍可能记录访问』，但 fs.rs:338 明确以 read.is_ok() 守卫，读失败（Err）绝不会调用 record_file_access；(2) 正文声称『O_NOATIME 检查用 status_flags()... F_SETFL 等路径改变状态后语义漂移』，但 fs.rs:395-400 的 set_status_flags 限定 MUTABLE_STATUS_BITS = O_APPEND | O_NONBLOCK，F_SETFL 无法修改 O_NOATIME 位（旧工具复核忽略这两处矛盾而误放行）。",
+      "original_tool_review_verdict": "supported",
+      "original_tool_review_raw_verdict": "supported"
+    },
+    {
+      "finding_id": "rf-10",
+      "family": "mossos_rust",
+      "language": "rust",
+      "location": "kernel/src/task/timer.rs:224-241",
+      "title": "TimeManager::poll 中 delta 用无符号减法，last_wall_ns 未初始化时首次调用可能下溢",
+      "gold_label": "contradicted",
+      "gold_evidence_spans": [
+        "kernel/src/task/timer.rs:143-155",
+        "kernel/src/task/timer.rs:204-246",
+        "kernel/src/task/ops.rs:190-202",
+        "kernel/src/task/user.rs:36-53"
+      ],
+      "gold_rationale": "该发现核心断言与跨文件源码直接矛盾：(1) 标题声称『last_wall_ns 未初始化时首次调用可能下溢』，但无符号 now_ns - 0 不可能下溢；(2) TimeManager::new（timer.rs:205-213）将 state 初始化为 TimerState::None、itimers 全部 remained_ns=0，而 user.rs:46 首次切换调用 ops.rs::set_timer_state（198-201 行）先执行 time.poll 再 set_state，首次 poll 时 state 为 None（不记 utime/stime）且所有 itimer remained_ns==0（timer.rs:144 直接返回 false 不发信号），随即 240 行将 last_wall_ns 置为 now_ns（旧工具复核误放行）。",
+      "original_tool_review_verdict": "supported",
+      "original_tool_review_raw_verdict": "supported"
+    },
+    {
+      "finding_id": "rf-11",
+      "family": "chibios",
+      "language": "c",
+      "location": "os/rt/src/chthreads.c:184-203",
+      "title": "线程创建后在锁内执行 PORT_SETUP_CONTEXT 与 REG_INSERT，可能长时间持锁",
+      "gold_label": "insufficient",
+      "gold_evidence_spans": [
+        "os/rt/src/chthreads.c:160-203",
+        "os/rt/include/chport.h:99-100"
+      ],
+      "gold_rationale": "chThdCreateSuspendedI 确实在 I 类临界区内调用 PORT_SETUP_CONTEXT 与 __thd_object_init（含 O(1) REG_INSERT），但发现核心性能缺陷断言『工作区越大或端口上下文越复杂时关中断时间越长，增加硬实时抖动』依赖端口宏 PORT_SETUP_CONTEXT（及 CH_CFG_THREAD_INIT_HOOK）；冻结仓库仅含内核核心（chport.h:99-100 仅检验该宏由外部 chcore.h 定义，无其实现），无法从冻结源码证实或证伪 PORT_SETUP_CONTEXT 的开销是否随工作区大小增长或导致长时持锁，故属证据不足。",
+      "original_tool_review_verdict": "supported",
+      "original_tool_review_raw_verdict": "supported"
+    },
+    {
+      "finding_id": "rf-12",
+      "family": "mossos_rust",
+      "language": "rust",
+      "location": "kernel/src/file/net.rs:300-305",
+      "title": "Socket::nonblocking 对 get_option 结果 unwrap，失败时内核 panic",
+      "gold_label": "insufficient",
+      "gold_evidence_spans": [
+        "kernel/src/file/net.rs:5-8",
+        "kernel/src/file/net.rs:300-305"
+      ],
+      "gold_rationale": "net.rs:302-303 确实对 self.get_option(GetSocketOption::NonBlocking(&mut result)) 调用了 .unwrap()，但发现断言『一旦 socket 后端不支持或状态异常返回错误即触发内核 panic』依赖外部 crate axnet 中 SocketInner::get_option 对 GetSocketOption::NonBlocking 的实现；axnet 不在冻结仓库内，仅观察到 .unwrap() 不能证明后端错误分支可达（也无法证伪其不可达），故属证据不足。",
+      "original_tool_review_verdict": "supported",
+      "original_tool_review_raw_verdict": "supported"
+    }
+  ]
+}

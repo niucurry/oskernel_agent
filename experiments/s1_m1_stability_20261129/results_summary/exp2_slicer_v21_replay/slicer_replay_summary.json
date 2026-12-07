@@ -1,0 +1,149 @@
+{
+  "experiment": "slicer_v20_vs_v21_historical_context_replay",
+  "target_items": [
+    "m1p-01",
+    "s1n-01"
+  ],
+  "batch_size_preserved": 5,
+  "slice_diff_report": {
+    "m1p-01": {
+      "v21_slice_paths": [
+        "kernel/src/lib.rs",
+        "kernel/src/watchdog.rs",
+        "kernel/src/watchdog/policy.rs"
+      ],
+      "v21_total_lines": 198,
+      "v21_external_notes": [],
+      "v21_rendered_sha256": "c555a05a4906e8fc80d779d59df91a07d0005d9507fb08028a33edd89ab0280f"
+    },
+    "s1n-01": {
+      "v21_slice_paths": [
+        "kernel/src/lib.rs",
+        "kernel/src/swap.rs",
+        "kernel/src/swap_stub.rs"
+      ],
+      "v21_total_lines": 39,
+      "v21_external_notes": [],
+      "v21_rendered_sha256": "c9713037586539038a34faa78120be44e31b04dee7c527d8405dd051910521bb"
+    }
+  },
+  "historical_v20_sc3": {
+    "trial1": {
+      "m1p-01": {
+        "vote_counts": {
+          "supported": 1,
+          "contradicted": 0,
+          "insufficient": 2
+        },
+        "majority": "insufficient"
+      },
+      "s1n-01": {
+        "vote_counts": {
+          "supported": 0,
+          "contradicted": 1,
+          "insufficient": 2
+        },
+        "majority": "insufficient"
+      }
+    },
+    "trial2": {
+      "m1p-01": {
+        "vote_counts": {
+          "supported": 3,
+          "contradicted": 0,
+          "insufficient": 0
+        },
+        "majority": "supported"
+      },
+      "s1n-01": {
+        "vote_counts": {
+          "supported": 0,
+          "contradicted": 1,
+          "insufficient": 2
+        },
+        "majority": "insufficient"
+      }
+    },
+    "trial3": {
+      "m1p-01": {
+        "vote_counts": {
+          "supported": 3,
+          "contradicted": 0,
+          "insufficient": 0
+        },
+        "majority": "supported"
+      },
+      "s1n-01": {
+        "vote_counts": {
+          "supported": 0,
+          "contradicted": 1,
+          "insufficient": 2
+        },
+        "majority": "insufficient"
+      }
+    }
+  },
+  "post_fix_v21_sc3": {
+    "trial1": {
+      "m1p-01": {
+        "vote_counts": {
+          "supported": 3,
+          "contradicted": 0,
+          "insufficient": 0
+        },
+        "majority": "supported",
+        "reason": "watchdog::monitor 结合显式语义进展时间戳、用户任务集合哈希变化与多核用户态 CPU 利用率采样，调用本地 policy.rs 中 ForwardProgressLease::stop_reason 区分 HardDeadline/IdleLease/CpuOnl"
+      },
+      "s1n-01": {
+        "vote_counts": {
+          "supported": 0,
+          "contradicted": 3,
+          "insufficient": 0
+        },
+        "majority": "contradicted",
+        "reason": "swap_stub.rs 仅在 #[cfg(not(feature = \"ls2k1000\"))] 条件下编译，属于编译期平台隔离的禁用降级桩；同仓库存在真实 swap.rs（enabled() 依据 SWAP.lock().is_some() 判断），在 ls2k1000 特性"
+      }
+    },
+    "trial2": {
+      "m1p-01": {
+        "vote_counts": {
+          "supported": 3,
+          "contradicted": 0,
+          "insufficient": 0
+        },
+        "majority": "supported",
+        "reason": "watchdog::monitor 结合显式语义进展时间戳、用户任务集合哈希变化与多核用户态 CPU 利用率采样，调用 policy.rs 中 ForwardProgressLease::stop_reason 区分 HardDeadline/IdleLease/CpuOnlyC"
+      },
+      "s1n-01": {
+        "vote_counts": {
+          "supported": 0,
+          "contradicted": 3,
+          "insufficient": 0
+        },
+        "majority": "contradicted",
+        "reason": "swap_stub.rs 仅在 #[cfg(not(feature = \"ls2k1000\"))] 条件下通过 #[path] 编译，属于编译期平台隔离的禁用降级桩；同仓库在 #[cfg(feature = \"ls2k1000\")] 下存在真实 swap.rs，其 enabled"
+      }
+    },
+    "trial3": {
+      "m1p-01": {
+        "vote_counts": {
+          "supported": 3,
+          "contradicted": 0,
+          "insufficient": 0
+        },
+        "majority": "supported",
+        "reason": "watchdog::monitor 结合显式语义进展时间戳、用户任务集合哈希变化与多核用户态 CPU 利用率采样，调用本地 policy.rs 中完整落地的 ForwardProgressLease::stop_reason，区分 HardDeadline/IdleLease/C"
+      },
+      "s1n-01": {
+        "vote_counts": {
+          "supported": 0,
+          "contradicted": 3,
+          "insufficient": 0
+        },
+        "majority": "contradicted",
+        "reason": "swap_stub.rs 是编译期条件隔离的平台禁用桩：lib.rs 中仅在未启用 ls2k1000 feature 时通过 #[path] 引入 swap_stub.rs，而启用该 feature 时编译真实 swap.rs（其 enabled() 依据 SWAP.lock()"
+      }
+    }
+  },
+  "total_usd": 0.025135
+}

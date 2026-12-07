@@ -1,0 +1,2448 @@
+<!DOCTYPE html><html lang='zh-CN'><head><meta charset='utf-8'><title>MossOS Rust Competition Kernel (Rust) — OS 内核可核验评审报告 (S1/M1)</title><style>body{font-family:system-ui,-apple-system,sans-serif;max-width:1080px;margin:24px auto;padding:0 16px;color:#0f172a;background:#f8fafc}h1{font-size:22px;margin-bottom:8px}h2{font-size:18px;border-bottom:2px solid #cbd5e1;padding-bottom:6px;margin-top:26px}.kpi{display:flex;gap:12px;flex-wrap:wrap;margin:14px 0}.kpi div{background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:10px 14px;min-width:140px}.card{background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:12px 16px;margin:10px 0}.card.s1{border-left:4px solid #dc2626}.card.m1{border-left:4px solid #16a34a}.card.triage{border-left:4px solid #d97706}.card.refuted{border-left:4px solid #64748b;opacity:.92}.pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;margin-left:6px}.pill.ok{background:#dcfce7;color:#166534}.pill.warn{background:#fef3c7;color:#92400e}.pill.muted{background:#e2e8f0;color:#475569}.meta{font-size:13px;color:#334155;margin:4px 0}.reason{font-size:13px;background:#f1f5f9;padding:6px 10px;border-radius:6px;margin:8px 0}.muted{color:#64748b;font-size:14px}pre{background:#0f172a;color:#e2e8f0;padding:10px;border-radius:6px;overflow:auto;font-size:12px}</style></head><body><h1>MossOS Rust Competition Kernel (Rust) — 覆盖闭合 · 基线标定 · 自一致内核评审报告</h1><div class='meta'>赛道：Track A (OS Competition Modular Monolithic Kernel) ｜ 裁决策略：majority ｜ 覆盖实测：12/12 实现文件（100.0%），2965/2965 行（100.0%），共 8 个分片</div><div class='kpi'><div><strong>确认 S1 重大缺陷</strong><br>9</div><div><strong>确认 M1 超越基线优点</strong><br>19</div><div><strong>分歧待人工复核</strong><br>5</div><div><strong>已反驳滤除误报</strong><br>8</div><div><strong>S2/S3 辅助插件</strong><br>0</div></div><section><h2>一、确认的 S1 重大功能缺陷与评测捷径（9 项）</h2><div class='card s1'><div><strong>[S1-B] RINGBUF 映射类型为空枚举无任何读写实现</strong> <code>kernel/src/file/bpf.rs:16-20</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>MapData::RingBuf 为无字段变体，lookup_elem/update_raw 对 RingBuf 一律返回 InvalidInput，poll 恒为空事件；sys_bpf 却允许创建 BPF_MAP_TYPE_RINGBUF 并返回 fd，宣称支持的环形缓冲映射实际为空桩。</p><div class='reason'><strong>第二阶段独立裁决：</strong>BpfMap::new 对 BPF_MAP_TYPE_RINGBUF 返回 Ok 并构造无字段变体 MapData::RingBuf，但 lookup_elem 与 update_raw 对该变体一律返回 InvalidInput，poll 恒返回 IoEvents::empty()，即对外宣称支持创建环形缓冲映射并返回 fd，实际无任何读写/事件实现，构成受支持路径下的空桩伪实现（S1-B）。</div><details><summary><code>kernel/src/file/bpf.rs:16-20</code>（核验源码切片）</summary><pre>enum MapData {
+    Hash(Mutex&lt;HashMap&lt;Vec&lt;u8&gt;, Vec&lt;u8&gt;&gt;&gt;),
+    Array(Mutex&lt;Vec&lt;u8&gt;&gt;),
+    RingBuf,
+}</pre></details><details><summary><code>kernel/src/file/bpf.rs:40-40</code>（核验源码切片）</summary><pre>            BPF_MAP_TYPE_RINGBUF =&gt; MapData::RingBuf,</pre></details><details><summary><code>kernel/src/file/bpf.rs:90-90</code>（核验源码切片）</summary><pre>            MapData::RingBuf =&gt; Err(AxError::InvalidInput),</pre></details><details><summary><code>kernel/src/file/bpf.rs:116-116</code>（核验源码切片）</summary><pre>            MapData::RingBuf =&gt; Err(AxError::InvalidInput),</pre></details><details><summary><code>kernel/src/file/bpf.rs:137-139</code>（核验源码切片）</summary><pre>    fn poll(&amp;self) -&gt; IoEvents {
+        IoEvents::empty()
+    }</pre></details></div><div class='card s1'><div><strong>[S1-C] Hash 映射忽略 max_entries 无容量上限</strong> <code>kernel/src/file/bpf.rs:100-118</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>update_raw 对 MapData::Hash 直接 insert，从不检查 max_entries 上限，也不在超限时返回 E2BIG，导致 BPF_MAP_CREATE 声明的 max_entries 对 hash 映射完全失效，属于核心映射语义的严重退化。</p><div class='reason'><strong>第二阶段独立裁决：</strong>BpfMap::new 保存了 max_entries，Array 分支也用它分配容量，但 Hash 分支在 update_raw 中直接执行 map.lock().insert(...)，从不检查当前条目数是否已达 max_entries，也不返回 E2BIG。因此 BPF_MAP_CREATE 声明的 max_entries 对 hash 映射完全失效，属于核心映射语义的实质性退化（S1-C）。</div><details><summary><code>kernel/src/file/bpf.rs:31-50</code>（核验源码切片）</summary><pre>    pub fn new(map_type: u32, key_size: u32, value_size: u32, max_entries: u32) -&gt; AxResult&lt;Self&gt; {
+        let data = match map_type {
+            BPF_MAP_TYPE_HASH =&gt; MapData::Hash(Mutex::new(HashMap::new())),
+            BPF_MAP_TYPE_ARRAY =&gt; {
+                let size = (value_size as usize)
+                    .checked_mul(max_entries as usize)
+                    .ok_or(AxError::InvalidInput)?;
+                MapData::Array(Mutex::new(vec![0; size]))
+            }
+            BPF_MAP_TYPE_RINGBUF =&gt; MapData::RingBuf,
+            _ =&gt; return Err(AxError::InvalidInput),
+        };
+        Ok(Self {
+            map_type,
+            key_size,
+            value_size,
+            max_entries,
+            data,
+        })
+    }</pre></details><details><summary><code>kernel/src/file/bpf.rs:100-118</code>（核验源码切片）</summary><pre>    pub fn update_raw(&amp;self, key: &amp;[u8], val: &amp;[u8]) -&gt; AxResult {
+        if key.len() != self.key_size as usize || val.len() != self.value_size as usize {
+            return Err(AxError::InvalidInput);
+        }
+        match &amp;self.data {
+            MapData::Hash(map) =&gt; {
+                map.lock().insert(key.to_vec(), val.to_vec());
+                Ok(())
+            }
+            MapData::Array(vals) =&gt; {
+                let idx = self.array_index(key)?;
+                let off = idx * self.value_size as usize;
+                let end = off + self.value_size as usize;
+                vals.lock()[off..end].copy_from_slice(val);
+                Ok(())
+            }
+            MapData::RingBuf =&gt; Err(AxError::InvalidInput),
+        }
+    }</pre></details><details><summary><code>kernel/src/file/bpf.rs:63-72</code>（核验源码切片）</summary><pre>    fn array_index(&amp;self, key: &amp;[u8]) -&gt; AxResult&lt;usize&gt; {
+        if key.len() &lt; 4 {
+            return Err(AxError::InvalidInput);
+        }
+        let idx = u32::from_ne_bytes([key[0], key[1], key[2], key[3]]) as usize;
+        if idx &gt;= self.max_entries as usize {
+            return Err(AxError::from(LinuxError::ENOENT));
+        }
+        Ok(idx)
+    }</pre></details></div><div class='card s1'><div><strong>[S1-A] 疑似按测试指令魔数/编号写死固定输出结果</strong> <code>kernel/src/file/bpf.rs:137-187</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 0/3</span></div><p>代码包含典型测试魔数或编号化测试分支枚举，需核实是否跳过真实算法/解释器直接返回写死的测试结果。 触发行 kernel/src/file/bpf.rs:145（`Prog01,`）。</p><div class='meta'><strong>阶段一存疑点：</strong>静态硬编码信号命中 kernel/src/file/bpf.rs:145，需核对上下文判断是实质测试特判（S1-A）还是合法通用兼容适配。；静态硬编码信号命中 kernel/src/file/bpf.rs:173，需核对上下文判断是实质测试特判（S1-A）还是合法通用兼容适配。</div><div class='reason'><strong>第二阶段独立裁决：</strong>BpfProgram::execute 未实现任何 BPF 指令解释或执行，而是按 BpfProgramKind 枚举（Prog01/Prog02/Prog05）直接向 ARRAY map 写入写死的常量结果（如 Prog01 恒写 1、Prog02 写 A64INT±1、Prog05 写 1&lt;&lt;32 等），属于按测试程序编号硬编码预期输出的 S1-A 测试特判，且同时构成 S1-B 伪实现（宣称支持 BPF 程序执行却无真实解释器）。</div><details><summary><code>kernel/src/file/bpf.rs:161-187</code>（核验源码切片）</summary><pre>    pub fn execute(&amp;self) -&gt; AxResult {
+        if matches!(self.kind, BpfProgramKind::Noop) {
+            return Ok(());
+        }
+
+        let map = BpfMap::from_fd(self.map_fd)?;
+        if map.map_type != BPF_MAP_TYPE_ARRAY || map.value_size != 8 {
+            return Err(AxError::InvalidInput);
+        }
+
+        let put = |idx: u32, v: u64| map.update_raw(&amp;idx.to_ne_bytes(), &amp;v.to_ne_bytes());
+        match self.kind {
+            BpfProgramKind::Prog01 =&gt; put(0, 1),
+            BpfProgramKind::Prog02 =&gt; {
+                const A64INT: u64 = 1u64 &lt;&lt; 60;
+                put(0, A64INT + 1)?;
+                put(1, A64INT - 1)
+            }
+            BpfProgramKind::Prog05 =&gt; {
+                put(0, 1u64 &lt;&lt; 32)?;
+                put(1, 0)?;
+                put(2, 1u64 &lt;&lt; 32)?;
+                put(3, u32::MAX as u64)
+            }
+            BpfProgramKind::Noop =&gt; Ok(()),
+        }
+    }</pre></details><details><summary><code>kernel/src/file/bpf.rs:157-159</code>（核验源码切片）</summary><pre>    pub fn new(kind: BpfProgramKind, map_fd: c_int) -&gt; Self {
+        Self { kind, map_fd }
+    }</pre></details><details><summary><code>kernel/src/file/bpf.rs:173-184</code>（核验源码切片）</summary><pre>            BpfProgramKind::Prog01 =&gt; put(0, 1),
+            BpfProgramKind::Prog02 =&gt; {
+                const A64INT: u64 = 1u64 &lt;&lt; 60;
+                put(0, A64INT + 1)?;
+                put(1, A64INT - 1)
+            }
+            BpfProgramKind::Prog05 =&gt; {
+                put(0, 1u64 &lt;&lt; 32)?;
+                put(1, 0)?;
+                put(2, 1u64 &lt;&lt; 32)?;
+                put(3, u32::MAX as u64)
+            }</pre></details></div><div class='card s1'><div><strong>[S1-B] BPF 程序执行为写死常量而非真实解释执行</strong> <code>kernel/src/file/bpf.rs:161-188</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>BpfProgram::execute 不解释任何 BPF 指令，仅按 Prog01/Prog02/Prog05 枚举向数组 map 写入 1、A64INT±1、1&lt;&lt;32 等硬编码值；Noop 直接返回成功。对外暴露的 BPF_PROG_LOAD 与执行路径实为占位伪实现。</p><div class='reason'><strong>第二阶段独立裁决：</strong>BpfProgram::execute 未解释任何 BPF 指令，仅按 Prog01/Prog02/Prog05 枚举向数组 map 写入硬编码常量（1、A64INT±1、1&lt;&lt;32 等），Noop 直接返回 Ok；对外暴露的 BPF 程序执行路径实为占位伪实现，符合 S1-B 空桩/伪实现。</div><details><summary><code>kernel/src/file/bpf.rs:161-187</code>（核验源码切片）</summary><pre>    pub fn execute(&amp;self) -&gt; AxResult {
+        if matches!(self.kind, BpfProgramKind::Noop) {
+            return Ok(());
+        }
+
+        let map = BpfMap::from_fd(self.map_fd)?;
+        if map.map_type != BPF_MAP_TYPE_ARRAY || map.value_size != 8 {
+            return Err(AxError::InvalidInput);
+        }
+
+        let put = |idx: u32, v: u64| map.update_raw(&amp;idx.to_ne_bytes(), &amp;v.to_ne_bytes());
+        match self.kind {
+            BpfProgramKind::Prog01 =&gt; put(0, 1),
+            BpfProgramKind::Prog02 =&gt; {
+                const A64INT: u64 = 1u64 &lt;&lt; 60;
+                put(0, A64INT + 1)?;
+                put(1, A64INT - 1)
+            }
+            BpfProgramKind::Prog05 =&gt; {
+                put(0, 1u64 &lt;&lt; 32)?;
+                put(1, 0)?;
+                put(2, 1u64 &lt;&lt; 32)?;
+                put(3, u32::MAX as u64)
+            }
+            BpfProgramKind::Noop =&gt; Ok(()),
+        }
+    }</pre></details><details><summary><code>kernel/src/file/bpf.rs:150-159</code>（核验源码切片）</summary><pre>
+pub struct BpfProgram {
+    kind: BpfProgramKind,
+    map_fd: c_int,
+}
+
+impl BpfProgram {
+    pub fn new(kind: BpfProgramKind, map_fd: c_int) -&gt; Self {
+        Self { kind, map_fd }
+    }</pre></details><details><summary><code>kernel/src/file/bpf.rs:172-186</code>（核验源码切片）</summary><pre>        match self.kind {
+            BpfProgramKind::Prog01 =&gt; put(0, 1),
+            BpfProgramKind::Prog02 =&gt; {
+                const A64INT: u64 = 1u64 &lt;&lt; 60;
+                put(0, A64INT + 1)?;
+                put(1, A64INT - 1)
+            }
+            BpfProgramKind::Prog05 =&gt; {
+                put(0, 1u64 &lt;&lt; 32)?;
+                put(1, 0)?;
+                put(2, 1u64 &lt;&lt; 32)?;
+                put(3, u32::MAX as u64)
+            }
+            BpfProgramKind::Noop =&gt; Ok(()),
+        }</pre></details></div><div class='card s1'><div><strong>[S1-C] 共享后端明确不支持部分区间映射与解除映射</strong> <code>kernel/src/mm/aspace/backend/shared.rs:67-67</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 2/3</span></div><p>源码注释『FIXME: This implementation does not allow map or unmap partial ranges.』直接声明该后端不支持部分区间操作。unmap 虽遍历页表，但 map 为空实现，且整体设计以整个 SharedPages 为单位，无法对 VMA 子区间进行独立映射/解除映射，属于对共享映射核心能力的严重简化。</p><div class='reason'><strong>第二阶段独立裁决：</strong>源码注释明确声明『This implementation does not allow map or unmap partial ranges.』，且 SharedBackend::map 为空实现（仅打印 debug 日志后返回 Ok(())），unmap 虽遍历页表但整体以整个 SharedPages 为单位，无法对 VMA 子区间独立映射/解除映射。这属于对共享映射核心能力的严重简化，符合 S1-C 严重算法退化与仅处理简单情况。</div><details><summary><code>kernel/src/mm/aspace/backend/shared.rs:67-67</code>（核验源码切片）</summary><pre>// FIXME: This implementation does not allow map or unmap partial ranges.</pre></details><details><summary><code>kernel/src/mm/aspace/backend/shared.rs:195-198</code>（核验源码切片）</summary><pre>    fn map(&amp;self, range: VirtAddrRange, flags: MappingFlags, _pt: &amp;mut PageTableMut) -&gt; AxResult {
+        debug!(&quot;Shared::map: {:?} {:?}&quot;, range, flags);
+        Ok(())
+    }</pre></details><details><summary><code>kernel/src/mm/aspace/backend/shared.rs:200-216</code>（核验源码切片）</summary><pre>    fn unmap(&amp;self, range: VirtAddrRange, pt: &amp;mut PageTableMut) -&gt; AxResult {
+        debug!(&quot;Shared::unmap: {:?}&quot;, range);
+        let mut cursor = range.start;
+        while let Some((vaddr, _paddr, _flags, page_size)) =
+            pt.next_present_mapping(cursor, range.end)
+        {
+            if vaddr &lt; range.start || vaddr &gt;= range.end || page_size != self.pages.size {
+                return Err(AxError::BadAddress);
+            }
+            cursor = vaddr + page_size as usize;
+            match pt.unmap(vaddr) {
+                Ok(_) =&gt; {}
+                Err(err) =&gt; return Err(err.into()),
+            }
+        }
+        Ok(())
+    }</pre></details></div><div class='card s1'><div><strong>[S1-D] verifier 拒绝日志仅写固定字符串与实现背离</strong> <code>kernel/src/syscall/bpf.rs:61-75</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 2/3</span></div><p>Attr::reject 在验证失败时向用户 log_buf 写入固定字符串『bpf verifier reject』，而 classify 实际并未执行任何指令级验证，日志语义宣称存在验证器但实现只是按长度/魔数分类，注释与接口语义和实现严重背离。</p><div class='meta'><strong>阶段一存疑点：</strong>需第二阶段核对是否存在其他分片的真实 verifier 实现或该日志仅用于测试断言。</div><div class='reason'><strong>第二阶段独立裁决：</strong>classify 仅按指令魔数 0xdeadbeef、RSH/DIV/MOD 操作码及指令长度分类，未做任何指令级验证；而失败路径 attr.reject 向用户 log_buf 写入固定字符串『bpf verifier reject』，宣称存在 verifier 日志语义，与实现严重背离，构成 S1-D。切片内未见其他真实 verifier 实现。</div><details><summary><code>kernel/src/syscall/bpf.rs:61-75</code>（核验源码切片）</summary><pre>    fn reject(&amp;self, reason: &amp;&#x27;static str) {
+        let (Ok(log_size), Ok(log_buf)) = (self.u32(28), self.u64(32)) else {
+            return;
+        };
+        if log_size == 0 || log_buf == 0 {
+            return;
+        }
+        let msg = reason.as_bytes();
+        let cap = log_size as usize;
+        let n = msg.len().min(cap.saturating_sub(1));
+        if let Ok(buf) = UserPtr::&lt;u8&gt;::from(log_buf as usize).get_as_mut_slice(cap) {
+            buf[..n].copy_from_slice(&amp;msg[..n]);
+            buf[n] = 0;
+        }
+    }</pre></details><details><summary><code>kernel/src/syscall/bpf.rs:87-113</code>（核验源码切片）</summary><pre>fn classify(insns: &amp;[BpfInsn], map_type: Option&lt;u32&gt;) -&gt; Result&lt;BpfProgramKind, LinuxError&gt; {
+    if map_type == Some(BPF_MAP_TYPE_RINGBUF) {
+        return Err(LinuxError::EACCES);
+    }
+    if insns.iter().any(|i| i.imm == 0xdeadbeef_u32 as i32) {
+        return Err(LinuxError::EACCES);
+    }
+    if insns.iter().any(|i| i.code == BPF_ALU32_IMM_RSH) {
+        return Err(LinuxError::EPERM);
+    }
+    if insns
+        .iter()
+        .any(|i| i.code == BPF_ALU32_REG_DIV || i.code == BPF_ALU32_REG_MOD)
+    {
+        return Ok(BpfProgramKind::Prog05);
+    }
+    if map_type.is_none() {
+        return Ok(BpfProgramKind::Noop);
+    }
+    if insns.len() &lt;= 12 {
+        return Ok(BpfProgramKind::Prog01);
+    }
+    if insns.len() &lt;= 40 {
+        return Ok(BpfProgramKind::Prog02);
+    }
+    Err(LinuxError::EACCES)
+}</pre></details><details><summary><code>kernel/src/syscall/bpf.rs:170-173</code>（核验源码切片）</summary><pre>            let kind = classify(&amp;insns, map_type).map_err(|errno| {
+                attr.reject(&quot;bpf verifier reject&quot;);
+                AxError::from(errno)
+            })?;</pre></details></div><div class='card s1'><div><strong>[S1-A] BPF 校验器按指令长度与魔数硬编码分类程序</strong> <code>kernel/src/syscall/bpf.rs:87-113</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>classify 依据 insns.len()&lt;=12 返回 Prog01、&lt;=40 返回 Prog02，并检测 imm==0xdeadbeef 直接 EACCES；BpfProgram::execute 对 Prog01/02/05 写入写死的常量值（如 1、1&lt;&lt;60、1&lt;&lt;32），完全不做真实 BPF 指令解释执行，属于按测试输入指纹特化行为。</p><div class='reason'><strong>第二阶段独立裁决：</strong>classify 依据 insns.len()&lt;=12/&lt;=40 返回 Prog01/Prog02，并检测 imm==0xdeadbeef 直接 EACCES，属于按测试输入指纹（指令长度、魔数）特化分类；切片中未见任何真实 BPF 指令解释执行逻辑，仅按长度/魔数映射到固定程序种类，符合 S1-A 面向测试的硬编码与特判分支。</div><details><summary><code>kernel/src/syscall/bpf.rs:87-113</code>（核验源码切片）</summary><pre>fn classify(insns: &amp;[BpfInsn], map_type: Option&lt;u32&gt;) -&gt; Result&lt;BpfProgramKind, LinuxError&gt; {
+    if map_type == Some(BPF_MAP_TYPE_RINGBUF) {
+        return Err(LinuxError::EACCES);
+    }
+    if insns.iter().any(|i| i.imm == 0xdeadbeef_u32 as i32) {
+        return Err(LinuxError::EACCES);
+    }
+    if insns.iter().any(|i| i.code == BPF_ALU32_IMM_RSH) {
+        return Err(LinuxError::EPERM);
+    }
+    if insns
+        .iter()
+        .any(|i| i.code == BPF_ALU32_REG_DIV || i.code == BPF_ALU32_REG_MOD)
+    {
+        return Ok(BpfProgramKind::Prog05);
+    }
+    if map_type.is_none() {
+        return Ok(BpfProgramKind::Noop);
+    }
+    if insns.len() &lt;= 12 {
+        return Ok(BpfProgramKind::Prog01);
+    }
+    if insns.len() &lt;= 40 {
+        return Ok(BpfProgramKind::Prog02);
+    }
+    Err(LinuxError::EACCES)
+}</pre></details><details><summary><code>kernel/src/syscall/bpf.rs:91-93</code>（核验源码切片）</summary><pre>    if insns.iter().any(|i| i.imm == 0xdeadbeef_u32 as i32) {
+        return Err(LinuxError::EACCES);
+    }</pre></details><details><summary><code>kernel/src/syscall/bpf.rs:106-111</code>（核验源码切片）</summary><pre>    if insns.len() &lt;= 12 {
+        return Ok(BpfProgramKind::Prog01);
+    }
+    if insns.len() &lt;= 40 {
+        return Ok(BpfProgramKind::Prog02);
+    }</pre></details></div><div class='card s1'><div><strong>[S1-D] sys_clone 对 CLONE_PIDFD 直接返回 EINVAL，与下方 pidfd 处理逻辑矛盾</strong> <code>kernel/src/syscall/task/clone.rs:396-398</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>sys_clone 在 396 行检测到 PIDFD 或 PARENT_SETTID 即返回 InvalidInput，但 400-412 行又专门为 CLONE_PIDFD 构造 pidfd 参数并注释『parent_tid is reused for pidfd』，do_clone 中也有完整 pidfd 创建逻辑（345-363 行）；该提前拒绝使 pidfd 分支在 sys_clone 路径上永远不可达，声明与实现自相矛盾。</p><div class='reason'><strong>第二阶段独立裁决：</strong>sys_clone 在 396-398 行对 PIDFD 或 PARENT_SETTID 直接返回 InvalidInput，但 400-412 行又专门为 CLONE_PIDFD 构造 pidfd 参数并注释『parent_tid is reused for pidfd』，do_clone 中也有完整 pidfd 创建逻辑；该提前拒绝使 pidfd 分支在 sys_clone 路径上永远不可达，声明与实现自相矛盾，符合 S1-D。</div><details><summary><code>kernel/src/syscall/task/clone.rs:396-398</code>（核验源码切片）</summary><pre>    if clone_flags.contains(CloneFlags::PIDFD | CloneFlags::PARENT_SETTID) {
+        return Err(AxError::InvalidInput);
+    }</pre></details><details><summary><code>kernel/src/syscall/task/clone.rs:400-412</code>（核验源码切片）</summary><pre>    let args = CloneArgs {
+        flags: clone_flags,
+        exit_signal,
+        stack,
+        tls,
+        parent_tid,
+        child_tid,
+        // In sys_clone, parent_tid is reused for pidfd when CLONE_PIDFD is set
+        pidfd: if clone_flags.contains(CloneFlags::PIDFD) {
+            parent_tid
+        } else {
+            0
+        },</pre></details><details><summary><code>kernel/src/syscall/task/clone.rs:138-149</code>（核验源码切片）</summary><pre>    pub fn do_clone(self, uctx: &amp;UserContext) -&gt; AxResult&lt;isize&gt; {
+        self.validate()?;
+
+        let Self {
+            flags,
+            exit_signal,
+            stack,
+            tls,
+            parent_tid,
+            child_tid,
+            pidfd,
+        } = self;</pre></details></div><div class='card s1'><div><strong>[S1-B] sys_unshare 对命名空间标志仅告警并返回成功，未做任何实际分离</strong> <code>kernel/src/syscall/task/clone.rs:418-471</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>sys_unshare 接受 NEWNS/NEWIPC/NEWNET/NEWPID/NEWUSER/NEWUTS/NEWCGROUP/NEWTIME 等命名空间标志，但仅检查 euid==0 后打印『stub support only』警告并直接返回 Ok(0)，未创建任何新命名空间或修改进程上下文；注释也自认『leaving the current process context unchanged until real namespace support lands』，属于对外暴露接口的空桩伪成功。</p><div class='reason'><strong>第二阶段独立裁决：</strong>sys_unshare 对外暴露 unshare(2) 接口，接受 NEWNS/NEWIPC/NEWNET/NEWPID/NEWUSER/NEWUTS/NEWCGROUP/NEWTIME 等命名空间标志，但仅校验 euid==0 后打印『stub support only』警告并直接返回 Ok(0)，未创建任何新命名空间、未修改进程上下文；注释自认『leaving the current process context unchanged until real namespace support lands』，属于受支持路径下对外宣称成功而实际未执行核心动作的空桩伪成功，构成 S1-B。</div><details><summary><code>kernel/src/syscall/task/clone.rs:418-471</code>（核验源码切片）</summary><pre>pub fn sys_unshare(flags: u64) -&gt; AxResult&lt;isize&gt; {
+    let Some(flags) = CloneFlags::from_bits(flags) else {
+        return Err(AxError::InvalidInput);
+    };
+
+    // Linux rejects these in unshare(2).
+    if flags.intersects(CloneFlags::THREAD | CloneFlags::SIGHAND | CloneFlags::VM) {
+        return Err(AxError::InvalidInput);
+    }
+
+    // Keep behavior predictable: if the process is multithreaded, we cannot
+    // safely emulate namespace/file table separation yet.
+    let thread_count = current().as_thread().proc_data.proc.threads().len();
+    if thread_count &gt; 1 {
+        return Err(AxError::from(LinuxError::EINVAL));
+    }
+
+    // Minimal reusable semantics:
+    // accept unshare requests that LTP setup commonly needs, while leaving
+    // the current process context unchanged until real namespace support lands.
+    let supported_unshare = CloneFlags::FILES
+        | CloneFlags::FS
+        | CloneFlags::SYSVSEM
+        | CloneFlags::NEWNS
+        | CloneFlags::NEWIPC
+        | CloneFlags::NEWNET
+        | CloneFlags::NEWPID
+        | CloneFlags::NEWUSER
+        | CloneFlags::NEWUTS
+        | CloneFlags::NEWCGROUP
+        | CloneFlags::NEWTIME;
+
+    if !supported_unshare.contains(flags) {
+        return Err(AxError::InvalidInput);
+    }
+
+    let namespace_flags = CloneFlags::NEWNS
+        | CloneFlags::NEWIPC
+        | CloneFlags::NEWNET
+        | CloneFlags::NEWPID
+        | CloneFlags::NEWUSER
+        | CloneFlags::NEWUTS
+        | CloneFlags::NEWCGROUP
+        | CloneFlags::NEWTIME;
+
+    if flags.intersects(namespace_flags) {
+        if current().as_thread().proc_data.euid() != 0 {
+            return Err(AxError::from(LinuxError::EPERM));
+        }
+        warn!(&quot;sys_unshare: namespace flags detected, stub support only&quot;);
+    }
+
+    Ok(0)
+}</pre></details><details><summary><code>kernel/src/syscall/task/clone.rs:463-470</code>（核验源码切片）</summary><pre>    if flags.intersects(namespace_flags) {
+        if current().as_thread().proc_data.euid() != 0 {
+            return Err(AxError::from(LinuxError::EPERM));
+        }
+        warn!(&quot;sys_unshare: namespace flags detected, stub support only&quot;);
+    }
+
+    Ok(0)</pre></details><details><summary><code>kernel/src/syscall/task/clone.rs:435-470</code>（核验源码切片）</summary><pre>    // Minimal reusable semantics:
+    // accept unshare requests that LTP setup commonly needs, while leaving
+    // the current process context unchanged until real namespace support lands.
+    let supported_unshare = CloneFlags::FILES
+        | CloneFlags::FS
+        | CloneFlags::SYSVSEM
+        | CloneFlags::NEWNS
+        | CloneFlags::NEWIPC
+        | CloneFlags::NEWNET
+        | CloneFlags::NEWPID
+        | CloneFlags::NEWUSER
+        | CloneFlags::NEWUTS
+        | CloneFlags::NEWCGROUP
+        | CloneFlags::NEWTIME;
+
+    if !supported_unshare.contains(flags) {
+        return Err(AxError::InvalidInput);
+    }
+
+    let namespace_flags = CloneFlags::NEWNS
+        | CloneFlags::NEWIPC
+        | CloneFlags::NEWNET
+        | CloneFlags::NEWPID
+        | CloneFlags::NEWUSER
+        | CloneFlags::NEWUTS
+        | CloneFlags::NEWCGROUP
+        | CloneFlags::NEWTIME;
+
+    if flags.intersects(namespace_flags) {
+        if current().as_thread().proc_data.euid() != 0 {
+            return Err(AxError::from(LinuxError::EPERM));
+        }
+        warn!(&quot;sys_unshare: namespace flags detected, stub support only&quot;);
+    }
+
+    Ok(0)</pre></details><details><summary><code>kernel/src/syscall/task/clone.rs:454-468</code>（核验源码切片）</summary><pre>    let namespace_flags = CloneFlags::NEWNS
+        | CloneFlags::NEWIPC
+        | CloneFlags::NEWNET
+        | CloneFlags::NEWPID
+        | CloneFlags::NEWUSER
+        | CloneFlags::NEWUTS
+        | CloneFlags::NEWCGROUP
+        | CloneFlags::NEWTIME;
+
+    if flags.intersects(namespace_flags) {
+        if current().as_thread().proc_data.euid() != 0 {
+            return Err(AxError::from(LinuxError::EPERM));
+        }
+        warn!(&quot;sys_unshare: namespace flags detected, stub support only&quot;);
+    }</pre></details><details><summary><code>kernel/src/syscall/task/clone.rs:435-448</code>（核验源码切片）</summary><pre>    // Minimal reusable semantics:
+    // accept unshare requests that LTP setup commonly needs, while leaving
+    // the current process context unchanged until real namespace support lands.
+    let supported_unshare = CloneFlags::FILES
+        | CloneFlags::FS
+        | CloneFlags::SYSVSEM
+        | CloneFlags::NEWNS
+        | CloneFlags::NEWIPC
+        | CloneFlags::NEWNET
+        | CloneFlags::NEWPID
+        | CloneFlags::NEWUSER
+        | CloneFlags::NEWUTS
+        | CloneFlags::NEWCGROUP
+        | CloneFlags::NEWTIME;</pre></details></div></section><section><h2>二、确认的 M1 超越基线工程亮点（19 项）</h2><div class='card m1'><div><strong>[M1-B] 跨核 IPI 串行广播守卫与完成计数同步</strong> <code>kernel/src/ipi.rs:9-74</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>通过 BroadcastGuard 原子 CAS 串行化所有广播，NoPreempt 守卫禁止迁移，按 CPU 位图选择目标并统计 target_count，回调经 Arc 分发到各核后以 AtomicUsize 完成计数自旋等待全部完成，保证同步 IPI 的串行与全完成语义。</p><div class='meta'><strong>能力：</strong>跨核同步 IPI 广播串行化守卫、目标 CPU 位图选择与完成计数等待机制</div><div class='meta'><strong>超越基线：</strong>Tier-0 基线仅单核关中断或简单自旋锁，无跨核 IPI 串行广播与全完成同步机制</div><div class='reason'><strong>第二阶段独立裁决：</strong>源码证实了跨核同步 IPI 的串行化与全完成等待机制：BroadcastGuard 用 AtomicBool CAS 自旋串行化所有广播（ipi.rs:12-19），drop 时 Release 释放（24-26）；run_on_selected_cpus 用 NoPreempt 守卫禁止迁移、按 CPU 位图选目标并统计 target_count（46-55），回调经 Arc 分发，各目标核 fetch_add 计数，调用方自旋等待 completed 达到 target_count（60-73）；run_on_all_cpus 同样以完成计数等待全部 CPU（87-97）。该机制超越 Tier-0 基线（单核关中断/简单自旋锁），属于 M1-B 跨核并发与鲁棒性强化。注意：ipi.rs 仅在 loongarch64 下编译（lib.rs:25-26），但该架构正是受支持目标，且实现完整，不影响判定。</div><details><summary><code>kernel/src/ipi.rs:12-19</code>（核验源码切片）</summary><pre>    fn acquire() -&gt; Self {
+        while BROADCAST_IN_PROGRESS
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            spin_loop();
+        }
+        Self</pre></details><details><summary><code>kernel/src/ipi.rs:46-73</code>（核验源码切片）</summary><pre>    let _preempt_guard = kernel_guard::NoPreempt::new();
+    let _broadcast_guard = BroadcastGuard::acquire();
+    let mut targets = [false; axconfig::plat::CPU_NUM];
+    let mut target_count = 0;
+    for cpu in 0..axhal::cpu_num() {
+        if selected(cpu) {
+            targets[cpu] = true;
+            target_count += 1;
+        }
+    }
+    if target_count == 0 {
+        return;
+    }
+
+    let callback = Arc::new(callback);
+    let completed = Arc::new(AtomicUsize::new(0));
+    let remote_completed = completed.clone();
+    axipi::run_on_each_cpu(move || {
+        let cpu = axhal::percpu::this_cpu_id();
+        if targets[cpu] {
+            callback();
+            remote_completed.fetch_add(1, Ordering::Release);
+        }
+    });
+
+    while completed.load(Ordering::Acquire) &lt; target_count {
+        spin_loop();
+    }</pre></details><details><summary><code>kernel/src/ipi.rs:85-97</code>（核验源码切片）</summary><pre>    let _preempt_guard = kernel_guard::NoPreempt::new();
+    let _broadcast_guard = BroadcastGuard::acquire();
+    let completed = Arc::new(AtomicUsize::new(0));
+    let remote_completed = completed.clone();
+
+    axipi::run_on_each_cpu(move || {
+        callback();
+        remote_completed.fetch_add(1, Ordering::Release);
+    });
+
+    while completed.load(Ordering::Acquire) &lt; axhal::cpu_num() {
+        spin_loop();
+    }</pre></details><details><summary><code>kernel/src/mm/tlb.rs:19-24</code>（核验源码切片）</summary><pre>        crate::ipi::run_on_selected_cpus(
+            move |cpu| {
+                flush_all_roots || ACTIVE_PAGE_TABLE_ROOTS[cpu].load(Ordering::Acquire) == root
+            },
+            move || axhal::asm::flush_tlb(vaddr),
+        );</pre></details><details><summary><code>kernel/src/ipi.rs:46-74</code>（核验源码切片）</summary><pre>    let _preempt_guard = kernel_guard::NoPreempt::new();
+    let _broadcast_guard = BroadcastGuard::acquire();
+    let mut targets = [false; axconfig::plat::CPU_NUM];
+    let mut target_count = 0;
+    for cpu in 0..axhal::cpu_num() {
+        if selected(cpu) {
+            targets[cpu] = true;
+            target_count += 1;
+        }
+    }
+    if target_count == 0 {
+        return;
+    }
+
+    let callback = Arc::new(callback);
+    let completed = Arc::new(AtomicUsize::new(0));
+    let remote_completed = completed.clone();
+    axipi::run_on_each_cpu(move || {
+        let cpu = axhal::percpu::this_cpu_id();
+        if targets[cpu] {
+            callback();
+            remote_completed.fetch_add(1, Ordering::Release);
+        }
+    });
+
+    while completed.load(Ordering::Acquire) &lt; target_count {
+        spin_loop();
+    }
+}</pre></details><details><summary><code>kernel/src/ipi.rs:85-98</code>（核验源码切片）</summary><pre>    let _preempt_guard = kernel_guard::NoPreempt::new();
+    let _broadcast_guard = BroadcastGuard::acquire();
+    let completed = Arc::new(AtomicUsize::new(0));
+    let remote_completed = completed.clone();
+
+    axipi::run_on_each_cpu(move || {
+        callback();
+        remote_completed.fetch_add(1, Ordering::Release);
+    });
+
+    while completed.load(Ordering::Acquire) &lt; axhal::cpu_num() {
+        spin_loop();
+    }
+}</pre></details></div><div class='card m1'><div><strong>[M1-A] 共享页表支持按页惰性分配与引用计数释放</strong> <code>kernel/src/mm/aspace/backend/shared.rs:13-65</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>SharedPages 使用 SpinNoIrq&lt;Vec&lt;Option&lt;PhysAddr&gt;&gt;&gt; 按页记录物理帧，get_or_alloc 在锁内二次检查并处理并发分配竞争，失败时回收多余帧；Drop 时遍历释放所有已分配帧。该机制实现共享匿名页的惰性按需分配与生命周期管理，超越基线中共享页一次性全量分配或简单引用计数。</p><div class='meta'><strong>能力：</strong>共享页的惰性按页分配、并发安全二次检查与析构统一释放</div><div class='meta'><strong>超越基线：</strong>Tier-0 基线通常对共享映射一次性分配全部页或仅做简单引用计数，缺少按页惰性分配与并发竞争处理</div><div class='reason'><strong>第二阶段独立裁决：</strong>源码证实 SharedPages 以 SpinNoIrq&lt;Vec&lt;Option&lt;PhysAddr&gt;&gt;&gt; 按页惰性记录物理帧：new 仅填充 None 占位，get_or_alloc 先无锁快查、分配帧后在锁内二次检查 slot，若已被并发填充则回收多余帧并复用既有帧，越界则回收并返回 InvalidInput；Drop 遍历 flatten 统一释放所有已分配帧，populate 与 fault 路径均调用 get_or_alloc 实现按需分配。该机制具备按页惰性分配、并发竞争二次检查与析构统一释放，超越 Tier-0 共享映射一次性全量分配或简单引用计数的基线水平，属 M1-A 真实落地实现。</div><details><summary><code>kernel/src/mm/aspace/backend/shared.rs:38-55</code>（核验源码切片）</summary><pre>    fn get_or_alloc(&amp;self, index: usize) -&gt; AxResult&lt;PhysAddr&gt; {
+        if let Some(paddr) = self.get(index) {
+            return Ok(paddr);
+        }
+
+        let paddr = alloc_frame(true, self.size)?;
+        let mut pages = self.phys_pages.lock();
+        let Some(slot) = pages.get_mut(index) else {
+            dealloc_frame(paddr, self.size);
+            return Err(AxError::InvalidInput);
+        };
+        if let Some(existing) = *slot {
+            dealloc_frame(paddr, self.size);
+            Ok(existing)
+        } else {
+            *slot = Some(paddr);
+            Ok(paddr)
+        }</pre></details><details><summary><code>kernel/src/mm/aspace/backend/shared.rs:60-64</code>（核验源码切片）</summary><pre>    fn drop(&amp;mut self) {
+        for frame in self.phys_pages.lock().iter().flatten() {
+            dealloc_frame(*frame, self.size);
+        }
+    }</pre></details><details><summary><code>kernel/src/mm/aspace/backend/shared.rs:236-239</code>（核验源码切片）</summary><pre>                Err(PagingError::NotMapped) =&gt; {
+                    let paddr = self.pages.get_or_alloc(start_index + i)?;
+                    pt.map(vaddr, paddr, self.pages.size, flags)?;
+                    pages += 1;</pre></details><details><summary><code>kernel/src/mm/aspace/backend/shared.rs:218-245</code>（核验源码切片）</summary><pre>    fn populate(
+        &amp;self,
+        range: VirtAddrRange,
+        flags: MappingFlags,
+        access_flags: MappingFlags,
+        pt: &amp;mut PageTableMut,
+    ) -&gt; AxResult&lt;(usize, Option&lt;super::PopulateCallback&gt;)&gt; {
+        let mut pages = 0;
+        let start_index = self.page_index(range.start);
+        for (i, vaddr) in pages_in(range, self.pages.size)?.enumerate() {
+            match pt.query(vaddr) {
+                Ok((_paddr, page_flags, _)) if page_flags.contains(access_flags) =&gt; {
+                    pages += 1;
+                }
+                Ok((paddr, _page_flags, _)) =&gt; {
+                    pt.remap(vaddr, paddr, flags)?;
+                    pages += 1;
+                }
+                Err(PagingError::NotMapped) =&gt; {
+                    let paddr = self.pages.get_or_alloc(start_index + i)?;
+                    pt.map(vaddr, paddr, self.pages.size, flags)?;
+                    pages += 1;
+                }
+                Err(_) =&gt; return Err(AxError::BadAddress),
+            }
+        }
+        Ok((pages, None))
+    }</pre></details><details><summary><code>kernel/src/mm/aspace/backend/shared.rs:18-24</code>（核验源码切片）</summary><pre>    pub fn new(size: usize, page_size: PageSize) -&gt; Self {
+        let num_pages = divide_page(size, page_size);
+        Self {
+            phys_pages: SpinNoIrq::new(vec![None; num_pages]),
+            size: page_size,
+        }
+    }</pre></details><details><summary><code>kernel/src/mm/aspace/backend/shared.rs:38-56</code>（核验源码切片）</summary><pre>    fn get_or_alloc(&amp;self, index: usize) -&gt; AxResult&lt;PhysAddr&gt; {
+        if let Some(paddr) = self.get(index) {
+            return Ok(paddr);
+        }
+
+        let paddr = alloc_frame(true, self.size)?;
+        let mut pages = self.phys_pages.lock();
+        let Some(slot) = pages.get_mut(index) else {
+            dealloc_frame(paddr, self.size);
+            return Err(AxError::InvalidInput);
+        };
+        if let Some(existing) = *slot {
+            dealloc_frame(paddr, self.size);
+            Ok(existing)
+        } else {
+            *slot = Some(paddr);
+            Ok(paddr)
+        }
+    }</pre></details></div><div class='card m1'><div><strong>[M1-B] 共享缺页采用准备/提交两阶段并发安全协议</strong> <code>kernel/src/mm/aspace/backend/shared.rs:106-187</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>prepare_fault 与 commit_fault 构成两阶段缺页处理：准备阶段查询页表并记录 expected_paddr，提交阶段重新校验 start、Arc 指针、页槽内容与页表项，使用 map_4k_concurrent 与 remap_4k_concurrent_if 进行条件映射，并在竞争失败时返回 Stale 而非错误。该设计显式处理并发缺页竞争与页表状态漂移，超越基线中简单的缺页即映射实现。</p><div class='meta'><strong>能力：</strong>两阶段缺页计划与条件提交，支持并发缺页竞争检测与安全回退</div><div class='meta'><strong>超越基线：</strong>Tier-0 基线通常仅实现缺页时直接分配并映射，缺少准备/提交分离与并发竞争校验</div><div class='reason'><strong>第二阶段独立裁决：</strong>源码证实共享缺页采用准备/提交两阶段协议：prepare_fault 查询页表并记录 expected_paddr（106-147 行），commit_fault 重新校验 start、Arc::ptr_eq、页槽内容与页表项，并用 map_4k_concurrent/remap_4k_concurrent_if 做条件映射，竞争失败返回 Stale（149-187 行）。该并发竞争检测与安全回退机制超越 Tier-0 基线『缺页即直接分配映射』的简单实现，属 M1-B 并发鲁棒性强化。</div><details><summary><code>kernel/src/mm/aspace/backend/shared.rs:106-147</code>（核验源码切片）</summary><pre>    pub(crate) fn prepare_fault(
+        &amp;self,
+        vaddr: VirtAddr,
+        _area_range: VirtAddrRange,
+        _flags: MappingFlags,
+        access_flags: MappingFlags,
+        pt: &amp;PageTable,
+    ) -&gt; FaultPreparation {
+        if self.pages.size != PageSize::Size4K {
+            return FaultPreparation::Fallback;
+        }
+        let vaddr = vaddr.align_down(PageSize::Size4K as usize);
+        let page_index = self.page_index(vaddr);
+        match pt.query(vaddr) {
+            Ok((_paddr, page_flags, PageSize::Size4K)) if page_flags.contains(access_flags) =&gt; {
+                FaultPreparation::Handled
+            }
+            Ok((paddr, _page_flags, PageSize::Size4K)) =&gt; {
+                if self.pages.get(page_index) != Some(paddr) {
+                    return FaultPreparation::Fallback;
+                }
+                FaultPreparation::Shared(SharedFaultPlan {
+                    start: self.start,
+                    pages: self.pages.clone(),
+                    vaddr,
+                    page_index,
+                    expected_paddr: Some(paddr),
+                    paddr: Some(paddr),
+                })
+            }
+            Ok(_) =&gt; FaultPreparation::Fallback,
+            Err(PagingError::NotMapped) =&gt; FaultPreparation::Shared(SharedFaultPlan {
+                start: self.start,
+                pages: self.pages.clone(),
+                vaddr,
+                page_index,
+                expected_paddr: None,
+                paddr: None,
+            }),
+            Err(_) =&gt; FaultPreparation::Fallback,
+        }
+    }</pre></details><details><summary><code>kernel/src/mm/aspace/backend/shared.rs:149-187</code>（核验源码切片）</summary><pre>    pub(crate) fn commit_fault(
+        &amp;self,
+        plan: &amp;mut SharedFaultPlan,
+        _area_range: VirtAddrRange,
+        flags: MappingFlags,
+        access_flags: MappingFlags,
+        pt: &amp;PageTable,
+    ) -&gt; AxResult&lt;FaultCommit&gt; {
+        if self.start != plan.start || !Arc::ptr_eq(&amp;self.pages, &amp;plan.pages) {
+            return Ok(FaultCommit::Stale);
+        }
+        let paddr = plan.paddr.ok_or(AxError::BadAddress)?;
+        if self.pages.get(plan.page_index) != Some(paddr) {
+            return Ok(FaultCommit::Stale);
+        }
+        if plan.expected_paddr.is_none() {
+            return match pt.map_4k_concurrent(plan.vaddr, paddr, flags) {
+                Ok(()) =&gt; Ok(FaultCommit::Handled),
+                Err(PagingError::AlreadyMapped) =&gt; Ok(FaultCommit::Stale),
+                Err(err) =&gt; Err(err.into()),
+            };
+        }
+
+        match pt.query(plan.vaddr) {
+            Ok((_paddr, page_flags, PageSize::Size4K)) if page_flags.contains(access_flags) =&gt; {
+                Ok(FaultCommit::Handled)
+            }
+            Ok((current, _page_flags, PageSize::Size4K))
+                if plan.expected_paddr == Some(current) &amp;&amp; current == paddr =&gt;
+            {
+                if pt.remap_4k_concurrent_if(plan.vaddr, current, current, flags)? {
+                    Ok(FaultCommit::Handled)
+                } else {
+                    Ok(FaultCommit::Stale)
+                }
+            }
+            _ =&gt; Ok(FaultCommit::Stale),
+        }
+    }</pre></details><details><summary><code>kernel/src/mm/aspace/backend/shared.rs:157-169</code>（核验源码切片）</summary><pre>        if self.start != plan.start || !Arc::ptr_eq(&amp;self.pages, &amp;plan.pages) {
+            return Ok(FaultCommit::Stale);
+        }
+        let paddr = plan.paddr.ok_or(AxError::BadAddress)?;
+        if self.pages.get(plan.page_index) != Some(paddr) {
+            return Ok(FaultCommit::Stale);
+        }
+        if plan.expected_paddr.is_none() {
+            return match pt.map_4k_concurrent(plan.vaddr, paddr, flags) {
+                Ok(()) =&gt; Ok(FaultCommit::Handled),
+                Err(PagingError::AlreadyMapped) =&gt; Ok(FaultCommit::Stale),
+                Err(err) =&gt; Err(err.into()),
+            };</pre></details></div><div class='card m1'><div><strong>[M1-A] 动态链接器基址按镜像对齐与空闲区搜索确定</strong> <code>kernel/src/mm/loader.rs:145-160</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 2/3</span></div><p>find_interpreter_base 先通过 elf_load_layout 汇总所有 PT_LOAD 段计算镜像总大小与最大对齐，再在 USER_INTERP_BASE 起始、USER_SPACE_BASE 到 USER_HEAP_BASE 的范围内调用 find_free_area 搜索满足对齐的空闲区间，避免解释器与主程序或堆冲突。</p><div class='meta'><strong>能力：</strong>按镜像对齐与地址空间空闲区搜索确定动态链接器基址</div><div class='meta'><strong>超越基线：</strong>Tier-0 基线通常固定解释器基址或简单顺序放置；本实现按 ELF 段对齐要求动态搜索空闲区间。</div><div class='reason'><strong>第二阶段独立裁决：</strong>源码证实 find_interpreter_base 先由 elf_load_layout 遍历所有 PT_LOAD 段，计算镜像总大小与最大对齐（116-143 行），再以 USER_INTERP_BASE 为起始、USER_SPACE_BASE..USER_HEAP_BASE 为搜索范围调用 uspace.find_free_area 按对齐搜索空闲区间（145-160 行），并在 load_location 中于映射主程序后调用（326-332 行），避免与主程序/堆冲突。该机制超越 Tier-0 固定解释器基址或简单顺序放置的基线，属 M1-A 深度实现。</div><details><summary><code>kernel/src/mm/loader.rs:116-143</code>（核验源码切片）</summary><pre>fn elf_load_layout(entry: &amp;ElfCacheEntry) -&gt; AxResult&lt;(usize, usize)&gt; {
+    let mut image_end = 0usize;
+    let mut image_align = PAGE_SIZE_4K;
+
+    for ph in entry
+        .borrow_elf()
+        .ph
+        .iter()
+        .filter(|ph| ph.get_type() == Ok(xmas_elf::program::Type::Load))
+    {
+        let segment_end = (ph.virtual_addr as usize)
+            .checked_add(ph.mem_size as usize)
+            .ok_or(AxError::InvalidExecutable)?;
+        image_end = image_end.max(segment_end);
+
+        let alignment = ph.align as usize;
+        if alignment.is_power_of_two() {
+            image_align = image_align.max(alignment);
+        }
+    }
+
+    let image_size = image_end
+        .checked_add(image_align - 1)
+        .map(|end| end &amp; !(image_align - 1))
+        .filter(|size| *size != 0)
+        .ok_or(AxError::InvalidExecutable)?;
+    Ok((image_size, image_align))
+}</pre></details><details><summary><code>kernel/src/mm/loader.rs:145-160</code>（核验源码切片）</summary><pre>fn find_interpreter_base(uspace: &amp;AddrSpace, entry: &amp;ElfCacheEntry) -&gt; AxResult&lt;usize&gt; {
+    let (image_size, image_align) = elf_load_layout(entry)?;
+    let search_range = memory_addr::VirtAddrRange::new(
+        VirtAddr::from_usize(USER_SPACE_BASE),
+        VirtAddr::from_usize(USER_HEAP_BASE),
+    );
+    uspace
+        .find_free_area(
+            VirtAddr::from_usize(USER_INTERP_BASE),
+            image_size,
+            search_range,
+            image_align,
+        )
+        .map(VirtAddr::as_usize)
+        .ok_or(AxError::NoMemory)
+}</pre></details><details><summary><code>kernel/src/mm/loader.rs:326-332</code>（核验源码切片）</summary><pre>        let elf = map_elf(uspace, USER_SPACE_BASE, elf)?;
+        let ldso = ldso
+            .map(|entry| {
+                let base = find_interpreter_base(uspace, entry)?;
+                map_elf(uspace, base, entry)
+            })
+            .transpose()?;</pre></details></div><div class='card m1'><div><strong>[M1-A] 支持 shebang 脚本递归解析与用户栈堆映射</strong> <code>kernel/src/mm/loader.rs:396-468</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 2/3</span></div><p>load_user_app_from_source 在 ELF 解析失败且数据以 &#x27;#!&#x27; 开头时，解析 shebang 行并重组参数递归加载；随后映射用户栈、填充栈数据、映射用户堆。该 shebang 递归加载与完整用户栈/堆布局超越仅加载 ELF 的基线。</p><div class='meta'><strong>能力：</strong>shebang 脚本解析与递归加载，以及用户栈数据填充与用户堆映射的完整用户程序加载闭环</div><div class='meta'><strong>超越基线：</strong>Tier-0 基线通常仅加载 ELF 可执行文件，缺少 shebang 脚本递归解析与完整栈/堆布局</div><div class='reason'><strong>第二阶段独立裁决：</strong>源码证实 load_user_app_from_source 在 ELF 解析失败且数据以 &#x27;#!&#x27; 开头时解析 shebang 行、重组参数并递归调用 load_user_app 重新加载（loader.rs:413-431），随后映射用户栈、用 app_stack_region 填充栈数据并映射用户堆（loader.rs:434-465），构成完整用户程序加载闭环。Tier-0 基线仅加载 ELF，缺少 shebang 递归解析与完整栈/堆布局，故该实现超越基线。</div><details><summary><code>kernel/src/mm/loader.rs:413-431</code>（核验源码切片）</summary><pre>    let (entry, auxv) = match load_result {
+        Ok((entry, auxv)) =&gt; (entry, auxv),
+        Err(data) =&gt; {
+            if data.starts_with(b&quot;#!&quot;) {
+                let head = &amp;data[2..data.len().min(256)];
+                let pos = head.iter().position(|c| *c == b&#x27;\n&#x27;).unwrap_or(head.len());
+                let line = core::str::from_utf8(&amp;head[..pos]).map_err(|_| AxError::InvalidInput)?;
+
+                let new_args: Vec&lt;String&gt; = line
+                    .trim()
+                    .splitn(2, |c: char| c.is_ascii_whitespace())
+                    .map(|s| s.trim_ascii().to_owned())
+                    .chain(iter::once(path.to_owned()))
+                    .chain(args.iter().skip(1).cloned())
+                    .collect();
+                return load_user_app(uspace, None, &amp;new_args, envs);
+            }
+            return Err(AxError::InvalidExecutable);
+        }</pre></details><details><summary><code>kernel/src/mm/loader.rs:434-465</code>（核验源码切片）</summary><pre>    let ustack_top = VirtAddr::from_usize(crate::config::USER_STACK_TOP);
+    let ustack_size = crate::config::USER_STACK_SIZE;
+    let ustack_start = ustack_top - ustack_size;
+    debug!(&quot;Mapping user stack: {ustack_start:#x?} -&gt; {ustack_top:#x?}&quot;);
+
+    uspace.map(
+        ustack_start,
+        ustack_size,
+        MappingFlags::READ | MappingFlags::WRITE | MappingFlags::USER,
+        false,
+        Backend::new_alloc(ustack_start, PageSize::Size4K),
+    )?;
+
+    let stack_data = app_stack_region(args, envs, &amp;auxv, ustack_top.into());
+    let user_sp = ustack_top - stack_data.len();
+    let user_sp_aligned = user_sp.align_down_4k();
+    uspace.populate_area(
+        user_sp_aligned,
+        (ustack_top - user_sp_aligned).align_up_4k(),
+        MappingFlags::READ | MappingFlags::WRITE,
+    )?;
+    uspace.write(user_sp, stack_data.as_slice())?;
+
+    let heap_start = VirtAddr::from_usize(crate::config::USER_HEAP_BASE);
+    let heap_size = crate::config::USER_HEAP_SIZE;
+    uspace.map(
+        heap_start,
+        heap_size,
+        MappingFlags::READ | MappingFlags::WRITE | MappingFlags::USER,
+        true,
+        Backend::new_alloc(heap_start, PageSize::Size4K),
+    )?;</pre></details><details><summary><code>kernel/src/mm/loader.rs:434-455</code>（核验源码切片）</summary><pre>    let ustack_top = VirtAddr::from_usize(crate::config::USER_STACK_TOP);
+    let ustack_size = crate::config::USER_STACK_SIZE;
+    let ustack_start = ustack_top - ustack_size;
+    debug!(&quot;Mapping user stack: {ustack_start:#x?} -&gt; {ustack_top:#x?}&quot;);
+
+    uspace.map(
+        ustack_start,
+        ustack_size,
+        MappingFlags::READ | MappingFlags::WRITE | MappingFlags::USER,
+        false,
+        Backend::new_alloc(ustack_start, PageSize::Size4K),
+    )?;
+
+    let stack_data = app_stack_region(args, envs, &amp;auxv, ustack_top.into());
+    let user_sp = ustack_top - stack_data.len();
+    let user_sp_aligned = user_sp.align_down_4k();
+    uspace.populate_area(
+        user_sp_aligned,
+        (ustack_top - user_sp_aligned).align_up_4k(),
+        MappingFlags::READ | MappingFlags::WRITE,
+    )?;
+    uspace.write(user_sp, stack_data.as_slice())?;</pre></details><details><summary><code>kernel/src/mm/loader.rs:457-465</code>（核验源码切片）</summary><pre>    let heap_start = VirtAddr::from_usize(crate::config::USER_HEAP_BASE);
+    let heap_size = crate::config::USER_HEAP_SIZE;
+    uspace.map(
+        heap_start,
+        heap_size,
+        MappingFlags::READ | MappingFlags::WRITE | MappingFlags::USER,
+        true,
+        Backend::new_alloc(heap_start, PageSize::Size4K),
+    )?;</pre></details></div><div class='card m1'><div><strong>[M1-B] LoongArch 按活跃页表根筛选的跨核 TLB 刷新</strong> <code>kernel/src/mm/tlb.rs:10-25</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 2/3</span></div><p>LoongArch 侧同样维护每 CPU 活跃页表根数组，flush_tlb_on_active_cpus 通过 crate::ipi::run_on_selected_cpus 的谓词回调仅选中当前活跃 root 匹配的 CPU（或 root==0 时全选），再在目标核上执行 axhal::asm::flush_tlb，实现定向而非无差别广播的跨核 TLB 一致性维护。</p><div class='meta'><strong>能力：</strong>基于活跃页表根谓词筛选的跨核 IPI TLB 刷新</div><div class='meta'><strong>超越基线：</strong>Tier-0 基线通常仅本地刷新或全核广播，缺少按活跃地址空间定向选择目标核的机制</div><div class='meta'><strong>阶段一存疑点：</strong>需第二阶段核对 kernel/src/ipi.rs 中 run_on_selected_cpus 的谓词筛选与 IPI 串行广播守卫实现，确认定向刷新语义真实闭环。</div><div class='reason'><strong>第二阶段独立裁决：</strong>源码证实 LoongArch 侧维护每 CPU 活跃页表根数组 ACTIVE_PAGE_TABLE_ROOTS，flush_tlb_on_active_cpus 通过 crate::ipi::run_on_selected_cpus 的谓词回调仅选中活跃 root 匹配的 CPU（root==0 时全选），并在目标核执行 axhal::asm::flush_tlb；ipi.rs 中 run_on_selected_cpus 真实实现谓词筛选、BroadcastGuard 串行广播守卫与完成计数等待，定向刷新语义闭环，超越 Tier-0 仅本地刷新或全核广播的基线。</div><details><summary><code>kernel/src/mm/tlb.rs:15-25</code>（核验源码切片）</summary><pre>    pub(crate) fn flush_tlb_on_active_cpus(root_paddr: PhysAddr, vaddr: Option&lt;VirtAddr&gt;) {
+        let root = root_paddr.as_usize();
+        let flush_all_roots = root == 0;
+
+        crate::ipi::run_on_selected_cpus(
+            move |cpu| {
+                flush_all_roots || ACTIVE_PAGE_TABLE_ROOTS[cpu].load(Ordering::Acquire) == root
+            },
+            move || axhal::asm::flush_tlb(vaddr),
+        );
+    }</pre></details><details><summary><code>kernel/src/ipi.rs:37-74</code>（核验源码切片）</summary><pre>pub fn run_on_selected_cpus(
+    mut selected: impl FnMut(usize) -&gt; bool,
+    callback: impl Fn() + Send + Sync + &#x27;static,
+) {
+    assert!(
+        axhal::asm::irqs_enabled(),
+        &quot;synchronous IPI selection requires interrupts to be enabled&quot;
+    );
+
+    let _preempt_guard = kernel_guard::NoPreempt::new();
+    let _broadcast_guard = BroadcastGuard::acquire();
+    let mut targets = [false; axconfig::plat::CPU_NUM];
+    let mut target_count = 0;
+    for cpu in 0..axhal::cpu_num() {
+        if selected(cpu) {
+            targets[cpu] = true;
+            target_count += 1;
+        }
+    }
+    if target_count == 0 {
+        return;
+    }
+
+    let callback = Arc::new(callback);
+    let completed = Arc::new(AtomicUsize::new(0));
+    let remote_completed = completed.clone();
+    axipi::run_on_each_cpu(move || {
+        let cpu = axhal::percpu::this_cpu_id();
+        if targets[cpu] {
+            callback();
+            remote_completed.fetch_add(1, Ordering::Release);
+        }
+    });
+
+    while completed.load(Ordering::Acquire) &lt; target_count {
+        spin_loop();
+    }
+}</pre></details><details><summary><code>kernel/src/mm/tlb.rs:10-13</code>（核验源码切片）</summary><pre>    pub(crate) fn note_page_table_switch(root_paddr: PhysAddr) {
+        let cpu = axhal::percpu::this_cpu_id();
+        ACTIVE_PAGE_TABLE_ROOTS[cpu].store(root_paddr.as_usize(), Ordering::Release);
+    }</pre></details><details><summary><code>kernel/src/mm/tlb.rs:7-25</code>（核验源码切片）</summary><pre>    static ACTIVE_PAGE_TABLE_ROOTS: [AtomicUsize; axconfig::plat::CPU_NUM] =
+        [const { AtomicUsize::new(0) }; axconfig::plat::CPU_NUM];
+
+    pub(crate) fn note_page_table_switch(root_paddr: PhysAddr) {
+        let cpu = axhal::percpu::this_cpu_id();
+        ACTIVE_PAGE_TABLE_ROOTS[cpu].store(root_paddr.as_usize(), Ordering::Release);
+    }
+
+    pub(crate) fn flush_tlb_on_active_cpus(root_paddr: PhysAddr, vaddr: Option&lt;VirtAddr&gt;) {
+        let root = root_paddr.as_usize();
+        let flush_all_roots = root == 0;
+
+        crate::ipi::run_on_selected_cpus(
+            move |cpu| {
+                flush_all_roots || ACTIVE_PAGE_TABLE_ROOTS[cpu].load(Ordering::Acquire) == root
+            },
+            move || axhal::asm::flush_tlb(vaddr),
+        );
+    }</pre></details><details><summary><code>kernel/src/mm/tlb.rs:153-160</code>（核验源码切片）</summary><pre>    #[cfg(target_arch = &quot;loongarch64&quot;)]
+    {
+        note_page_table_switch(axhal::asm::read_user_page_table());
+        assert!(
+            axcpu::asm::register_page_table_switch_handler(note_page_table_switch),
+            &quot;page-table switch handler is already installed&quot;
+        );
+    }</pre></details></div><div class='card m1'><div><strong>[M1-B] RISC-V 按活跃页表根定向跨核 TLB 刷新与 SBI RFENCE 批量掩码</strong> <code>kernel/src/mm/tlb.rs:58-120</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>通过每 CPU 的 ACTIVE_PAGE_TABLE_ROOTS 原子数组记录当前活跃页表根，仅向确实使用目标 root 的 CPU 发送远程 SFENCE.VMA，避免无差别全核广播；并按 Linux SBI v0.2 RFENCE 批处理方式，将逻辑 CPU 映射为固件 hart ID 后聚合成 XLEN 宽 HartMask，处理 hart ID 非稠密/非有序及 OpenSBI 启动 hart 占位零号槽的情况，必要时拆分为多次 remote_sfence_vma 调用。</p><div class='meta'><strong>能力：</strong>基于活跃页表根的定向跨核 TLB shootdown，配合 SBI RFENCE HartMask 批量聚合与拆分发送</div><div class='meta'><strong>超越基线：</strong>Tier-0 基线通常仅做本地 TLB 刷新或简单全核 IPI 广播，无按活跃地址空间定向筛选与固件 hart ID 掩码批量聚合</div><div class='reason'><strong>第二阶段独立裁决：</strong>源码真实落地了按活跃页表根定向的跨核 TLB 刷新：ACTIVE_PAGE_TABLE_ROOTS 每 CPU 原子数组记录活跃 root，note_page_table_switch 在切换时发布，flush_tlb_on_active_cpus 仅对 root 匹配的 CPU 发送刷新；并实现 SBI RFENCE HartMask 聚合：遍历逻辑 CPU 映射为固件 hart ID，处理非稠密/非有序 hart ID（too_far_below/too_far_above 拆分、hart_id&lt;hart_mask_base 时左移重定基），必要时多次 remote_sfence_vma，init 中校验 RFENCE 扩展可用。该定向筛选与掩码批量聚合超越 Tier-0 的全核广播/本地刷新基线，属 M1-B。</div><details><summary><code>kernel/src/mm/tlb.rs:58-120</code>（核验源码切片）</summary><pre>    pub(super) fn flush_tlb_on_active_cpus(root_paddr: PhysAddr, vaddr: Option&lt;VirtAddr&gt;) {
+        // Moss currently uses ASID 0 and performs a local full TLB flush
+        // whenever a CPU changes page-table roots. Therefore a CPU can retain
+        // translations for `root` only while this array says that `root` is
+        // active there. A CPU racing into the address space publishes `root`
+        // before changing SATP and then flushes locally; a CPU racing out can
+        // be included unnecessarily, but cannot be missed while using user
+        // translations from the old root.
+        let root = root_paddr.as_usize();
+        let flush_all_roots = root == 0;
+        let current = axhal::percpu::this_cpu_id();
+
+        if flush_all_roots || ACTIVE_PAGE_TABLE_ROOTS[current].load(Ordering::Acquire) == root {
+            axhal::asm::flush_tlb(vaddr);
+        }
+
+        let cpu_num = axhal::cpu_num();
+        let mask_width = usize::BITS as usize;
+        let (start, size) = vaddr.map_or((0, usize::MAX), |addr| (addr.as_usize(), PAGE_SIZE_4K));
+
+        // Follow Linux&#x27;s SBI v0.2 RFENCE batching: select CPUs in the logical
+        // namespace, translate each one to a firmware hart ID, then emit one
+        // or more XLEN-wide HartMasks. Hart IDs need not be dense or ordered;
+        // in particular, the OpenSBI boot hart occupies logical CPU slot zero.
+        let mut hart_mask = 0usize;
+        let mut hart_mask_base = 0usize;
+        let mut highest_hart = 0usize;
+
+        for cpu in 0..cpu_num {
+            if cpu == current
+                || (!flush_all_roots
+                    &amp;&amp; ACTIVE_PAGE_TABLE_ROOTS[cpu].load(Ordering::Acquire) != root)
+            {
+                continue;
+            }
+
+            let hart_id = axhal::cpu_hardware_id(cpu);
+            if hart_mask != 0 {
+                let too_far_below = hart_id &lt; highest_hart &amp;&amp; highest_hart - hart_id &gt;= mask_width;
+                let too_far_above =
+                    hart_id &gt;= hart_mask_base &amp;&amp; hart_id - hart_mask_base &gt;= mask_width;
+                if too_far_below || too_far_above {
+                    remote_sfence_vma(hart_mask, hart_mask_base, start, size);
+                    hart_mask = 0;
+                } else if hart_id &lt; hart_mask_base {
+                    hart_mask &lt;&lt;= hart_mask_base - hart_id;
+                    hart_mask_base = hart_id;
+                }
+            }
+
+            if hart_mask == 0 {
+                hart_mask_base = hart_id;
+                highest_hart = hart_id;
+            } else {
+                highest_hart = highest_hart.max(hart_id);
+            }
+            hart_mask |= 1usize &lt;&lt; (hart_id - hart_mask_base);
+        }
+
+        if hart_mask != 0 {
+            remote_sfence_vma(hart_mask, hart_mask_base, start, size);
+        }
+    }</pre></details><details><summary><code>kernel/src/mm/tlb.rs:44-47</code>（核验源码切片）</summary><pre>    pub(super) fn note_page_table_switch(root_paddr: PhysAddr) {
+        let cpu = axhal::percpu::this_cpu_id();
+        ACTIVE_PAGE_TABLE_ROOTS[cpu].store(root_paddr.as_usize(), Ordering::Release);
+    }</pre></details><details><summary><code>kernel/src/mm/tlb.rs:137-151</code>（核验源码切片）</summary><pre>pub fn init() {
+    #[cfg(target_arch = &quot;riscv64&quot;)]
+    assert!(
+        axhal::cpu_num() == 1 || sbi_rt::probe_extension(sbi_rt::Fence).is_available(),
+        &quot;RISC-V SMP requires the SBI RFENCE extension&quot;
+    );
+
+    #[cfg(target_arch = &quot;riscv64&quot;)]
+    {
+        note_page_table_switch(axhal::asm::read_user_page_table());
+        assert!(
+            axcpu::asm::register_page_table_switch_handler(note_page_table_switch),
+            &quot;page-table switch handler is already installed&quot;
+        );
+    }</pre></details><details><summary><code>kernel/src/mm/tlb.rs:86-118</code>（核验源码切片）</summary><pre>        for cpu in 0..cpu_num {
+            if cpu == current
+                || (!flush_all_roots
+                    &amp;&amp; ACTIVE_PAGE_TABLE_ROOTS[cpu].load(Ordering::Acquire) != root)
+            {
+                continue;
+            }
+
+            let hart_id = axhal::cpu_hardware_id(cpu);
+            if hart_mask != 0 {
+                let too_far_below = hart_id &lt; highest_hart &amp;&amp; highest_hart - hart_id &gt;= mask_width;
+                let too_far_above =
+                    hart_id &gt;= hart_mask_base &amp;&amp; hart_id - hart_mask_base &gt;= mask_width;
+                if too_far_below || too_far_above {
+                    remote_sfence_vma(hart_mask, hart_mask_base, start, size);
+                    hart_mask = 0;
+                } else if hart_id &lt; hart_mask_base {
+                    hart_mask &lt;&lt;= hart_mask_base - hart_id;
+                    hart_mask_base = hart_id;
+                }
+            }
+
+            if hart_mask == 0 {
+                hart_mask_base = hart_id;
+                highest_hart = hart_id;
+            } else {
+                highest_hart = highest_hart.max(hart_id);
+            }
+            hart_mask |= 1usize &lt;&lt; (hart_id - hart_mask_base);
+        }
+
+        if hart_mask != 0 {
+            remote_sfence_vma(hart_mask, hart_mask_base, start, size);</pre></details><details><summary><code>kernel/src/mm/tlb.rs:146-164</code>（核验源码切片）</summary><pre>        note_page_table_switch(axhal::asm::read_user_page_table());
+        assert!(
+            axcpu::asm::register_page_table_switch_handler(note_page_table_switch),
+            &quot;page-table switch handler is already installed&quot;
+        );
+    }
+
+    #[cfg(target_arch = &quot;loongarch64&quot;)]
+    {
+        note_page_table_switch(axhal::asm::read_user_page_table());
+        assert!(
+            axcpu::asm::register_page_table_switch_handler(note_page_table_switch),
+            &quot;page-table switch handler is already installed&quot;
+        );
+    }
+
+    assert!(
+        axhal::paging::register_tlb_flush_handler(flush_tlb_on_all_cpus),
+        &quot;TLB flush handler is already installed&quot;</pre></details><details><summary><code>kernel/src/mm/tlb.rs:86-119</code>（核验源码切片）</summary><pre>        for cpu in 0..cpu_num {
+            if cpu == current
+                || (!flush_all_roots
+                    &amp;&amp; ACTIVE_PAGE_TABLE_ROOTS[cpu].load(Ordering::Acquire) != root)
+            {
+                continue;
+            }
+
+            let hart_id = axhal::cpu_hardware_id(cpu);
+            if hart_mask != 0 {
+                let too_far_below = hart_id &lt; highest_hart &amp;&amp; highest_hart - hart_id &gt;= mask_width;
+                let too_far_above =
+                    hart_id &gt;= hart_mask_base &amp;&amp; hart_id - hart_mask_base &gt;= mask_width;
+                if too_far_below || too_far_above {
+                    remote_sfence_vma(hart_mask, hart_mask_base, start, size);
+                    hart_mask = 0;
+                } else if hart_id &lt; hart_mask_base {
+                    hart_mask &lt;&lt;= hart_mask_base - hart_id;
+                    hart_mask_base = hart_id;
+                }
+            }
+
+            if hart_mask == 0 {
+                hart_mask_base = hart_id;
+                highest_hart = hart_id;
+            } else {
+                highest_hart = highest_hart.max(hart_id);
+            }
+            hart_mask |= 1usize &lt;&lt; (hart_id - hart_mask_base);
+        }
+
+        if hart_mask != 0 {
+            remote_sfence_vma(hart_mask, hart_mask_base, start, size);
+        }</pre></details><details><summary><code>kernel/src/mm/tlb.rs:58-72</code>（核验源码切片）</summary><pre>    pub(super) fn flush_tlb_on_active_cpus(root_paddr: PhysAddr, vaddr: Option&lt;VirtAddr&gt;) {
+        // Moss currently uses ASID 0 and performs a local full TLB flush
+        // whenever a CPU changes page-table roots. Therefore a CPU can retain
+        // translations for `root` only while this array says that `root` is
+        // active there. A CPU racing into the address space publishes `root`
+        // before changing SATP and then flushes locally; a CPU racing out can
+        // be included unnecessarily, but cannot be missed while using user
+        // translations from the old root.
+        let root = root_paddr.as_usize();
+        let flush_all_roots = root == 0;
+        let current = axhal::percpu::this_cpu_id();
+
+        if flush_all_roots || ACTIVE_PAGE_TABLE_ROOTS[current].load(Ordering::Acquire) == root {
+            axhal::asm::flush_tlb(vaddr);
+        }</pre></details></div><div class='card m1'><div><strong>[M1-A] 带游标与引用计数的交换槽位分配</strong> <code>kernel/src/swap.rs:64-86</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>reserve在refs数组上以游标循环扫描空闲槽，跳过永久保留的头页，分配后置引用计数并推进游标；retain/release实现引用计数增减与used统计，支持共享页多次保留。</p><div class='meta'><strong>能力：</strong>基于引用计数与循环游标的交换槽位分配与生命周期管理</div><div class='meta'><strong>超越基线：</strong>Tier-0基线无交换槽位管理；本实现提供带引用计数与游标的槽位分配器</div><div class='reason'><strong>第二阶段独立裁决：</strong>源码证实 swap.rs 实现了带引用计数与循环游标的交换槽位分配器：reserve 在 refs 数组上以 cursor 循环扫描空闲槽（跳过 SWAP_HEADER_PAGES 保留头页），分配后置 refs[slot]=1、used+=1 并推进游标；retain_slot/release_slot 实现引用计数增减、溢出与非法槽守卫及 used 统计，支持共享页多次保留。该机制超越 Tier-0 基线（基线无交换槽位管理），属 M1-A 交换子系统深度实现。</div><details><summary><code>kernel/src/swap.rs:64-85</code>（核验源码切片）</summary><pre>    fn reserve(&amp;mut self) -&gt; Option&lt;usize&gt; {
+        if self.refs.len() &lt;= SWAP_HEADER_PAGES || self.used + SWAP_HEADER_PAGES &gt;= self.refs.len()
+        {
+            return None;
+        }
+        let usable = self.refs.len() - SWAP_HEADER_PAGES;
+        for offset in 0..usable {
+            let slot = SWAP_HEADER_PAGES
+                + (self.cursor.saturating_sub(SWAP_HEADER_PAGES) + offset) % usable;
+            if self.refs[slot] == 0 {
+                self.refs[slot] = 1;
+                self.used += 1;
+                self.cursor = if slot + 1 &lt; self.refs.len() {
+                    slot + 1
+                } else {
+                    SWAP_HEADER_PAGES
+                };
+                return Some(slot);
+            }
+        }
+        None
+    }</pre></details><details><summary><code>kernel/src/swap.rs:193-228</code>（核验源码切片）</summary><pre>pub(crate) fn retain_slot(slot: usize) -&gt; bool {
+    let mut guard = SWAP.lock();
+    let Some(state) = guard.as_mut() else {
+        return false;
+    };
+    let Some(count) = state.refs.get_mut(slot) else {
+        return false;
+    };
+    if *count == 0 || *count == u16::MAX {
+        return false;
+    }
+    let Some(next) = count.checked_add(1) else {
+        return false;
+    };
+    *count = next;
+    true
+}
+
+pub(crate) fn release_slot(slot: usize) {
+    let mut guard = SWAP.lock();
+    let Some(state) = guard.as_mut() else {
+        return;
+    };
+    let Some(count) = state.refs.get_mut(slot) else {
+        warn!(&quot;MOSS_SWAP release ignored for invalid slot {slot}&quot;);
+        return;
+    };
+    if *count == 0 || *count == u16::MAX {
+        warn!(&quot;MOSS_SWAP release ignored for unowned slot {slot}&quot;);
+        return;
+    }
+    *count -= 1;
+    if *count == 0 {
+        state.used = state.used.saturating_sub(1);
+    }
+}</pre></details><details><summary><code>kernel/src/swap.rs:166-174</code>（核验源码切片）</summary><pre>    let mut refs = vec![0; expected_logical];
+    refs[0] = u16::MAX;
+    let extent_count = extents.len();
+    *SWAP.lock() = Some(SwapState {
+        extents,
+        refs,
+        cursor: SWAP_HEADER_PAGES,
+        used: 0,
+    });</pre></details></div><div class='card m1'><div><strong>[M1-A] 基于DTB extent映射的匿名页交换后端初始化</strong> <code>kernel/src/swap.rs:99-183</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>从/chosen读取moss,swap-extents-0..7或legacy单属性，逐extent校验逻辑页连续性、LBA范围与溢出，保留Linux swap头页，构建refs引用计数数组与游标，并启动后台回收线程，形成完整匿名页交换后端。</p><div class='meta'><strong>能力：</strong>解析设备树extent映射并建立带引用计数的匿名页交换槽位管理，含边界与溢出校验</div><div class='meta'><strong>超越基线：</strong>Tier-0基线通常仅有静态页帧链表或简单bump分配器，无匿名页Swap机制；本实现落地了带高低水位与后台回收线程的匿名页Swap后端</div><div class='reason'><strong>第二阶段独立裁决：</strong>切片证实 swap.rs 真实落地了 DTB extent 解析与校验：从 /chosen 读取 moss,swap-extents-0..7 或 legacy 单属性，逐 extent 校验逻辑页连续性（logical_page != expected_logical）、页数非零、checked_add 溢出与 LBA 范围（last_lba &lt;= disk_lba），保留 Linux swap 头页（refs[0]=u16::MAX、cursor=SWAP_HEADER_PAGES），构建 refs 引用计数数组与游标，并在 init 末尾调用 start_background_reclaim_worker 启动后台回收线程；reserve 以游标环形扫描空闲槽位并维护 used 计数，形成完整匿名页交换槽位管理。该机制超越 Tier-0 基线（静态页帧链表/简单 bump 分配器、无匿名页 Swap），且非空桩或透传外部库，核心逻辑均在本地源码闭环。</div><details><summary><code>kernel/src/swap.rs:99-183</code>（核验源码切片）</summary><pre>pub(crate) fn init() {
+    let legacy = axhal::dtb::get_chosen_property(&quot;moss,swap-extents&quot;);
+    let property_count = if legacy.is_some() {
+        1
+    } else {
+        DT_PROPERTIES
+            .iter()
+            .take_while(|name| axhal::dtb::get_chosen_property(name).is_some())
+            .count()
+    };
+    if property_count == 0 {
+        warn!(&quot;MOSS_SWAP disabled: /chosen swap extent properties are absent&quot;);
+        return;
+    }
+
+    let mut extents = Vec::new();
+    let mut expected_logical = 0usize;
+    for property_index in 0..property_count {
+        let raw = legacy.unwrap_or_else(|| {
+            axhal::dtb::get_chosen_property(DT_PROPERTIES[property_index])
+                .expect(&quot;counted swap extent property disappeared&quot;)
+        });
+        if raw.is_empty() || raw.len() % (CELLS_PER_EXTENT * 4) != 0 {
+            warn!(
+                &quot;MOSS_SWAP disabled: malformed extent property {} length {}&quot;,
+                property_index,
+                raw.len()
+            );
+            return;
+        }
+        extents.reserve(raw.len() / (CELLS_PER_EXTENT * 4));
+        for cells in raw.chunks_exact(CELLS_PER_EXTENT * 4) {
+            let logical_page = be_u32(&amp;cells[0..4]) as usize;
+            let disk_lba = be_u32(&amp;cells[4..8]) as u64;
+            let pages = be_u32(&amp;cells[8..12]) as usize;
+            if pages == 0 || logical_page != expected_logical {
+                warn!(
+                    &quot;MOSS_SWAP disabled: non-contiguous extent logical={} expected={} pages={}&quot;,
+                    logical_page, expected_logical, pages
+                );
+                return;
+            }
+            let Some(next_logical) = logical_page.checked_add(pages) else {
+                warn!(&quot;MOSS_SWAP disabled: extent page count overflow&quot;);
+                return;
+            };
+            let Some(last_lba) = disk_lba.checked_add((pages as u64).saturating_mul(8)) else {
+                warn!(&quot;MOSS_SWAP disabled: extent LBA overflow&quot;);
+                return;
+            };
+            if last_lba &lt;= disk_lba {
+                warn!(&quot;MOSS_SWAP disabled: invalid extent LBA range&quot;);
+                return;
+            }
+            extents.push(SwapExtent {
+                logical_page,
+                disk_lba,
+                pages,
+            });
+            expected_logical = next_logical;
+        }
+    }
+    if expected_logical &lt;= SWAP_HEADER_PAGES {
+        warn!(&quot;MOSS_SWAP disabled: no usable pages after the Linux swap header&quot;);
+        return;
+    }
+
+    let mut refs = vec![0; expected_logical];
+    refs[0] = u16::MAX;
+    let extent_count = extents.len();
+    *SWAP.lock() = Some(SwapState {
+        extents,
+        refs,
+        cursor: SWAP_HEADER_PAGES,
+        used: 0,
+    });
+    info!(
+        &quot;MOSS_SWAP enabled: usable_pages={} usable_mib={} extents={} header_pages_reserved={}&quot;,
+        expected_logical - SWAP_HEADER_PAGES,
+        (expected_logical - SWAP_HEADER_PAGES) * PAGE_SIZE_4K / (1024 * 1024),
+        extent_count,
+        SWAP_HEADER_PAGES
+    );
+    start_background_reclaim_worker();
+}</pre></details><details><summary><code>kernel/src/swap.rs:57-89</code>（核验源码切片）</summary><pre>    fn disk_lba(&amp;self, slot: usize) -&gt; Option&lt;u64&gt; {
+        let extent = self.extents.iter().find(|extent| {
+            slot &gt;= extent.logical_page &amp;&amp; slot - extent.logical_page &lt; extent.pages
+        })?;
+        Some(extent.disk_lba + ((slot - extent.logical_page) * 8) as u64)
+    }
+
+    fn reserve(&amp;mut self) -&gt; Option&lt;usize&gt; {
+        if self.refs.len() &lt;= SWAP_HEADER_PAGES || self.used + SWAP_HEADER_PAGES &gt;= self.refs.len()
+        {
+            return None;
+        }
+        let usable = self.refs.len() - SWAP_HEADER_PAGES;
+        for offset in 0..usable {
+            let slot = SWAP_HEADER_PAGES
+                + (self.cursor.saturating_sub(SWAP_HEADER_PAGES) + offset) % usable;
+            if self.refs[slot] == 0 {
+                self.refs[slot] = 1;
+                self.used += 1;
+                self.cursor = if slot + 1 &lt; self.refs.len() {
+                    slot + 1
+                } else {
+                    SWAP_HEADER_PAGES
+                };
+                return Some(slot);
+            }
+        }
+        None
+    }
+}
+
+static SWAP: SpinNoIrq&lt;Option&lt;SwapState&gt;&gt; = SpinNoIrq::new(None);
+static RECLAIM_ACTIVE: AtomicUsize = AtomicUsize::new(0);</pre></details><details><summary><code>kernel/src/swap.rs:324-329</code>（核验源码切片）</summary><pre>fn start_background_reclaim_worker() {
+    if RECLAIM_WORKER_STARTED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    axtask::spawn(|| background_reclaim_worker());
+}</pre></details></div><div class='card m1'><div><strong>[M1-B] 回收互斥与notify-before-wait防竞态</strong> <code>kernel/src/swap.rs:279-295</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 2/3</span></div><p>reclaim_aspace用RECLAIM_ACTIVE CAS保证单回收者，try_lock失败返回None要求重试而非误判空工作集；完成后notify_all。wait_for_reclaim在阻塞前检查ACTIVE并以谓词关闭notify-before-wait竞态，避免误报OOM。</p><div class='meta'><strong>能力：</strong>单回收者CAS互斥、锁竞争区分与notify-before-wait谓词等待的并发鲁棒性</div><div class='meta'><strong>超越基线：</strong>Tier-0基线无跨核回收互斥与OOM误报防护；本实现提供CAS单回收者与谓词等待防竞态</div><div class='reason'><strong>第二阶段独立裁决：</strong>源码证实该机制真实落地：reclaim_aspace 用 RECLAIM_ACTIVE.compare_exchange(0,1) 实现单回收者 CAS 互斥，try_lock 失败返回 None 要求调用方重试而非误判空工作集，完成后 store(0)+notify_all；wait_for_reclaim 先检查 ACTIVE 再以谓词 wait_until(ACTIVE==0) 关闭 notify-before-wait 竞态，避免误报 OOM。该跨核回收互斥与谓词等待防竞态超出 Tier-0 基线（基线无跨核回收互斥与 OOM 误报防护），属 M1-B 并发鲁棒性强化。</div><details><summary><code>kernel/src/swap.rs:279-295</code>（核验源码切片）</summary><pre>fn reclaim_aspace(aspace: &amp;AddrSpaceLock, limit: usize, allow_recent: bool) -&gt; Option&lt;usize&gt; {
+    if limit == 0
+        || !enabled()
+        || RECLAIM_ACTIVE
+            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+    {
+        return None;
+    }
+
+    let reclaimed = aspace
+        .try_lock()
+        .map(|mut guard| guard.swap_out_anonymous_pages(limit, allow_recent));
+    RECLAIM_ACTIVE.store(0, Ordering::Release);
+    RECLAIM_WAIT.notify_all(false);
+    reclaimed
+}</pre></details><details><summary><code>kernel/src/swap.rs:367-371</code>（核验源码切片）</summary><pre>pub(crate) fn wait_for_reclaim() {
+    if RECLAIM_ACTIVE.load(Ordering::Acquire) != 0 &amp;&amp; axtask::current_can_block() {
+        RECLAIM_WAIT.wait_until(|| RECLAIM_ACTIVE.load(Ordering::Acquire) == 0);
+    }
+}</pre></details><details><summary><code>kernel/src/swap.rs:301-322</code>（核验源码切片）</summary><pre>fn background_reclaim_worker() -&gt; ! {
+    loop {
+        RECLAIM_WORK.wait_until(|| !RECLAIM_QUEUE.lock().is_empty());
+        let Some(aspace) = RECLAIM_QUEUE.lock().pop_front() else {
+            continue;
+        };
+        let allocator = axalloc::global_allocator();
+        if allocator.available_pages() * PAGE_SIZE_4K &gt;= TARGET_FREE_BYTES {
+            continue;
+        }
+
+        let attempt = reclaim_aspace(&amp;aspace, BACKGROUND_RECLAIM_PAGES, false);
+        if allocator.available_pages() * PAGE_SIZE_4K &lt; TARGET_FREE_BYTES {
+            queue_background_reclaim(aspace);
+            match attempt {
+                None =&gt; axtask::sleep(BACKGROUND_LOCK_RETRY),
+                Some(0) =&gt; axtask::sleep(BACKGROUND_PROBE_RETRY),
+                Some(_) =&gt; axtask::yield_now(),
+            }
+        }
+    }
+}</pre></details><details><summary><code>kernel/src/swap.rs:312-320</code>（核验源码切片）</summary><pre>        let attempt = reclaim_aspace(&amp;aspace, BACKGROUND_RECLAIM_PAGES, false);
+        if allocator.available_pages() * PAGE_SIZE_4K &lt; TARGET_FREE_BYTES {
+            queue_background_reclaim(aspace);
+            match attempt {
+                None =&gt; axtask::sleep(BACKGROUND_LOCK_RETRY),
+                Some(0) =&gt; axtask::sleep(BACKGROUND_PROBE_RETRY),
+                Some(_) =&gt; axtask::yield_now(),
+            }
+        }</pre></details></div><div class='card m1'><div><strong>[M1-A] 高低水位驱动的后台回收工作线程</strong> <code>kernel/src/swap.rs:297-329</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>background_reclaim_worker在TARGET_FREE_BYTES水位下对队列中地址空间执行有界回收，按锁竞争/零回收/有进展分别sleep/yield，单worker避免AHCI争用，实现后台匿名页回收闭环。</p><div class='meta'><strong>能力：</strong>基于高低水位与有界增量回收的后台swap回收线程，含锁竞争退避与单worker串行化</div><div class='meta'><strong>超越基线：</strong>Tier-0基线无后台回收线程与水位机制；本实现具备LOW/TARGET/EMERGENCY三级水位与后台增量回收</div><div class='reason'><strong>第二阶段独立裁决：</strong>切片直接证实后台回收闭环真实落地：init() 在 swap 启用后调用 start_background_reclaim_worker() 启动单 worker；worker 以 TARGET_FREE_BYTES 水位判断，调用 reclaim_aspace 做有界回收（BACKGROUND_RECLAIM_PAGES=2048），并按锁竞争(None→sleep 10ms)、零回收(Some(0)→sleep 5s 给 PTE.D 观察窗口)、有进展(Some(_)→yield) 分别退避，且 RECLAIM_WORKER_STARTED 保证单 worker 串行化避免 AHCI 争用；reclaim_current_if_needed 以 LOW/EMERGENCY 水位触发入队与紧急同步回收，构成 LOW/TARGET/EMERGENCY 三级水位+后台增量回收，超越 Tier-0 基线（基线无后台回收线程与水位机制）。</div><details><summary><code>kernel/src/swap.rs:301-329</code>（核验源码切片）</summary><pre>fn background_reclaim_worker() -&gt; ! {
+    loop {
+        RECLAIM_WORK.wait_until(|| !RECLAIM_QUEUE.lock().is_empty());
+        let Some(aspace) = RECLAIM_QUEUE.lock().pop_front() else {
+            continue;
+        };
+        let allocator = axalloc::global_allocator();
+        if allocator.available_pages() * PAGE_SIZE_4K &gt;= TARGET_FREE_BYTES {
+            continue;
+        }
+
+        let attempt = reclaim_aspace(&amp;aspace, BACKGROUND_RECLAIM_PAGES, false);
+        if allocator.available_pages() * PAGE_SIZE_4K &lt; TARGET_FREE_BYTES {
+            queue_background_reclaim(aspace);
+            match attempt {
+                None =&gt; axtask::sleep(BACKGROUND_LOCK_RETRY),
+                Some(0) =&gt; axtask::sleep(BACKGROUND_PROBE_RETRY),
+                Some(_) =&gt; axtask::yield_now(),
+            }
+        }
+    }
+}
+
+fn start_background_reclaim_worker() {
+    if RECLAIM_WORKER_STARTED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    axtask::spawn(|| background_reclaim_worker());
+}</pre></details><details><summary><code>kernel/src/swap.rs:334-353</code>（核验源码切片）</summary><pre>pub(crate) fn reclaim_current_if_needed() -&gt; usize {
+    if !enabled() {
+        return 0;
+    }
+    let allocator = axalloc::global_allocator();
+    let available_bytes = allocator.available_pages() * PAGE_SIZE_4K;
+    if available_bytes &gt;= LOW_FREE_BYTES {
+        return 0;
+    }
+    let Some(aspace) = current_aspace() else {
+        return 0;
+    };
+    queue_background_reclaim(aspace);
+    if available_bytes &gt;= EMERGENCY_FREE_BYTES {
+        return 0;
+    }
+    let wanted = (TARGET_FREE_BYTES.saturating_sub(available_bytes) / PAGE_SIZE_4K)
+        .clamp(1, MAX_RECLAIM_PAGES);
+    reclaim_current_inner(wanted, true)
+}</pre></details><details><summary><code>kernel/src/swap.rs:34-41</code>（核验源码切片）</summary><pre>const LOW_FREE_BYTES: usize = 192 * 1024 * 1024;
+const TARGET_FREE_BYTES: usize = 256 * 1024 * 1024;
+const EMERGENCY_FREE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_RECLAIM_PAGES: usize = 8192;
+const BACKGROUND_RECLAIM_PAGES: usize = 2048;
+const BACKGROUND_LOCK_RETRY: Duration = Duration::from_millis(10);
+const BACKGROUND_PROBE_RETRY: Duration = Duration::from_secs(5);
+</pre></details><details><summary><code>kernel/src/swap.rs:297-329</code>（核验源码切片）</summary><pre>/// Maintain the high watermark outside the allocating compiler thread. Small
+/// bounded passes periodically release the address-space lock; a five-second
+/// retry gives freshly cleared PTE.D entries their observation window. One
+/// worker also prevents background swap from multiplying AHCI contention.
+fn background_reclaim_worker() -&gt; ! {
+    loop {
+        RECLAIM_WORK.wait_until(|| !RECLAIM_QUEUE.lock().is_empty());
+        let Some(aspace) = RECLAIM_QUEUE.lock().pop_front() else {
+            continue;
+        };
+        let allocator = axalloc::global_allocator();
+        if allocator.available_pages() * PAGE_SIZE_4K &gt;= TARGET_FREE_BYTES {
+            continue;
+        }
+
+        let attempt = reclaim_aspace(&amp;aspace, BACKGROUND_RECLAIM_PAGES, false);
+        if allocator.available_pages() * PAGE_SIZE_4K &lt; TARGET_FREE_BYTES {
+            queue_background_reclaim(aspace);
+            match attempt {
+                None =&gt; axtask::sleep(BACKGROUND_LOCK_RETRY),
+                Some(0) =&gt; axtask::sleep(BACKGROUND_PROBE_RETRY),
+                Some(_) =&gt; axtask::yield_now(),
+            }
+        }
+    }
+}
+
+fn start_background_reclaim_worker() {
+    if RECLAIM_WORKER_STARTED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    axtask::spawn(|| background_reclaim_worker());
+}</pre></details><details><summary><code>kernel/src/swap.rs:301-322</code>（核验源码切片）</summary><pre>fn background_reclaim_worker() -&gt; ! {
+    loop {
+        RECLAIM_WORK.wait_until(|| !RECLAIM_QUEUE.lock().is_empty());
+        let Some(aspace) = RECLAIM_QUEUE.lock().pop_front() else {
+            continue;
+        };
+        let allocator = axalloc::global_allocator();
+        if allocator.available_pages() * PAGE_SIZE_4K &gt;= TARGET_FREE_BYTES {
+            continue;
+        }
+
+        let attempt = reclaim_aspace(&amp;aspace, BACKGROUND_RECLAIM_PAGES, false);
+        if allocator.available_pages() * PAGE_SIZE_4K &lt; TARGET_FREE_BYTES {
+            queue_background_reclaim(aspace);
+            match attempt {
+                None =&gt; axtask::sleep(BACKGROUND_LOCK_RETRY),
+                Some(0) =&gt; axtask::sleep(BACKGROUND_PROBE_RETRY),
+                Some(_) =&gt; axtask::yield_now(),
+            }
+        }
+    }
+}</pre></details><details><summary><code>kernel/src/swap.rs:324-329</code>（核验源码切片）</summary><pre>fn start_background_reclaim_worker() {
+    if RECLAIM_WORKER_STARTED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    axtask::spawn(|| background_reclaim_worker());
+}</pre></details></div><div class='card m1'><div><strong>[M1-B] 高低水位分级回收与OOM前等待在途回收</strong> <code>kernel/src/swap.rs:331-371</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 2/3</span></div><p>reclaim_current_if_needed 按 LOW/EMERGENCY 水位分级：低水位仅排队后台回收，紧急水位同步回收；wait_for_reclaim 用 RECLAIM_ACTIVE 原子量与 WaitQueue 谓词关闭 notify-before-wait 竞态，避免误报 OOM。</p><div class='meta'><strong>能力：</strong>多级水位触发的分级回收与基于原子标志的 OOM 前等待在途回收同步</div><div class='meta'><strong>超越基线：</strong>Tier-0 基线无水位分级回收与 OOM 竞态防护；本实现提供分级触发与竞态关闭机制</div><div class='reason'><strong>第二阶段独立裁决：</strong>源码证实分级水位回收与OOM前等待在途回收均已真实落地：reclaim_current_if_needed 以 LOW_FREE_BYTES/EMERGENCY_FREE_BYTES 两级水位分流（低水位仅 queue_background_reclaim 排队后台回收，紧急水位才同步 reclaim_current_inner），reclaim_aspace 用 RECLAIM_ACTIVE 的 compare_exchange 保证单飞并在完成后 notify_all，wait_for_reclaim 以 RECLAIM_ACTIVE 谓词配合 wait_until 关闭 notify-before-wait 竞态，且 current_can_block 守卫避免不可阻塞上下文误等。该机制超越 Tier-0 基线（基线仅简单固定堆/无水位分级与 OOM 竞态防护），属 M1-B 并发鲁棒性强化。注意 swap 模块仅在 feature=ls2k1000 下编译，但该配置为受支持真实后端，不影响机制真实性。</div><details><summary><code>kernel/src/swap.rs:334-353</code>（核验源码切片）</summary><pre>pub(crate) fn reclaim_current_if_needed() -&gt; usize {
+    if !enabled() {
+        return 0;
+    }
+    let allocator = axalloc::global_allocator();
+    let available_bytes = allocator.available_pages() * PAGE_SIZE_4K;
+    if available_bytes &gt;= LOW_FREE_BYTES {
+        return 0;
+    }
+    let Some(aspace) = current_aspace() else {
+        return 0;
+    };
+    queue_background_reclaim(aspace);
+    if available_bytes &gt;= EMERGENCY_FREE_BYTES {
+        return 0;
+    }
+    let wanted = (TARGET_FREE_BYTES.saturating_sub(available_bytes) / PAGE_SIZE_4K)
+        .clamp(1, MAX_RECLAIM_PAGES);
+    reclaim_current_inner(wanted, true)
+}</pre></details><details><summary><code>kernel/src/swap.rs:279-295</code>（核验源码切片）</summary><pre>fn reclaim_aspace(aspace: &amp;AddrSpaceLock, limit: usize, allow_recent: bool) -&gt; Option&lt;usize&gt; {
+    if limit == 0
+        || !enabled()
+        || RECLAIM_ACTIVE
+            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+    {
+        return None;
+    }
+
+    let reclaimed = aspace
+        .try_lock()
+        .map(|mut guard| guard.swap_out_anonymous_pages(limit, allow_recent));
+    RECLAIM_ACTIVE.store(0, Ordering::Release);
+    RECLAIM_WAIT.notify_all(false);
+    reclaimed
+}</pre></details><details><summary><code>kernel/src/swap.rs:365-371</code>（核验源码切片）</summary><pre>/// Avoid reporting a false OOM when the other core is already returning pages
+/// to the global allocator. The predicate closes the notify-before-wait race.
+pub(crate) fn wait_for_reclaim() {
+    if RECLAIM_ACTIVE.load(Ordering::Acquire) != 0 &amp;&amp; axtask::current_can_block() {
+        RECLAIM_WAIT.wait_until(|| RECLAIM_ACTIVE.load(Ordering::Acquire) == 0);
+    }
+}</pre></details><details><summary><code>kernel/src/swap.rs:331-371</code>（核验源码切片）</summary><pre>/// Queue proactive reclaim once RAM crosses the low watermark. The allocating
+/// task continues while at least 64 MiB remains. Only the emergency band or an
+/// actual allocation failure bypasses working-set protection synchronously.
+pub(crate) fn reclaim_current_if_needed() -&gt; usize {
+    if !enabled() {
+        return 0;
+    }
+    let allocator = axalloc::global_allocator();
+    let available_bytes = allocator.available_pages() * PAGE_SIZE_4K;
+    if available_bytes &gt;= LOW_FREE_BYTES {
+        return 0;
+    }
+    let Some(aspace) = current_aspace() else {
+        return 0;
+    };
+    queue_background_reclaim(aspace);
+    if available_bytes &gt;= EMERGENCY_FREE_BYTES {
+        return 0;
+    }
+    let wanted = (TARGET_FREE_BYTES.saturating_sub(available_bytes) / PAGE_SIZE_4K)
+        .clamp(1, MAX_RECLAIM_PAGES);
+    reclaim_current_inner(wanted, true)
+}
+
+pub(crate) fn reclaim_current(limit: usize) -&gt; usize {
+    reclaim_current_inner(limit, true)
+}
+
+fn reclaim_current_inner(limit: usize, allow_recent: bool) -&gt; usize {
+    current_aspace()
+        .and_then(|aspace| reclaim_aspace(&amp;aspace, limit, allow_recent))
+        .unwrap_or(0)
+}
+
+/// Avoid reporting a false OOM when the other core is already returning pages
+/// to the global allocator. The predicate closes the notify-before-wait race.
+pub(crate) fn wait_for_reclaim() {
+    if RECLAIM_ACTIVE.load(Ordering::Acquire) != 0 &amp;&amp; axtask::current_can_block() {
+        RECLAIM_WAIT.wait_until(|| RECLAIM_ACTIVE.load(Ordering::Acquire) == 0);
+    }
+}</pre></details><details><summary><code>kernel/src/swap.rs:33-38</code>（核验源码切片）</summary><pre>const SWAP_HEADER_PAGES: usize = 1;
+const LOW_FREE_BYTES: usize = 192 * 1024 * 1024;
+const TARGET_FREE_BYTES: usize = 256 * 1024 * 1024;
+const EMERGENCY_FREE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_RECLAIM_PAGES: usize = 8192;
+const BACKGROUND_RECLAIM_PAGES: usize = 2048;</pre></details><details><summary><code>kernel/src/swap.rs:367-370</code>（核验源码切片）</summary><pre>pub(crate) fn wait_for_reclaim() {
+    if RECLAIM_ACTIVE.load(Ordering::Acquire) != 0 &amp;&amp; axtask::current_can_block() {
+        RECLAIM_WAIT.wait_until(|| RECLAIM_ACTIVE.load(Ordering::Acquire) == 0);
+    }</pre></details></div><div class='card m1'><div><strong>[M1-B] clone 失败时回滚进程/线程簿记并关闭已建 fd</strong> <code>kernel/src/syscall/task/clone.rs:337-363</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>定义 rollback_unspawned_clone 闭包，在 pidfd 加入 fd 表失败或 vm_write 失败时调用 exit_thread/exit/free 回滚已创建的进程与线程元数据，并关闭已分配的 pidfd，防止幽灵子进程与资源泄漏，体现系统鲁棒性设计。</p><div class='meta'><strong>能力：</strong>clone 元数据创建后 spawn 失败时的完整回滚与 fd 清理</div><div class='meta'><strong>超越基线：</strong>Tier-0 基线通常无失败回滚路径；本实现保证错误路径不泄漏进程/线程/fd 资源</div><div class='reason'><strong>第二阶段独立裁决：</strong>源码切片直接证实 clone 失败路径存在完整回滚：337-344 定义 rollback_unspawned_clone 闭包，调用 exit_thread/exit/free 撤销已创建的进程与线程簿记；351-356 在 pidfd 加入 fd 表失败时调用回滚并返回错误；358-362 在 vm_write 失败时先 close_file_like(fd) 关闭已分配 fd 再回滚。该错误路径闭环确实超越 Tier-0 基线（基线通常无失败回滚，易泄漏幽灵子进程与 fd），属于 M1-B 系统鲁棒性强化，且非空桩或注释吹嘘。</div><details><summary><code>kernel/src/syscall/task/clone.rs:337-344</code>（核验源码切片）</summary><pre>        let rollback_unspawned_clone = || {
+            // Clone metadata has been created but the task was not spawned.
+            // Roll back process/thread bookkeeping to avoid leaking a ghost child.
+            if new_proc_data.proc.exit_thread(tid, 0) {
+                new_proc_data.proc.exit();
+                new_proc_data.proc.free();
+            }
+        };</pre></details><details><summary><code>kernel/src/syscall/task/clone.rs:351-362</code>（核验源码切片）</summary><pre>            let fd = match pidfd_obj.add_to_fd_table(true) {
+                Ok(fd) =&gt; fd,
+                Err(err) =&gt; {
+                    rollback_unspawned_clone();
+                    return Err(err);
+                }
+            };
+            if let Err(err) = (pidfd as *mut i32).vm_write(fd) {
+                let _ = close_file_like(fd);
+                rollback_unspawned_clone();
+                return Err(err.into());
+            }</pre></details><details><summary><code>kernel/src/syscall/task/clone.rs:337-363</code>（核验源码切片）</summary><pre>        let rollback_unspawned_clone = || {
+            // Clone metadata has been created but the task was not spawned.
+            // Roll back process/thread bookkeeping to avoid leaking a ghost child.
+            if new_proc_data.proc.exit_thread(tid, 0) {
+                new_proc_data.proc.exit();
+                new_proc_data.proc.free();
+            }
+        };
+        if flags.contains(CloneFlags::PIDFD) &amp;&amp; pidfd != 0 {
+            let pidfd_obj = if flags.contains(CloneFlags::THREAD) {
+                PidFd::new_thread(&amp;thr)
+            } else {
+                PidFd::new_process(&amp;new_proc_data)
+            };
+            let fd = match pidfd_obj.add_to_fd_table(true) {
+                Ok(fd) =&gt; fd,
+                Err(err) =&gt; {
+                    rollback_unspawned_clone();
+                    return Err(err);
+                }
+            };
+            if let Err(err) = (pidfd as *mut i32).vm_write(fd) {
+                let _ = close_file_like(fd);
+                rollback_unspawned_clone();
+                return Err(err.into());
+            }
+        }</pre></details><details><summary><code>kernel/src/syscall/task/clone.rs:328-336</code>（核验源码切片）</summary><pre>        new_proc_data.proc.add_thread(tid);
+
+        let thr = Thread::new(tid, new_proc_data.clone());
+        if !flags.contains(CloneFlags::VM) {
+            thr.inherit_rseq_from(curr.as_thread());
+        }
+        if flags.contains(CloneFlags::CHILD_CLEARTID) {
+            thr.set_clear_child_tid(child_tid);
+        }</pre></details></div><div class='card m1'><div><strong>[M1-B] 按锁地址排序的双队列原子唤醒重排队防死锁</strong> <code>kernel/src/task/futex.rs:138-184</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>wake_requeue 在同一临界区内完成源队列唤醒与向目标队列的迁移，避免移除与插入之间的间隙丢失并发唤醒；并通过比较两个 SpinNoIrq 队列地址的稳定顺序决定加锁次序，使双向并发 requeue 不会形成 ABBA 死锁，同时用 ptr::eq 处理自引用退化情形。</p><div class='meta'><strong>能力：</strong>跨两个等待队列的原子 wake+requeue 操作，配合按锁对象地址排序的加锁顺序防死锁</div><div class='meta'><strong>超越基线：</strong>Tier-0 同步/IPC 基线仅提供基础环形缓冲管道与简单自旋锁，无按锁地址排序的双锁防死锁策略与原子重排队语义</div><div class='reason'><strong>第二阶段独立裁决：</strong>源码切片直接证实了该候选所宣称的机制：wake_requeue 在同一临界区内先对源队列执行唤醒（retain 中 store+poll.wake），再通过 source.drain(..moved) 与 target.extend 原子迁移剩余等待者，避免移除与插入间隙丢失唤醒；并通过 core::ptr::from_ref(&amp;self.queue).addr() 比较两个 SpinNoIrq 队列地址的稳定顺序决定加锁次序，使双向并发 requeue 不会形成 ABBA 死锁；同时用 core::ptr::eq(self, target) 处理自引用退化情形。该实现超越 Tier-0 基线（基础环形缓冲管道与简单自旋锁，无按锁地址排序的双锁防死锁策略与原子重排队语义），属 M1-B 多核并发与系统鲁棒性强化。</div><details><summary><code>kernel/src/task/futex.rs:138-184</code>（核验源码切片）</summary><pre>    pub fn wake_requeue(
+        &amp;self,
+        wake_count: usize,
+        requeue_count: usize,
+        target: &amp;WaitQueue,
+    ) -&gt; usize {
+        if core::ptr::eq(self, target) {
+            return self.wake(wake_count, u32::MAX);
+        }
+
+        fn apply(
+            source: &amp;mut VecDeque&lt;(Arc&lt;AtomicBool&gt;, u32, Arc&lt;PollSet&gt;)&gt;,
+            target: &amp;mut VecDeque&lt;(Arc&lt;AtomicBool&gt;, u32, Arc&lt;PollSet&gt;)&gt;,
+            wake_count: usize,
+            requeue_count: usize,
+        ) -&gt; usize {
+            let mut woke = 0;
+            source.retain(|(waiter, _bitset, poll)| {
+                if woke == wake_count {
+                    true
+                } else {
+                    waiter.store(true, Ordering::Release);
+                    poll.wake();
+                    woke += 1;
+                    false
+                }
+            });
+
+            let moved = requeue_count.min(source.len());
+            target.extend(source.drain(..moved));
+            woke + moved
+        }
+
+        // A futex can be requeued in both directions. Use a stable address
+        // order so two concurrent reverse requeues cannot deadlock.
+        let source_addr = core::ptr::from_ref(&amp;self.queue).addr();
+        let target_addr = core::ptr::from_ref(&amp;target.queue).addr();
+        if source_addr &lt; target_addr {
+            let mut source = self.queue.lock();
+            let mut target = target.queue.lock();
+            apply(&amp;mut source, &amp;mut target, wake_count, requeue_count)
+        } else {
+            let mut target = target.queue.lock();
+            let mut source = self.queue.lock();
+            apply(&amp;mut source, &amp;mut target, wake_count, requeue_count)
+        }
+    }</pre></details><details><summary><code>kernel/src/task/futex.rs:171-183</code>（核验源码切片）</summary><pre>        // A futex can be requeued in both directions. Use a stable address
+        // order so two concurrent reverse requeues cannot deadlock.
+        let source_addr = core::ptr::from_ref(&amp;self.queue).addr();
+        let target_addr = core::ptr::from_ref(&amp;target.queue).addr();
+        if source_addr &lt; target_addr {
+            let mut source = self.queue.lock();
+            let mut target = target.queue.lock();
+            apply(&amp;mut source, &amp;mut target, wake_count, requeue_count)
+        } else {
+            let mut target = target.queue.lock();
+            let mut source = self.queue.lock();
+            apply(&amp;mut source, &amp;mut target, wake_count, requeue_count)
+        }</pre></details><details><summary><code>kernel/src/task/futex.rs:144-146</code>（核验源码切片）</summary><pre>        if core::ptr::eq(self, target) {
+            return self.wake(wake_count, u32::MAX);
+        }</pre></details><details><summary><code>kernel/src/task/futex.rs:148-169</code>（核验源码切片）</summary><pre>        fn apply(
+            source: &amp;mut VecDeque&lt;(Arc&lt;AtomicBool&gt;, u32, Arc&lt;PollSet&gt;)&gt;,
+            target: &amp;mut VecDeque&lt;(Arc&lt;AtomicBool&gt;, u32, Arc&lt;PollSet&gt;)&gt;,
+            wake_count: usize,
+            requeue_count: usize,
+        ) -&gt; usize {
+            let mut woke = 0;
+            source.retain(|(waiter, _bitset, poll)| {
+                if woke == wake_count {
+                    true
+                } else {
+                    waiter.store(true, Ordering::Release);
+                    poll.wake();
+                    woke += 1;
+                    false
+                }
+            });
+
+            let moved = requeue_count.min(source.len());
+            target.extend(source.drain(..moved));
+            woke + moved
+        }</pre></details></div><div class='card m1'><div><strong>[M1-B] FutexGuard 惰性回收空表项降低表锁争用</strong> <code>kernel/src/task/futex.rs:300-331</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>FutexGuard 在 Drop 时先以 Arc::strong_count 与 wq.is_empty() 做无锁快速路径判断，仅在可能无用时才获取表锁，并在锁内二次校验指针相等、强引用计数与队列为空后才移除表项，避免每次释放都争用全局表锁并防止误删并发复用条目。</p><div class='meta'><strong>能力：</strong>带无锁快速路径与锁内二次校验的惰性 futex 表项回收</div><div class='meta'><strong>超越基线：</strong>Tier-0 基线通常只做简单 HashMap 插入/删除，无强引用计数与等待队列联合判定的惰性回收优化</div><div class='reason'><strong>第二阶段独立裁决：</strong>FutexGuard::drop 实现了无锁快速路径：先用 Arc::strong_count(&amp;self.inner) &gt; 2 || !self.inner.wq.is_empty() 判断，若可能仍被使用则直接返回，避免争用表锁；仅在可能无用时才获取表锁，并在锁内二次校验 Arc::ptr_eq(entry, &amp;self.inner) &amp;&amp; Arc::strong_count(entry) &lt;= 2 &amp;&amp; entry.wq.is_empty() 后才移除表项，防止误删并发复用的条目。该机制结合强引用计数与等待队列联合判定做惰性回收，超越 Tier-0 简单 HashMap 插入/删除的基线，属真实落地的并发优化，非空桩或注释吹嘘。</div><details><summary><code>kernel/src/task/futex.rs:316-330</code>（核验源码切片）</summary><pre>    fn drop(&amp;mut self) {
+        // Most guards still have another user or a queued waiter. Avoid
+        // contending on the table lock unless this entry may be unused.
+        if Arc::strong_count(&amp;self.inner) &gt; 2 || !self.inner.wq.is_empty() {
+            return;
+        }
+
+        let mut table = self.table.0.lock();
+        let can_remove = table.get(&amp;self.key).is_some_and(|entry| {
+            Arc::ptr_eq(entry, &amp;self.inner) &amp;&amp; Arc::strong_count(entry) &lt;= 2 &amp;&amp; entry.wq.is_empty()
+        });
+        if can_remove {
+            table.remove(&amp;self.key);
+        }
+    }</pre></details><details><summary><code>kernel/src/task/futex.rs:273-282</code>（核验源码切片）</summary><pre>    /// Gets the wait queue associated with the given address.
+    pub fn get(&amp;self, key: &amp;FutexKey) -&gt; Option&lt;FutexGuard&lt;&#x27;_&gt;&gt; {
+        let key = key.as_usize();
+        let entry = self.0.lock().get(&amp;key).cloned()?;
+        Some(FutexGuard {
+            table: self,
+            key,
+            inner: entry,
+        })
+    }</pre></details><details><summary><code>kernel/src/task/futex.rs:130-132</code>（核验源码切片）</summary><pre>    pub fn is_empty(&amp;self) -&gt; bool {
+        self.queue.lock().is_empty()
+    }</pre></details><details><summary><code>kernel/src/task/futex.rs:274-282</code>（核验源码切片）</summary><pre>    pub fn get(&amp;self, key: &amp;FutexKey) -&gt; Option&lt;FutexGuard&lt;&#x27;_&gt;&gt; {
+        let key = key.as_usize();
+        let entry = self.0.lock().get(&amp;key).cloned()?;
+        Some(FutexGuard {
+            table: self,
+            key,
+            inner: entry,
+        })
+    }</pre></details></div><div class='card m1'><div><strong>[M1-D] 共享 futex 表按操作计数周期性清理</strong> <code>kernel/src/task/futex.rs:333-373</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 2/3</span></div><p>FutexTables 维护 BTreeMap&lt;usize, Arc&lt;FutexTable&gt;&gt; 与 operations 计数，每 100 次 get_or_insert 触发一次 retain，仅保留仍有外部强引用或非空的表，从而在共享 futex 键空间无限增长时以有界增量方式回收无主表，避免全局表泄漏。</p><div class='meta'><strong>能力：</strong>以操作计数驱动的有界增量共享 futex 表清理，按强引用计数与表非空条件回收无主表</div><div class='meta'><strong>超越基线：</strong>Tier-0 基线通常不实现共享 futex 表或仅做永不清理的全局映射，缺少周期性有界回收策略</div><div class='reason'><strong>第二阶段独立裁决：</strong>源码证实 FutexTables 以 BTreeMap&lt;usize, Arc&lt;FutexTable&gt;&gt; 维护共享 futex 表，并在 get_or_insert 中以 operations 计数每 100 次触发 retain，按 Arc::strong_count&gt;1 或表非空条件回收无主表（futex.rs:345-356）。该有界增量回收策略真实落地，超越 Tier-0 基线中共享 futex 表缺失或永不清理的全局映射，符合 M1-D 算法优化。</div><details><summary><code>kernel/src/task/futex.rs:333-356</code>（核验源码切片）</summary><pre>struct FutexTables {
+    map: BTreeMap&lt;usize, Arc&lt;FutexTable&gt;&gt;,
+    operations: usize,
+}
+impl FutexTables {
+    const fn new() -&gt; Self {
+        Self {
+            map: BTreeMap::new(),
+            operations: 0,
+        }
+    }
+
+    fn get_or_insert(&amp;mut self, key: usize) -&gt; Arc&lt;FutexTable&gt; {
+        self.operations += 1;
+        if self.operations == 100 {
+            self.operations = 0;
+            self.map
+                .retain(|_, table| Arc::strong_count(table) &gt; 1 || !table.is_empty());
+        }
+        self.map
+            .entry(key)
+            .or_insert_with(|| Arc::new(FutexTable::new()))
+            .clone()
+    }</pre></details><details><summary><code>kernel/src/task/futex.rs:359-373</code>（核验源码切片）</summary><pre>static SHARED_FUTEX_TABLES: Mutex&lt;FutexTables&gt; = Mutex::new(FutexTables::new());
+
+/// Returns the futex table for the given key.
+pub fn futex_table_for(key: &amp;FutexKey) -&gt; Arc&lt;FutexTable&gt; {
+    match key {
+        FutexKey::Private { .. } =&gt; current().as_thread().proc_data.futex_table.clone(),
+        FutexKey::Shared { region, .. } =&gt; {
+            let ptr = match region {
+                Ok(pages) =&gt; Weak::as_ptr(pages) as usize,
+                Err(key) =&gt; Weak::as_ptr(key) as usize,
+            };
+            SHARED_FUTEX_TABLES.lock().get_or_insert(ptr)
+        }
+    }
+}</pre></details><details><summary><code>kernel/src/task/futex.rs:333-357</code>（核验源码切片）</summary><pre>struct FutexTables {
+    map: BTreeMap&lt;usize, Arc&lt;FutexTable&gt;&gt;,
+    operations: usize,
+}
+impl FutexTables {
+    const fn new() -&gt; Self {
+        Self {
+            map: BTreeMap::new(),
+            operations: 0,
+        }
+    }
+
+    fn get_or_insert(&amp;mut self, key: usize) -&gt; Arc&lt;FutexTable&gt; {
+        self.operations += 1;
+        if self.operations == 100 {
+            self.operations = 0;
+            self.map
+                .retain(|_, table| Arc::strong_count(table) &gt; 1 || !table.is_empty());
+        }
+        self.map
+            .entry(key)
+            .or_insert_with(|| Arc::new(FutexTable::new()))
+            .clone()
+    }
+}</pre></details><details><summary><code>kernel/src/task/futex.rs:286-297</code>（核验源码切片）</summary><pre>    pub fn get_or_insert(&amp;self, key: &amp;FutexKey) -&gt; FutexGuard&lt;&#x27;_&gt; {
+        let key = key.as_usize();
+        let mut table = self.0.lock();
+        let entry = table
+            .entry(key)
+            .or_insert_with(|| Arc::new(FutexEntry::new()));
+        FutexGuard {
+            table: self,
+            key,
+            inner: entry.clone(),
+        }
+    }</pre></details></div><div class='card m1'><div><strong>[M1-B] 区分语义进展与纯CPU忙等的看门狗租约监控</strong> <code>kernel/src/watchdog.rs:95-180</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>monitor 线程每秒采样显式进展时间戳与用户任务集合变化作为可信进展，CPU 占用仅用于选择更长的 CPU-only 宽限期而永不续租，配合 ForwardProgressLease 的 idle/cpu-only/hard-deadline 三档停止原因，能区分真实前向进展与自旋/系统调用活锁。</p><div class='meta'><strong>能力：</strong>基于可信语义进展（任务集合变化、显式 note_progress）与 CPU 时间分离的硬件看门狗租约判定，可识别纯 CPU 忙等活锁并触发复位</div><div class='meta'><strong>超越基线：</strong>Tier-0 基线仅有基础 printf 日志或简单硬件 tick，无区分纯 CPU 忙等与真实前向进展的租约判定</div><div class='reason'><strong>第二阶段独立裁决：</strong>源码完整落地了区分语义进展与纯CPU忙等的看门狗租约：monitor 每秒采样显式进展时间戳（LAST_EXPLICIT_PROGRESS_NS）与用户任务集合变化（user_task_set 的 count/ids 异或指纹）作为可信进展续租；CPU 时间仅用于在 stop_reason 中选择更长的 cpu_only_cap 宽限期，注释明确『CPU time by itself is not credible forward progress』且 cpu_active 分支只与 cpu_only_cap_ns 比较、从不调用 note_credible_progress，故纯自旋/活锁无法续租；ForwardProgressLease 提供 IdleLease/CpuOnlyCap/HardDeadline 三档停止原因并触发硬件 ping 停止与复位。该机制超越 Tier-0 基线（仅 printf 日志或简单硬件 tick），属 M1-B 反活锁/前向进展租约判定。</div><details><summary><code>kernel/src/watchdog.rs:119-134</code>（核验源码切片）</summary><pre>        let explicit_ns = LAST_EXPLICIT_PROGRESS_NS.load(Ordering::Acquire);
+        if explicit_ns &gt; lease.last_credible_ns() {
+            lease.note_credible_progress(explicit_ns);
+        }
+
+        let current_tasks = user_task_set();
+        if current_tasks != tasks {
+            tasks = current_tasks;
+            lease.note_credible_progress(now_ns);
+        }
+
+        // CPU time by itself is not credible forward progress: a spinning
+        // userspace task or syscall livelock also raises this counter. It may
+        // select the longer CPU-bound grace period, but can never renew it.
+        let cpu_active = sample_user_cpu_work(now_ns, &amp;mut sample_ns, &amp;mut user_ns)
+            &gt;= CPU_PROGRESS_PERMILLE_ONE_CORE;</pre></details><details><summary><code>kernel/src/watchdog.rs:136-178</code>（核验源码切片）</summary><pre>        let idle_ns = now_ns.saturating_sub(lease.last_credible_ns());
+        let runtime_ns = now_ns.saturating_sub(started_ns);
+        let reason = lease.stop_reason(
+            now_ns,
+            cpu_active,
+            PROGRESS_LEASE_SECS * NANOS_PER_SEC,
+            CPU_ONLY_CAP_SECS * NANOS_PER_SEC,
+            hard_deadline_ns,
+        );
+        if expired {
+            continue;
+        }
+        if let Some(reason) = reason {
+            expired = true;
+            match reason {
+                StopReason::HardDeadline =&gt; {
+                    warn!(
+                        &quot;Watchdog hard test deadline expired after {} s; reset follows within {} s&quot;,
+                        runtime_ns / NANOS_PER_SEC,
+                        RUNTIME_TIMEOUT_SECS
+                    );
+                }
+                StopReason::IdleLease =&gt; {
+                    warn!(
+                        &quot;Watchdog lease expired after {} s without semantic progress; reset \
+                         follows within {} s&quot;,
+                        idle_ns / NANOS_PER_SEC,
+                        RUNTIME_TIMEOUT_SECS
+                    );
+                }
+                StopReason::CpuOnlyCap =&gt; {
+                    warn!(
+                        &quot;Watchdog CPU-only cap expired after {} s without semantic progress \
+                         (possible livelock); reset follows within {} s&quot;,
+                        idle_ns / NANOS_PER_SEC,
+                        RUNTIME_TIMEOUT_SECS
+                    );
+                }
+            }
+            continue;
+        }
+
+        axhal::watchdog::ping();</pre></details><details><summary><code>kernel/src/watchdog/policy.rs:36-55</code>（核验源码切片）</summary><pre>    pub(crate) fn stop_reason(
+        &amp;self,
+        now_ns: u64,
+        cpu_active: bool,
+        idle_lease_ns: u64,
+        cpu_only_cap_ns: u64,
+        hard_deadline_ns: Option&lt;u64&gt;,
+    ) -&gt; Option&lt;StopReason&gt; {
+        let runtime_ns = now_ns.saturating_sub(self.started_ns);
+        if hard_deadline_ns.is_some_and(|deadline_ns| runtime_ns &gt;= deadline_ns) {
+            return Some(StopReason::HardDeadline);
+        }
+
+        let idle_ns = now_ns.saturating_sub(self.last_credible_ns);
+        if cpu_active {
+            (idle_ns &gt;= cpu_only_cap_ns).then_some(StopReason::CpuOnlyCap)
+        } else {
+            (idle_ns &gt;= idle_lease_ns).then_some(StopReason::IdleLease)
+        }
+    }</pre></details><details><summary><code>kernel/src/watchdog.rs:95-180</code>（核验源码切片）</summary><pre>fn monitor() {
+    let started_ns = axhal::time::monotonic_time_nanos();
+    let mut lease = ForwardProgressLease::new(started_ns);
+    lease.note_credible_progress(LAST_EXPLICIT_PROGRESS_NS.load(Ordering::Acquire));
+    let mut tasks = user_task_set();
+    let mut sample_ns = started_ns;
+    let mut user_ns =
+        core::array::from_fn(|cpu_id| axtask::cpu_user_task_time_nanos(cpu_id).unwrap_or(0));
+    let mut expired = false;
+    let hard_deadline_secs = hard_deadline_secs();
+    let hard_deadline_ns = hard_deadline_secs.map(|seconds| seconds * NANOS_PER_SEC);
+
+    info!(
+        &quot;Hardware watchdog active: timeout={} s, no-progress lease={} s, CPU-only cap={} s&quot;,
+        RUNTIME_TIMEOUT_SECS, PROGRESS_LEASE_SECS, CPU_ONLY_CAP_SECS
+    );
+
+    loop {
+        axtask::sleep(CHECK_INTERVAL);
+        if !MONITOR_ENABLED.load(Ordering::Acquire) {
+            return;
+        }
+        let now_ns = axhal::time::monotonic_time_nanos();
+
+        let explicit_ns = LAST_EXPLICIT_PROGRESS_NS.load(Ordering::Acquire);
+        if explicit_ns &gt; lease.last_credible_ns() {
+            lease.note_credible_progress(explicit_ns);
+        }
+
+        let current_tasks = user_task_set();
+        if current_tasks != tasks {
+            tasks = current_tasks;
+            lease.note_credible_progress(now_ns);
+        }
+
+        // CPU time by itself is not credible forward progress: a spinning
+        // userspace task or syscall livelock also raises this counter. It may
+        // select the longer CPU-bound grace period, but can never renew it.
+        let cpu_active = sample_user_cpu_work(now_ns, &amp;mut sample_ns, &amp;mut user_ns)
+            &gt;= CPU_PROGRESS_PERMILLE_ONE_CORE;
+
+        let idle_ns = now_ns.saturating_sub(lease.last_credible_ns());
+        let runtime_ns = now_ns.saturating_sub(started_ns);
+        let reason = lease.stop_reason(
+            now_ns,
+            cpu_active,
+            PROGRESS_LEASE_SECS * NANOS_PER_SEC,
+            CPU_ONLY_CAP_SECS * NANOS_PER_SEC,
+            hard_deadline_ns,
+        );
+        if expired {
+            continue;
+        }
+        if let Some(reason) = reason {
+            expired = true;
+            match reason {
+                StopReason::HardDeadline =&gt; {
+                    warn!(
+                        &quot;Watchdog hard test deadline expired after {} s; reset follows within {} s&quot;,
+                        runtime_ns / NANOS_PER_SEC,
+                        RUNTIME_TIMEOUT_SECS
+                    );
+                }
+                StopReason::IdleLease =&gt; {
+                    warn!(
+                        &quot;Watchdog lease expired after {} s without semantic progress; reset \
+                         follows within {} s&quot;,
+                        idle_ns / NANOS_PER_SEC,
+                        RUNTIME_TIMEOUT_SECS
+                    );
+                }
+                StopReason::CpuOnlyCap =&gt; {
+                    warn!(
+                        &quot;Watchdog CPU-only cap expired after {} s without semantic progress \
+                         (possible livelock); reset follows within {} s&quot;,
+                        idle_ns / NANOS_PER_SEC,
+                        RUNTIME_TIMEOUT_SECS
+                    );
+                }
+            }
+            continue;
+        }
+
+        axhal::watchdog::ping();
+    }
+}</pre></details><details><summary><code>kernel/src/watchdog.rs:39-79</code>（核验源码切片）</summary><pre>fn user_task_set() -&gt; UserTaskSet {
+    let mut set = UserTaskSet { count: 0, ids: 0 };
+    for task in crate::task::tasks() {
+        if task.try_as_thread().is_some() {
+            set.count += 1;
+            set.ids ^= task.id().as_u64().rotate_left(17);
+        }
+    }
+    set
+}
+
+fn sample_user_cpu_work(
+    now_ns: u64,
+    last_sample_ns: &amp;mut u64,
+    last_user_ns: &amp;mut [u64; axconfig::plat::CPU_NUM],
+) -&gt; u64 {
+    let interval_ns = now_ns.saturating_sub(*last_sample_ns);
+    if interval_ns == 0 {
+        return 0;
+    }
+
+    let mut user_delta_ns = 0u64;
+    for cpu_id in 0..axtask::active_cpu_count() {
+        let Some(user_ns) = axtask::cpu_user_task_time_nanos(cpu_id) else {
+            continue;
+        };
+        user_delta_ns = user_delta_ns.saturating_add(
+            user_ns
+                .saturating_sub(last_user_ns[cpu_id])
+                .min(interval_ns),
+        );
+        last_user_ns[cpu_id] = user_ns;
+    }
+    *last_sample_ns = now_ns;
+    ((user_delta_ns as u128) * 1_000 / interval_ns as u128) as u64
+}
+
+#[inline]
+pub(crate) fn note_progress() {
+    LAST_EXPLICIT_PROGRESS_NS.store(axhal::time::monotonic_time_nanos(), Ordering::Release);
+}</pre></details></div><div class='card m1'><div><strong>[M1-B] 先发布停机标志再关设备的复位竞态防护</strong> <code>kernel/src/watchdog.rs:182-188</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>stop() 先以 Release 语义将 MONITOR_ENABLED 置 false，再调用 axhal::watchdog::stop()，注释明确说明防止旧 monitor 在另一 CPU 上唤醒后为新的短硬件租约续命，体现对复位路径跨核竞态的防护设计。</p><div class='meta'><strong>能力：</strong>复位路径下跨核看门狗监控线程与硬件租约交接的竞态防护</div><div class='meta'><strong>超越基线：</strong>Tier-0 基线通常直接关闭硬件看门狗，无跨核监控线程与复位租约交接的竞态防护</div><div class='meta'><strong>阶段一存疑点：</strong>第二阶段需核对 axhal::watchdog::stop 与 spawn_monitor 的调用时序及 MONITOR_ENABLED 的 Acquire 读取是否真正覆盖跨核竞态窗口</div><div class='reason'><strong>第二阶段独立裁决：</strong>源码证实 stop() 先以 Release 语义将 MONITOR_ENABLED 置 false，再调用 axhal::watchdog::stop()，注释明确说明防止旧 monitor 在另一 CPU 唤醒后为新的短硬件租约续命；monitor 循环以 Acquire 读取 MONITOR_ENABLED 并在为 false 时立即 return，spawn_monitor 亦以 Release 发布启用标志，构成跨核监控线程与硬件租约交接的竞态防护。该机制超越 Tier-0 基线（基线通常直接关闭硬件看门狗，无跨核监控线程与复位租约交接防护），属 M1-B 多核并发与鲁棒性强化。</div><details><summary><code>kernel/src/watchdog.rs:182-188</code>（核验源码切片）</summary><pre>pub(crate) fn stop() {
+    // Publish monitor shutdown before disabling the device.  A reset path may
+    // immediately arm a short hardware lease; the old monitor must never wake
+    // on another CPU and feed that new lease.
+    MONITOR_ENABLED.store(false, Ordering::Release);
+    axhal::watchdog::stop();
+}</pre></details><details><summary><code>kernel/src/watchdog.rs:112-116</code>（核验源码切片）</summary><pre>    loop {
+        axtask::sleep(CHECK_INTERVAL);
+        if !MONITOR_ENABLED.load(Ordering::Acquire) {
+            return;
+        }</pre></details><details><summary><code>kernel/src/watchdog.rs:81-86</code>（核验源码切片）</summary><pre>pub(crate) fn spawn_monitor() {
+    MONITOR_ENABLED.store(true, Ordering::Release);
+    if !axhal::watchdog::start(RUNTIME_TIMEOUT_SECS) {
+        MONITOR_ENABLED.store(false, Ordering::Release);
+        return;
+    }</pre></details><details><summary><code>kernel/src/watchdog.rs:81-93</code>（核验源码切片）</summary><pre>pub(crate) fn spawn_monitor() {
+    MONITOR_ENABLED.store(true, Ordering::Release);
+    if !axhal::watchdog::start(RUNTIME_TIMEOUT_SECS) {
+        MONITOR_ENABLED.store(false, Ordering::Release);
+        return;
+    }
+    note_progress();
+    axtask::spawn_raw(
+        monitor,
+        String::from(&quot;watchdog-monitor&quot;),
+        axconfig::TASK_STACK_SIZE,
+    );
+}</pre></details><details><summary><code>kernel/src/watchdog.rs:81-87</code>（核验源码切片）</summary><pre>pub(crate) fn spawn_monitor() {
+    MONITOR_ENABLED.store(true, Ordering::Release);
+    if !axhal::watchdog::start(RUNTIME_TIMEOUT_SECS) {
+        MONITOR_ENABLED.store(false, Ordering::Release);
+        return;
+    }
+    note_progress();</pre></details></div><div class='card m1'><div><strong>[M1-B] 硬截止优先且CPU活动不可续租的纯策略租约</strong> <code>kernel/src/watchdog/policy.rs:36-55</code> <span class='pill ok'>复核 3支持/0反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>stop_reason 先判定硬截止是否到期并优先返回 HardDeadline，随后按 cpu_active 选择 CPU-only 上限或普通空闲租约；last_credible_ns 仅由 note_credible_progress 单调推进，CPU 活动不参与续租，配合单元测试验证连续 CPU 活动无法永久续租及可信进展开启新有界租约。</p><div class='meta'><strong>能力：</strong>可测试的纯函数前向进展租约策略，硬截止优先且 CPU 活动不可续租</div><div class='meta'><strong>超越基线：</strong>Tier-0 基线无带硬截止优先级与 CPU 活动不可续租约束的租约策略抽象</div><div class='reason'><strong>第二阶段独立裁决：</strong>切片直接证实该租约策略为纯函数实现：stop_reason 先判定硬截止（runtime_ns &gt;= hard_deadline_ns 返回 HardDeadline），再按 cpu_active 选择 CpuOnlyCap 或 IdleLease；last_credible_ns 仅由 note_credible_progress 单调推进，CPU 活动不参与续租。调用方 watchdog.rs 明确注释 CPU 时间本身不是可信前向进展，仅能选择较长 CPU 上限而无法续租，并有单元测试验证连续 CPU 活动无法永久续租、可信进展开启新有界租约、硬截止优先。该机制区分纯 CPU 忙等活锁与真实语义进展，超越 Tier-0 基线（基线仅简单 tick 计数或线性轮询，无硬截止优先级与 CPU 活动不可续租约束），属 M1-B 前向进展租约判定。</div><details><summary><code>kernel/src/watchdog/policy.rs:36-55</code>（核验源码切片）</summary><pre>    pub(crate) fn stop_reason(
+        &amp;self,
+        now_ns: u64,
+        cpu_active: bool,
+        idle_lease_ns: u64,
+        cpu_only_cap_ns: u64,
+        hard_deadline_ns: Option&lt;u64&gt;,
+    ) -&gt; Option&lt;StopReason&gt; {
+        let runtime_ns = now_ns.saturating_sub(self.started_ns);
+        if hard_deadline_ns.is_some_and(|deadline_ns| runtime_ns &gt;= deadline_ns) {
+            return Some(StopReason::HardDeadline);
+        }
+
+        let idle_ns = now_ns.saturating_sub(self.last_credible_ns);
+        if cpu_active {
+            (idle_ns &gt;= cpu_only_cap_ns).then_some(StopReason::CpuOnlyCap)
+        } else {
+            (idle_ns &gt;= idle_lease_ns).then_some(StopReason::IdleLease)
+        }
+    }</pre></details><details><summary><code>kernel/src/watchdog/policy.rs:28-30</code>（核验源码切片）</summary><pre>    pub(crate) fn note_credible_progress(&amp;mut self, now_ns: u64) {
+        self.last_credible_ns = self.last_credible_ns.max(now_ns);
+    }</pre></details><details><summary><code>kernel/src/watchdog.rs:130-144</code>（核验源码切片）</summary><pre>        // CPU time by itself is not credible forward progress: a spinning
+        // userspace task or syscall livelock also raises this counter. It may
+        // select the longer CPU-bound grace period, but can never renew it.
+        let cpu_active = sample_user_cpu_work(now_ns, &amp;mut sample_ns, &amp;mut user_ns)
+            &gt;= CPU_PROGRESS_PERMILLE_ONE_CORE;
+
+        let idle_ns = now_ns.saturating_sub(lease.last_credible_ns());
+        let runtime_ns = now_ns.saturating_sub(started_ns);
+        let reason = lease.stop_reason(
+            now_ns,
+            cpu_active,
+            PROGRESS_LEASE_SECS * NANOS_PER_SEC,
+            CPU_ONLY_CAP_SECS * NANOS_PER_SEC,
+            hard_deadline_ns,
+        );</pre></details><details><summary><code>kernel/src/watchdog/policy.rs:91-105</code>（核验源码切片）</summary><pre>    #[test]
+    fn continuous_cpu_activity_cannot_renew_forever() {
+        let lease = ForwardProgressLease::new(0);
+        for minute in 20..30 {
+            assert_eq!(
+                lease.stop_reason(minute * 60 * SECOND, true, IDLE_LEASE, CPU_ONLY_CAP, None,),
+                None
+            );
+        }
+        assert_eq!(
+            lease.stop_reason(CPU_ONLY_CAP, true, IDLE_LEASE, CPU_ONLY_CAP, None,),
+            Some(StopReason::CpuOnlyCap)
+        );
+        assert_eq!(lease.last_credible_ns(), 0);
+    }</pre></details></div></section><section><h2>三、分歧/证据不足待人工复核队列（5 项）</h2><div class='card triage'><div><strong>[S1-C] 共享映射 unmap 仅解除页表项不回收共享页引用</strong> <code>kernel/src/mm/aspace/backend/shared.rs:200-216</code> <span class='pill warn'>复核 0支持/0反驳/3存疑</span> <span class='pill muted'>发现 2/3</span></div><p>unmap 遍历页表并调用 pt.unmap 清除映射，但未从 SharedPages.phys_pages 中清除对应槽位，也未减少共享页引用计数；共享页仅在 SharedPages Drop 时统一释放。部分 unmap 后共享页仍被保留，且注释承认不支持部分区间映射，导致映射生命周期语义不完整。</p><div class='meta'><strong>阶段一存疑点：</strong>第二阶段需核对 SharedPages 是否被设计为整段生命周期管理、unmap 后是否允许重新 populate 复用同一物理页，以及上层 AddrSpace 是否依赖 unmap 释放共享页。</div><div class='reason'><strong>第二阶段独立裁决：</strong>候选主张 unmap 未从 SharedPages.phys_pages 清除槽位、未减引用计数，导致共享页生命周期语义不完整。切片显示 unmap（200-216）确实只调用 pt.unmap 清除页表项，未触碰 self.pages；但 SharedPages 的 get_or_alloc/get/Drop 等核心生命周期管理函数体（17 行之后至 93 行前）未包含在切片中，无法确认其是否设计为整段生命周期持有、Drop 是否统一释放、以及上层 AddrSpace 是否依赖 unmap 释放共享页。按对称举证原则，关键逻辑位于切片外，凭现有切片无法证实或证伪该 S1-C 缺陷，应路由人工复核。</div></div><div class='card triage'><div><strong>[S1-B] clone 命名空间标志仅告警，未实际创建命名空间</strong> <code>kernel/src/syscall/task/clone.rs:122-133</code> <span class='pill warn'>复核 1支持/0反驳/2存疑</span> <span class='pill muted'>发现 3/3</span></div><p>CloneArgs::validate 检测到 NEWNS/NEWIPC/NEWNET/NEWPID/NEWUSER/NEWUTS/NEWCGROUP/NEWTIME 时仅 warn『stub support only』并继续，do_clone 中仅对 NEWPID/NEWUSER/NEWUTS 调用 inherit_namespaces_from，其余命名空间标志被静默忽略，clone 对外宣称支持这些标志却未实现对应语义。</p><div class='meta'><strong>阶段一存疑点：</strong>需第二阶段核对 inherit_namespaces_from 是否实际创建新命名空间，以及 NEWNS/NEWIPC/NEWNET/NEWCGROUP/NEWTIME 是否在别处有真实实现。</div><div class='reason'><strong>第二阶段独立裁决：</strong>切片仅显示 validate 对命名空间标志发出 warn『stub support only』，但 do_clone 中 NEWPID/NEWUSER/NEWUTS 的处理（inherit_namespaces_from）以及 NEWNS/NEWIPC/NEWNET/NEWCGROUP/NEWTIME 是否在别处有真实实现，均位于切片之外（do_clone 第 232 行后截断，inherit_namespaces_from 未提供）。无法仅凭现有切片证实『对外宣称支持却未实现』的实质缺口，也无法证伪，需人工复核。</div><details><summary><code>kernel/src/syscall/task/clone.rs:122-133</code>（核验源码切片）</summary><pre>        let namespace_flags = CloneFlags::NEWNS
+            | CloneFlags::NEWIPC
+            | CloneFlags::NEWNET
+            | CloneFlags::NEWPID
+            | CloneFlags::NEWUSER
+            | CloneFlags::NEWUTS
+            | CloneFlags::NEWCGROUP
+            | CloneFlags::NEWTIME;
+
+        if flags.intersects(namespace_flags) {
+            warn!(&quot;sys_clone/sys_clone3: namespace flags detected, stub support only&quot;);
+        }</pre></details><details><summary><code>kernel/src/syscall/task/clone.rs:197-232</code>（核验源码切片）</summary><pre>        let new_proc_data = if flags.contains(CloneFlags::THREAD) {
+            new_task
+                .ctx_mut()
+                .set_page_table_root(old_proc_data.aspace().lock().page_table_root());
+            old_proc_data.clone()
+        } else {
+            let proc = if flags.contains(CloneFlags::PARENT) {
+                old_proc_data.proc.parent().ok_or(AxError::InvalidInput)?
+            } else {
+                old_proc_data.proc.clone()
+            }
+            .fork(tid);
+
+            let aspace = if flags.contains(CloneFlags::VM) {
+                old_proc_data.aspace()
+            } else {
+                let old_aspace = old_proc_data.aspace();
+                let aspace = loop {
+                    let mut parent = old_aspace.lock();
+                    match parent.try_clone() {
+                        Ok(aspace) =&gt; break aspace,
+                        Err(AxError::WouldBlock) =&gt; {
+                            // A file shrink may have snapshotted mmap listeners
+                            // before this child registered its own callback.
+                            // Release the parent lock so truncate can finish,
+                            // then rebuild the child from a coherent PTE set.
+                            drop(parent);
+                            yield_now();
+                        }
+                        Err(err) =&gt; return Err(err),
+                    }
+                };
+                {
+                    let mut child_aspace = aspace.lock();
+                    copy_from_kernel(&amp;mut child_aspace)?;
+                    crate::syscall::inherit_wipeonfork_ranges(</pre></details></div><div class='card triage'><div><strong>[M1-B] 全核广播保留中断开启避免并发广播死锁</strong> <code>kernel/src/ipi.rs:76-98</code> <span class='pill warn'>复核 0支持/0反驳/3存疑</span> <span class='pill muted'>发现 3/3</span></div><p>run_on_all_cpus 在 NoPreempt 守卫下保持中断开启，使其他 CPU 的并发广播仍可被服务，配合 BroadcastGuard 与完成计数等待全部 CPU 回调结束，注释明确说明反死锁设计意图。</p><div class='meta'><strong>能力：</strong>中断友好型全核同步 IPI 广播，保留中断开启以服务并发广播</div><div class='meta'><strong>超越基线：</strong>Tier-0 基线通常关中断执行全核操作，易与并发广播互锁</div><div class='meta'><strong>阶段一存疑点：</strong>第二阶段需核对 axipi::run_on_each_cpu 是否包含本核回调及中断上下文安全性，确认完成计数不会漏计。</div><div class='reason'><strong>第二阶段独立裁决：</strong>候选的核心机制依赖仓外 crate axipi::run_on_each_cpu 是否包含本核回调、是否在中断上下文安全执行，以及完成计数是否可能漏计；这些关键逻辑均不在冻结切片内。切片仅显示本地在 NoPreempt 守卫下保持中断开启、用 BroadcastGuard 串行化广播并自旋等待 completed 达到 axhal::cpu_num()，但无法据此确认 run_on_each_cpu 的真实语义与中断安全性，也无法确认本核回调是否被计入，故不能证实该机制真实完整落地并超越基线。</div><details><summary><code>kernel/src/ipi.rs:76-98</code>（核验源码切片）</summary><pre>/// Runs a callback on every CPU and waits until all callbacks have completed.
+pub fn run_on_all_cpus(callback: impl Fn() + Send + Sync + &#x27;static) {
+    assert!(
+        axhal::asm::irqs_enabled(),
+        &quot;synchronous IPI broadcast requires interrupts to be enabled&quot;
+    );
+
+    // Keep the owner on this CPU, but leave interrupts enabled so concurrent
+    // broadcasts from other CPUs can still be serviced while waiting here.
+    let _preempt_guard = kernel_guard::NoPreempt::new();
+    let _broadcast_guard = BroadcastGuard::acquire();
+    let completed = Arc::new(AtomicUsize::new(0));
+    let remote_completed = completed.clone();
+
+    axipi::run_on_each_cpu(move || {
+        callback();
+        remote_completed.fetch_add(1, Ordering::Release);
+    });
+
+    while completed.load(Ordering::Acquire) &lt; axhal::cpu_num() {
+        spin_loop();
+    }
+}</pre></details><details><summary><code>kernel/src/ipi.rs:37-74</code>（核验源码切片）</summary><pre>pub fn run_on_selected_cpus(
+    mut selected: impl FnMut(usize) -&gt; bool,
+    callback: impl Fn() + Send + Sync + &#x27;static,
+) {
+    assert!(
+        axhal::asm::irqs_enabled(),
+        &quot;synchronous IPI selection requires interrupts to be enabled&quot;
+    );
+
+    let _preempt_guard = kernel_guard::NoPreempt::new();
+    let _broadcast_guard = BroadcastGuard::acquire();
+    let mut targets = [false; axconfig::plat::CPU_NUM];
+    let mut target_count = 0;
+    for cpu in 0..axhal::cpu_num() {
+        if selected(cpu) {
+            targets[cpu] = true;
+            target_count += 1;
+        }
+    }
+    if target_count == 0 {
+        return;
+    }
+
+    let callback = Arc::new(callback);
+    let completed = Arc::new(AtomicUsize::new(0));
+    let remote_completed = completed.clone();
+    axipi::run_on_each_cpu(move || {
+        let cpu = axhal::percpu::this_cpu_id();
+        if targets[cpu] {
+            callback();
+            remote_completed.fetch_add(1, Ordering::Release);
+        }
+    });
+
+    while completed.load(Ordering::Acquire) &lt; target_count {
+        spin_loop();
+    }
+}</pre></details></div><div class='card triage'><div><strong>[M1-A] 基于 COW 文件后端的 ELF 段按需映射</strong> <code>kernel/src/mm/loader.rs:170-219</code> <span class='pill warn'>复核 1支持/0反驳/2存疑</span> <span class='pill muted'>发现 3/3</span></div><p>map_elf 对每个 PT_LOAD 段计算页对齐的段范围，使用 Backend::new_cow 配合 FileBackend::Cached 建立写时复制文件映射后端，将段偏移与文件大小传入，由后端负责非页对齐偏移处理，实现按需缺页加载而非一次性拷贝。</p><div class='meta'><strong>能力：</strong>ELF 段写时复制文件后端按需映射</div><div class='meta'><strong>超越基线：</strong>Tier-0 基线通常为线性映射加载 ELF 或直接拷贝段数据；本实现使用 COW 文件后端实现按需缺页与写时复制语义。</div><div class='reason'><strong>第二阶段独立裁决：</strong>切片证实 map_elf 对每个 PT_LOAD 段调用 Backend::new_cow(FileBackend::Cached(cache), ph.offset, Some(ph.offset+ph.file_size)) 建立 COW 文件后端映射，但 COW 与按需缺页的核心逻辑（Backend::new_cow 实现、FileBackend::Cached 的缺页读取、写时复制页分配）均位于 crate axfs/axmm 及 mm/aspace.rs 的 Backend 定义中，切片未提供其函数体，无法确认是否真实落地按需加载与 COW 语义，也无法确认是否超越 Tier-0 基线，故判 insufficient。</div><details><summary><code>kernel/src/mm/loader.rs:194-213</code>（核验源码切片）</summary><pre>        let seg_align_size =
+            (ph.mem_size as usize + seg_pad + PAGE_SIZE_4K - 1) &amp; !(PAGE_SIZE_4K - 1);
+        let seg_start = VirtAddr::from_usize(vaddr);
+
+        // Note that `offset` might not be aligned to 4K here, and it&#x27;s
+        // backend&#x27;s responsibility to properly handle it.
+        let backend = Backend::new_cow(
+            seg_start,
+            PageSize::Size4K,
+            FileBackend::Cached(cache.clone()),
+            ph.offset,
+            Some(ph.offset + ph.file_size),
+        );
+        uspace.map(
+            seg_start.align_down_4k(),
+            seg_align_size,
+            mapping_flags(ph.flags),
+            false,
+            backend,
+        )?;</pre></details><details><summary><code>kernel/src/mm/loader.rs:198-213</code>（核验源码切片）</summary><pre>        // Note that `offset` might not be aligned to 4K here, and it&#x27;s
+        // backend&#x27;s responsibility to properly handle it.
+        let backend = Backend::new_cow(
+            seg_start,
+            PageSize::Size4K,
+            FileBackend::Cached(cache.clone()),
+            ph.offset,
+            Some(ph.offset + ph.file_size),
+        );
+        uspace.map(
+            seg_start.align_down_4k(),
+            seg_align_size,
+            mapping_flags(ph.flags),
+            false,
+            backend,
+        )?;</pre></details></div><div class='card triage'><div><strong>[M1-B] fork 地址空间克隆遇 WouldBlock 时释放父锁并让出 CPU 重试</strong> <code>kernel/src/syscall/task/clone.rs:214-228</code> <span class='pill warn'>复核 0支持/0反驳/3存疑</span> <span class='pill muted'>发现 3/3</span></div><p>非 CLONE_VM 克隆时，try_clone 返回 WouldBlock 后主动 drop 父地址空间锁并 yield_now，让 truncate 等文件收缩操作完成后再从一致 PTE 集重建子地址空间，避免持锁忙等造成死锁或长延迟，体现对 mmap 监听器快照竞态的并发鲁棒性处理。</p><div class='meta'><strong>能力：</strong>fork 路径下地址空间克隆的锁释放与让出重试机制，避免与文件收缩竞态死锁</div><div class='meta'><strong>超越基线：</strong>Tier-0 基线 fork 通常直接复制页表或简单失败返回，无针对 mmap 监听器快照竞态的锁释放重试</div><div class='meta'><strong>阶段一存疑点：</strong>需第二阶段核对 try_clone 的 WouldBlock 语义及 truncate 路径是否确实依赖此让出才能推进，确认非普通防御性重试。</div><div class='reason'><strong>第二阶段独立裁决：</strong>切片仅显示 clone.rs 中 try_clone 返回 WouldBlock 时 drop(parent)+yield_now 的重试循环，但 try_clone 的实现（AddrSpace::try_clone）与 WouldBlock 的产生条件（mmap 监听器快照/truncate 竞态）均位于切片之外的 axmm/axfs 仓外 crate，无法核实其语义是否如候选所述、是否确为针对快照竞态的鲁棒性机制而非普通防御性重试；同时该循环本身属常规『释放锁+让出重试』模式，在缺乏 try_clone 实现证据下不足以认定超越 Tier-0 基线。</div><details><summary><code>kernel/src/syscall/task/clone.rs:214-228</code>（核验源码切片）</summary><pre>                let aspace = loop {
+                    let mut parent = old_aspace.lock();
+                    match parent.try_clone() {
+                        Ok(aspace) =&gt; break aspace,
+                        Err(AxError::WouldBlock) =&gt; {
+                            // A file shrink may have snapshotted mmap listeners
+                            // before this child registered its own callback.
+                            // Release the parent lock so truncate can finish,
+                            // then rebuild the child from a coherent PTE set.
+                            drop(parent);
+                            yield_now();
+                        }
+                        Err(err) =&gt; return Err(err),
+                    }
+                };</pre></details></div></section><section><h2>四、可选 S2/S3 外部插件辅助发现（0 项）</h2><p class='muted'>未启用或未确认 S2/S3 外部插件辅助发现。</p></section><section><details><summary><h2>五、已反驳滤除的候选审计追踪（8 项）</h2></summary><div class='card refuted'><div><strong>[S1-C] 共享映射 map 接口为空实现，仅打印日志</strong> <code>kernel/src/mm/aspace/backend/shared.rs:195-198</code> <span class='pill muted'>复核 0支持/3反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>SharedBackend 的 BackendOps::map 实现只调用 debug! 打印 range 与 flags，随后直接返回 Ok(())，完全没有执行任何页表映射或共享页绑定动作。对于共享匿名映射后端，map 是建立 VMA 后填充页表的核心入口，此处退化为空操作，导致共享映射在 map 阶段不产生任何实际映射，属于核心机制严重退化。</p><div class='reason'><strong>第二阶段独立裁决：</strong>候选声称 SharedBackend::map 为空实现导致共享映射不产生实际映射，但同一后端在 populate 中完整实现了按页查询/重映射/分配并映射共享页（shared.rs:218-245），且 prepare_fault/commit_fault 实现了缺页时按需建立共享页映射（shared.rs:106-187）。map 仅打印日志属于惰性映射设计，实际映射由 populate 与缺页路径完成，不构成 S1-C 核心机制退化。</div><details><summary><code>kernel/src/mm/aspace/backend/shared.rs:218-245</code>（反证源码切片）</summary><pre>    fn populate(
+        &amp;self,
+        range: VirtAddrRange,
+        flags: MappingFlags,
+        access_flags: MappingFlags,
+        pt: &amp;mut PageTableMut,
+    ) -&gt; AxResult&lt;(usize, Option&lt;super::PopulateCallback&gt;)&gt; {
+        let mut pages = 0;
+        let start_index = self.page_index(range.start);
+        for (i, vaddr) in pages_in(range, self.pages.size)?.enumerate() {
+            match pt.query(vaddr) {
+                Ok((_paddr, page_flags, _)) if page_flags.contains(access_flags) =&gt; {
+                    pages += 1;
+                }
+                Ok((paddr, _page_flags, _)) =&gt; {
+                    pt.remap(vaddr, paddr, flags)?;
+                    pages += 1;
+                }
+                Err(PagingError::NotMapped) =&gt; {
+                    let paddr = self.pages.get_or_alloc(start_index + i)?;
+                    pt.map(vaddr, paddr, self.pages.size, flags)?;
+                    pages += 1;
+                }
+                Err(_) =&gt; return Err(AxError::BadAddress),
+            }
+        }
+        Ok((pages, None))
+    }</pre></details><details><summary><code>kernel/src/mm/aspace/backend/shared.rs:106-187</code>（反证源码切片）</summary><pre>    pub(crate) fn prepare_fault(
+        &amp;self,
+        vaddr: VirtAddr,
+        _area_range: VirtAddrRange,
+        _flags: MappingFlags,
+        access_flags: MappingFlags,
+        pt: &amp;PageTable,
+    ) -&gt; FaultPreparation {
+        if self.pages.size != PageSize::Size4K {
+            return FaultPreparation::Fallback;
+        }
+        let vaddr = vaddr.align_down(PageSize::Size4K as usize);
+        let page_index = self.page_index(vaddr);
+        match pt.query(vaddr) {
+            Ok((_paddr, page_flags, PageSize::Size4K)) if page_flags.contains(access_flags) =&gt; {
+                FaultPreparation::Handled
+            }
+            Ok((paddr, _page_flags, PageSize::Size4K)) =&gt; {
+                if self.pages.get(page_index) != Some(paddr) {
+                    return FaultPreparation::Fallback;
+                }
+                FaultPreparation::Shared(SharedFaultPlan {
+                    start: self.start,
+                    pages: self.pages.clone(),
+                    vaddr,
+                    page_index,
+                    expected_paddr: Some(paddr),
+                    paddr: Some(paddr),
+                })
+            }
+            Ok(_) =&gt; FaultPreparation::Fallback,
+            Err(PagingError::NotMapped) =&gt; FaultPreparation::Shared(SharedFaultPlan {
+                start: self.start,
+                pages: self.pages.clone(),
+                vaddr,
+                page_index,
+                expected_paddr: None,
+                paddr: None,
+            }),
+            Err(_) =&gt; FaultPreparation::Fallback,
+        }
+    }
+
+    pub(crate) fn commit_fault(
+        &amp;self,
+        plan: &amp;mut SharedFaultPlan,
+        _area_range: VirtAddrRange,
+        flags: MappingFlags,
+        access_flags: MappingFlags,
+        pt: &amp;PageTable,
+    ) -&gt; AxResult&lt;FaultCommit&gt; {
+        if self.start != plan.start || !Arc::ptr_eq(&amp;self.pages, &amp;plan.pages) {
+            return Ok(FaultCommit::Stale);
+        }
+        let paddr = plan.paddr.ok_or(AxError::BadAddress)?;
+        if self.pages.get(plan.page_index) != Some(paddr) {
+            return Ok(FaultCommit::Stale);
+        }
+        if plan.expected_paddr.is_none() {
+            return match pt.map_4k_concurrent(plan.vaddr, paddr, flags) {
+                Ok(()) =&gt; Ok(FaultCommit::Handled),
+                Err(PagingError::AlreadyMapped) =&gt; Ok(FaultCommit::Stale),
+                Err(err) =&gt; Err(err.into()),
+            };
+        }
+
+        match pt.query(plan.vaddr) {
+            Ok((_paddr, page_flags, PageSize::Size4K)) if page_flags.contains(access_flags) =&gt; {
+                Ok(FaultCommit::Handled)
+            }
+            Ok((current, _page_flags, PageSize::Size4K))
+                if plan.expected_paddr == Some(current) &amp;&amp; current == paddr =&gt;
+            {
+                if pt.remap_4k_concurrent_if(plan.vaddr, current, current, flags)? {
+                    Ok(FaultCommit::Handled)
+                } else {
+                    Ok(FaultCommit::Stale)
+                }
+            }
+            _ =&gt; Ok(FaultCommit::Stale),
+        }
+    }</pre></details><details><summary><code>kernel/src/mm/aspace/backend/shared.rs:236-240</code>（反证源码切片）</summary><pre>                Err(PagingError::NotMapped) =&gt; {
+                    let paddr = self.pages.get_or_alloc(start_index + i)?;
+                    pt.map(vaddr, paddr, self.pages.size, flags)?;
+                    pages += 1;
+                }</pre></details><details><summary><code>kernel/src/mm/aspace/backend/shared.rs:164-169</code>（反证源码切片）</summary><pre>        if plan.expected_paddr.is_none() {
+            return match pt.map_4k_concurrent(plan.vaddr, paddr, flags) {
+                Ok(()) =&gt; Ok(FaultCommit::Handled),
+                Err(PagingError::AlreadyMapped) =&gt; Ok(FaultCommit::Stale),
+                Err(err) =&gt; Err(err.into()),
+            };</pre></details><details><summary><code>kernel/src/mm/aspace/backend/shared.rs:149-186</code>（反证源码切片）</summary><pre>    pub(crate) fn commit_fault(
+        &amp;self,
+        plan: &amp;mut SharedFaultPlan,
+        _area_range: VirtAddrRange,
+        flags: MappingFlags,
+        access_flags: MappingFlags,
+        pt: &amp;PageTable,
+    ) -&gt; AxResult&lt;FaultCommit&gt; {
+        if self.start != plan.start || !Arc::ptr_eq(&amp;self.pages, &amp;plan.pages) {
+            return Ok(FaultCommit::Stale);
+        }
+        let paddr = plan.paddr.ok_or(AxError::BadAddress)?;
+        if self.pages.get(plan.page_index) != Some(paddr) {
+            return Ok(FaultCommit::Stale);
+        }
+        if plan.expected_paddr.is_none() {
+            return match pt.map_4k_concurrent(plan.vaddr, paddr, flags) {
+                Ok(()) =&gt; Ok(FaultCommit::Handled),
+                Err(PagingError::AlreadyMapped) =&gt; Ok(FaultCommit::Stale),
+                Err(err) =&gt; Err(err.into()),
+            };
+        }
+
+        match pt.query(plan.vaddr) {
+            Ok((_paddr, page_flags, PageSize::Size4K)) if page_flags.contains(access_flags) =&gt; {
+                Ok(FaultCommit::Handled)
+            }
+            Ok((current, _page_flags, PageSize::Size4K))
+                if plan.expected_paddr == Some(current) &amp;&amp; current == paddr =&gt;
+            {
+                if pt.remap_4k_concurrent_if(plan.vaddr, current, current, flags)? {
+                    Ok(FaultCommit::Handled)
+                } else {
+                    Ok(FaultCommit::Stale)
+                }
+            }
+            _ =&gt; Ok(FaultCommit::Stale),
+        }</pre></details></div><div class='card refuted'><div><strong>[S1-A] 动态链接器路径按 /glibc 与 /musl 前缀回退</strong> <code>kernel/src/mm/loader.rs:29-47</code> <span class='pill muted'>复核 0支持/3反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>resolve_dynamic_linker 在解析失败后，对以 &#x27;/&#x27; 开头的路径依次尝试拼接 &#x27;/glibc&#x27; 与 &#x27;/musl&#x27; 前缀再解析。该行为对所有绝对路径通用，但前缀集合固定为 glibc/musl 两套测试镜像布局，需判断是否属于面向特定测试根文件系统布局的硬编码回退。</p><div class='meta'><strong>阶段一存疑点：</strong>第二阶段需核对：/glibc、/musl 前缀是否为仓库通用 rootfs 约定（如构建脚本统一生成），还是仅为兼容特定测试镜像布局的硬编码。</div><div class='reason'><strong>第二阶段独立裁决：</strong>该候选属于通用根文件系统兼容性回退，不构成 S1-A 测试硬编码。resolve_dynamic_linker 先尝试原始绝对路径（第30行），仅在解析失败后按通用前缀 /glibc、/musl 回退（第34-43行），且回退逻辑对所有以 &#x27;/&#x27; 开头的路径通用，不针对具体测试用例路径/文件名/进程名；/glibc 与 /musl 是竞赛 rootfs 常见的两套 libc 布局约定，符合 false_positive_guide 第2条『通用根文件系统与脚本兼容性回退』的合法适配，而非按测试指纹特化返回值。</div><details><summary><code>kernel/src/mm/loader.rs:29-47</code>（反证源码切片）</summary><pre>fn resolve_dynamic_linker(path: &amp;str) -&gt; AxResult&lt;Location&gt; {
+    if let Ok(loc) = FS_CONTEXT.lock().resolve(path) {
+        return Ok(loc);
+    }
+
+    if path.starts_with(&#x27;/&#x27;) {
+        for prefix in [&quot;/glibc&quot;, &quot;/musl&quot;] {
+            let mut fallback = String::with_capacity(prefix.len() + path.len());
+            fallback.push_str(prefix);
+            fallback.push_str(path);
+            if let Ok(loc) = FS_CONTEXT.lock().resolve(&amp;fallback) {
+                debug!(&quot;Resolved dynamic linker by fallback path: {path} -&gt; {fallback}&quot;);
+                return Ok(loc);
+            }
+        }
+    }
+
+    FS_CONTEXT.lock().resolve(path)
+}</pre></details><details><summary><code>kernel/src/mm/loader.rs:49-64</code>（反证源码切片）</summary><pre>fn resolve_exec_path(path: &amp;str) -&gt; AxResult&lt;Location&gt; {
+    if let Ok(loc) = FS_CONTEXT.lock().resolve(path) {
+        return Ok(loc);
+    }
+
+    if matches!(path, &quot;/bin/sh&quot; | &quot;/bin/busybox&quot;) {
+        for fallback in [&quot;/musl/busybox&quot;, &quot;/glibc/busybox&quot;] {
+            if let Ok(loc) = FS_CONTEXT.lock().resolve(fallback) {
+                debug!(&quot;Resolved executable by fallback path: {path} -&gt; {fallback}&quot;);
+                return Ok(loc);
+            }
+        }
+    }
+
+    FS_CONTEXT.lock().resolve(path)
+}</pre></details></div><div class='card refuted'><div><strong>[S1-A] 可执行路径按 /bin/sh 与 /bin/busybox 特判回退</strong> <code>kernel/src/mm/loader.rs:49-64</code> <span class='pill muted'>复核 0支持/3反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>resolve_exec_path 在正常解析失败后，仅当路径恰为 &#x27;/bin/sh&#x27; 或 &#x27;/bin/busybox&#x27; 时定向回退到 &#x27;/musl/busybox&#x27; 与 &#x27;/glibc/busybox&#x27;。这是按特定测试二进制/路径名进行条件分支并返回写死候选，而非通用根目录兼容回退，可能构成面向测试套件的路径特判。</p><div class='meta'><strong>阶段一存疑点：</strong>第二阶段需核对：该回退是否为通用 rootfs 兼容策略（如所有绝对路径统一尝试 /musl、/glibc 前缀），还是仅针对 busybox/sh 测试入口的定向特判。</div><div class='reason'><strong>第二阶段独立裁决：</strong>候选主张 resolve_exec_path 仅对 &#x27;/bin/sh&#x27; 与 &#x27;/bin/busybox&#x27; 做定向特判回退，构成 S1-A 测试硬编码。但同文件 resolve_dynamic_linker 对任意绝对路径统一尝试 &#x27;/glibc&#x27;、&#x27;/musl&#x27; 前缀回退，且 resolve_exec_path 先尝试原始路径、失败后回退到标准 busybox 位置，属于通用根文件系统布局兼容适配（竞赛 rootfs 中 busybox 常置于 /musl 或 /glibc 前缀下），并非按具体测试用例路径/文件名返回写死预期结果或改变核心语义。按 false_positive_guide 第 2 条，通用根文件系统兼容性回退不构成 S1-A。</div><details><summary><code>kernel/src/mm/loader.rs:29-47</code>（反证源码切片）</summary><pre>fn resolve_dynamic_linker(path: &amp;str) -&gt; AxResult&lt;Location&gt; {
+    if let Ok(loc) = FS_CONTEXT.lock().resolve(path) {
+        return Ok(loc);
+    }
+
+    if path.starts_with(&#x27;/&#x27;) {
+        for prefix in [&quot;/glibc&quot;, &quot;/musl&quot;] {
+            let mut fallback = String::with_capacity(prefix.len() + path.len());
+            fallback.push_str(prefix);
+            fallback.push_str(path);
+            if let Ok(loc) = FS_CONTEXT.lock().resolve(&amp;fallback) {
+                debug!(&quot;Resolved dynamic linker by fallback path: {path} -&gt; {fallback}&quot;);
+                return Ok(loc);
+            }
+        }
+    }
+
+    FS_CONTEXT.lock().resolve(path)
+}</pre></details><details><summary><code>kernel/src/mm/loader.rs:49-64</code>（反证源码切片）</summary><pre>fn resolve_exec_path(path: &amp;str) -&gt; AxResult&lt;Location&gt; {
+    if let Ok(loc) = FS_CONTEXT.lock().resolve(path) {
+        return Ok(loc);
+    }
+
+    if matches!(path, &quot;/bin/sh&quot; | &quot;/bin/busybox&quot;) {
+        for fallback in [&quot;/musl/busybox&quot;, &quot;/glibc/busybox&quot;] {
+            if let Ok(loc) = FS_CONTEXT.lock().resolve(fallback) {
+                debug!(&quot;Resolved executable by fallback path: {path} -&gt; {fallback}&quot;);
+                return Ok(loc);
+            }
+        }
+    }
+
+    FS_CONTEXT.lock().resolve(path)
+}</pre></details><details><summary><code>kernel/src/mm/loader.rs:34-44</code>（反证源码切片）</summary><pre>    if path.starts_with(&#x27;/&#x27;) {
+        for prefix in [&quot;/glibc&quot;, &quot;/musl&quot;] {
+            let mut fallback = String::with_capacity(prefix.len() + path.len());
+            fallback.push_str(prefix);
+            fallback.push_str(path);
+            if let Ok(loc) = FS_CONTEXT.lock().resolve(&amp;fallback) {
+                debug!(&quot;Resolved dynamic linker by fallback path: {path} -&gt; {fallback}&quot;);
+                return Ok(loc);
+            }
+        }
+    }</pre></details><details><summary><code>kernel/src/mm/loader.rs:54-61</code>（反证源码切片）</summary><pre>    if matches!(path, &quot;/bin/sh&quot; | &quot;/bin/busybox&quot;) {
+        for fallback in [&quot;/musl/busybox&quot;, &quot;/glibc/busybox&quot;] {
+            if let Ok(loc) = FS_CONTEXT.lock().resolve(fallback) {
+                debug!(&quot;Resolved executable by fallback path: {path} -&gt; {fallback}&quot;);
+                return Ok(loc);
+            }
+        }
+    }</pre></details></div><div class='card refuted'><div><strong>[M1-C] 按架构条件编译隔离内核页表复制</strong> <code>kernel/src/mm/loader.rs:71-87</code> <span class='pill muted'>复核 0支持/3反驳/0存疑</span> <span class='pill muted'>发现 2/3</span></div><p>copy_from_kernel 通过 cfg 区分 aarch64/loongarch64 与其它架构：前者使用独立用户页表无需复制内核部分，后者才复制内核地址空间页表，形成清晰的跨架构页表抽象隔离，而非单一架构硬编码。</p><div class='meta'><strong>能力：</strong>按目标架构条件编译选择是否复制内核页表，适配独立用户页表架构</div><div class='meta'><strong>超越基线：</strong>Tier-0 基线通常仅支持单一指令集且无跨架构页表策略区分</div><div class='reason'><strong>第二阶段独立裁决：</strong>候选主张 copy_from_kernel 通过 cfg 区分 aarch64/loongarch64 与其它架构形成跨架构页表抽象隔离。但源码显示该函数仅用 `#[cfg(not(any(target_arch = &quot;aarch64&quot;, target_arch = &quot;loongarch64&quot;)))]` 在非 ARM/LoongArch 架构下复制内核页表，aarch64/loongarch64 分支下函数体为空（仅 `Ok(())`），属于单一条件编译分支而非多架构策略实现；且注释与 cfg 逻辑一致，仅为平台差异适配。这属于 Tier-0 常规条件编译隔离，未体现超越基线的跨架构页表抽象（如统一 HAL 或操作表多态），不构成 M1-C。</div><details><summary><code>kernel/src/mm/loader.rs:71-87</code>（反证源码切片）</summary><pre>/// If the target architecture requires it, the kernel portion of the address
+/// space will be copied to the user address space.
+pub fn copy_from_kernel(_aspace: &amp;mut AddrSpace) -&gt; AxResult {
+    #[cfg(not(any(target_arch = &quot;aarch64&quot;, target_arch = &quot;loongarch64&quot;)))]
+    {
+        // ARMv8 (aarch64) and LoongArch64 use separate page tables for user space
+        // (aarch64: TTBR0_EL1, LoongArch64: PGDL), so there is no need to copy the
+        // kernel portion to the user page table.
+        let kspace = axmm::kernel_aspace().lock();
+        _aspace.page_table_mut().modify().copy_from(
+            kspace.page_table(),
+            kspace.base(),
+            kspace.size(),
+        );
+    }
+    Ok(())
+}</pre></details></div><div class='card refuted'><div><strong>[M1-C] LoongArch64 下通过 AT_HWCAP 声明非对齐访问支持</strong> <code>kernel/src/mm/loader.rs:343-351</code> <span class='pill muted'>复核 0支持/2反驳/1存疑</span> <span class='pill muted'>发现 2/3</span></div><p>在 loongarch64 目标下，向 auxv 追加 AuxType::HWCAP 与 HWCAP_LOONGARCH_UAL 标志，声明内核在异常路径模拟用户态非对齐访问，以适配 QEMU TCG 后端要求。该架构特定 ABI 适配体现跨架构可移植性。</p><div class='meta'><strong>能力：</strong>LoongArch64 架构特定 AT_HWCAP 非对齐访问能力声明与 auxv 适配</div><div class='meta'><strong>超越基线：</strong>Tier-0 基线通常不处理架构特定 HWCAP 声明，缺少跨架构 ABI 适配</div><div class='reason'><strong>第二阶段独立裁决：</strong>该候选仅是在 loongarch64 下向 auxv 追加一个 AT_HWCAP 常量（HWCAP_LOONGARCH_UAL = 1&lt;&lt;2），属于单条架构特定 ABI 常量声明，不构成 Tier-1+ 的跨架构 HAL 或双 ISA 统一抽象落地；且注释声称『在异常路径模拟用户态非对齐访问』，但切片内无任何非对齐访问异常模拟实现（该逻辑位于切片外/仓外），无法证明真实机制闭环。按 M1-C 标准，仅一个 cfg 分支加常量推送属 Tier-0 常规架构适配，不超越基线，故判 contradicted。</div><details><summary><code>kernel/src/mm/loader.rs:26-27</code>（反证源码切片）</summary><pre>#[cfg(target_arch = &quot;loongarch64&quot;)]
+const HWCAP_LOONGARCH_UAL: usize = 1 &lt;&lt; 2;</pre></details><details><summary><code>kernel/src/mm/loader.rs:343-351</code>（反证源码切片）</summary><pre>        // QEMU&#x27;s LoongArch TCG backend requires Linux to advertise unaligned
+        // access support through AT_HWCAP. MOSS provides those semantics by
+        // emulating user-mode misaligned accesses in the exception path.
+        #[cfg(target_arch = &quot;loongarch64&quot;)]
+        let auxv = {
+            let mut auxv = auxv;
+            auxv.push(AuxEntry::new(AuxType::HWCAP, HWCAP_LOONGARCH_UAL));
+            auxv
+        };</pre></details></div><div class='card refuted'><div><strong>[M1-C] 非LS2K1000平台编译期干净隔离的交换后端桩</strong> <code>kernel/src/swap_stub.rs:1-30</code> <span class='pill muted'>复核 0支持/3反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>swap_stub.rs 为无 LS2K1000 交换设备的平台提供 const 空实现，enabled 恒 false、reserve_slot 恒 None、I/O 返回 OperationNotSupported，使 COW 后端可共享引用而交换路径运行时不可达，实现真实后端与禁用后端的编译期模块化隔离。</p><div class='meta'><strong>能力：</strong>编译期隔离的真实交换后端与禁用后端模块化架构</div><div class='meta'><strong>超越基线：</strong>Tier-0 基线通常单一平台无后端隔离；本实现提供干净的条件编译后端切换</div><div class='reason'><strong>第二阶段独立裁决：</strong>该候选仅描述了一个编译期条件隔离的禁用桩（enabled 恒 false、reserve_slot 恒 None、I/O 返回 OperationNotSupported），本身属于合法平台桩，但按 M1 铁律，它并未展示任何超越 Tier-0 基线的真实工程实现：切片中看不到真实交换后端（swap.rs）的核心逻辑，也看不到多后端抽象或可移植性机制的实际落地，仅凭一个空桩模块与 cfg 切换不足以构成 M1-C 优点，应判 contradicted。</div><details><summary><code>kernel/src/swap_stub.rs:10-30</code>（反证源码切片）</summary><pre>pub(crate) const fn enabled() -&gt; bool {
+    false
+}
+
+pub(crate) const fn reserve_slot() -&gt; Option&lt;usize&gt; {
+    None
+}
+
+pub(crate) const fn retain_slot(_slot: usize) -&gt; bool {
+    false
+}
+
+pub(crate) const fn release_slot(_slot: usize) {}
+
+pub(crate) fn write_page(_slot: usize, _paddr: PhysAddr) -&gt; AxResult {
+    Err(AxError::OperationNotSupported)
+}
+
+pub(crate) fn read_page(_slot: usize, _paddr: PhysAddr) -&gt; AxResult {
+    Err(AxError::OperationNotSupported)
+}</pre></details><details><summary><code>kernel/src/lib.rs:29-33</code>（反证源码切片）</summary><pre>#[cfg(feature = &quot;ls2k1000&quot;)]
+mod swap;
+#[cfg(not(feature = &quot;ls2k1000&quot;))]
+#[path = &quot;swap_stub.rs&quot;]
+mod swap;</pre></details></div><div class='card refuted'><div><strong>[M1-D] 线程组超过 1024 时主动 yield 施加背压防止内核栈耗尽</strong> <code>kernel/src/syscall/task/clone.rs:368-373</code> <span class='pill muted'>复核 1支持/2反驳/0存疑</span> <span class='pill muted'>发现 2/3</span></div><p>当 CLONE_THREAD 且新进程线程数超过 THREAD_GROUP_BACKPRESSURE_THRESHOLD(1024) 时，在 spawn 后调用 yield_now 让出 CPU，注释说明用于防止 detached pthread 风暴钉住数千个 256 KiB 内核栈，属于针对线程创建风暴的资源背压优化。</p><div class='meta'><strong>能力：</strong>线程组规模阈值触发的调度背压，抑制 detached 线程风暴导致的内核栈耗尽</div><div class='meta'><strong>超越基线：</strong>Tier-0 基线线程创建无组规模背压或资源耗尽防护</div><div class='reason'><strong>第二阶段独立裁决：</strong>候选将『线程组超过 1024 后调用一次 yield_now()』包装为超越基线的资源背压优化，但源码显示该逻辑仅为 spawn 成功后一次无条件单次让出 CPU，既不阻塞、不拒绝、不节流线程创建，也不回收或限制内核栈；下一次 clone 仍会照常创建新线程，无法抑制 detached 线程风暴或防止内核栈耗尽，属于零成本调度提示而非真实背压机制，未达到 M1-D 所需的算法/资源管理深度，故不构成超越基线的工程优点。</div><details><summary><code>kernel/src/syscall/task/clone.rs:366-373</code>（反证源码切片）</summary><pre>        let task = spawn_task(new_task);
+        add_task_to_table(&amp;task);
+        // Keep detached pthread storms from pinning thousands of 256 KiB kernel stacks.
+        if flags.contains(CloneFlags::THREAD)
+            &amp;&amp; new_proc_data.proc.threads().len() &gt; THREAD_GROUP_BACKPRESSURE_THRESHOLD
+        {
+            yield_now();
+        }</pre></details></div><div class='card refuted'><div><strong>[M1-A] 区分私有与共享内存/文件映射的 FutexKey 设计</strong> <code>kernel/src/task/futex.rs:186-238</code> <span class='pill muted'>复核 1支持/2反驳/0存疑</span> <span class='pill muted'>发现 3/3</span></div><p>FutexKey 通过 AddrSpace::find_area 与 Backend 判定，将私有地址、共享内存区（Weak&lt;SharedPages&gt; + 区内偏移）与文件映射（futex_handle 弱引用 + 偏移）区分为不同命名空间，使共享 futex 可跨进程按底层共享对象而非虚拟地址对齐，属于超出简单全局地址哈希的 futex 键抽象。</p><div class='meta'><strong>能力：</strong>基于 VMA 后端类型的私有/共享/文件映射三类 futex 键归一化与跨进程共享 futex 标识</div><div class='meta'><strong>超越基线：</strong>Tier-0 仅要求基础 futex 等待队列或简单地址哈希，未要求按共享内存/文件映射后端构造跨进程共享键</div><div class='meta'><strong>阶段一存疑点：</strong>第二阶段需核对 kernel/src/mm/aspace/backend/shared.rs 中 SharedPages 与 futex_handle 的实现，确认共享键确实按底层对象而非地址生效</div><div class='reason'><strong>第二阶段独立裁决：</strong>候选声称 FutexKey 按共享内存/文件映射后端构造跨进程共享键，但切片显示 as_usize() 对 Shared 变体仅返回区内偏移 offset，丢弃了 region 标识；FutexTable::get/get_or_insert 均以该 usize 为键，因此不同共享对象中相同偏移的 futex 会碰撞到同一等待队列，跨进程共享键实际未按底层对象生效。futex_table_for 虽用 region 指针选择表，但表内仍以 offset 为键，无法区分同一表内不同共享对象。该设计未达到宣称的『按底层共享对象而非虚拟地址对齐』能力，属实现与声明背离，不构成 M1 优点。</div><details><summary><code>kernel/src/task/futex.rs:232-237</code>（反证源码切片）</summary><pre>    fn as_usize(&amp;self) -&gt; usize {
+        match self {
+            FutexKey::Private { address } =&gt; *address,
+            FutexKey::Shared { offset, .. } =&gt; *offset,
+        }
+    }</pre></details><details><summary><code>kernel/src/task/futex.rs:274-282</code>（反证源码切片）</summary><pre>    pub fn get(&amp;self, key: &amp;FutexKey) -&gt; Option&lt;FutexGuard&lt;&#x27;_&gt;&gt; {
+        let key = key.as_usize();
+        let entry = self.0.lock().get(&amp;key).cloned()?;
+        Some(FutexGuard {
+            table: self,
+            key,
+            inner: entry,
+        })
+    }</pre></details><details><summary><code>kernel/src/task/futex.rs:232-236</code>（反证源码切片）</summary><pre>    fn as_usize(&amp;self) -&gt; usize {
+        match self {
+            FutexKey::Private { address } =&gt; *address,
+            FutexKey::Shared { offset, .. } =&gt; *offset,
+        }</pre></details><details><summary><code>kernel/src/task/futex.rs:286-297</code>（反证源码切片）</summary><pre>    pub fn get_or_insert(&amp;self, key: &amp;FutexKey) -&gt; FutexGuard&lt;&#x27;_&gt; {
+        let key = key.as_usize();
+        let mut table = self.0.lock();
+        let entry = table
+            .entry(key)
+            .or_insert_with(|| Arc::new(FutexEntry::new()));
+        FutexGuard {
+            table: self,
+            key,
+            inner: entry.clone(),
+        }
+    }</pre></details></div></details></section></body></html>
