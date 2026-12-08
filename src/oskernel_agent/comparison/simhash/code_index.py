@@ -5,12 +5,19 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-from loguru import logger
+try:
+    from loguru import logger
+except ImportError:
+    import logging as _logging
+    logger = _logging.getLogger(__name__)
 
-from oskernel_agent.comparison.buildlib.coverage import db_mapping_signature
+try:
+    from oskernel_agent.comparison.buildlib.coverage import db_mapping_signature
+except ImportError:
+    db_mapping_signature = None  # type: ignore[assignment]
 
 from .index import SegmentedIndex
-from .simhash import SimHasher, hamming
+from .simhash import SimHasher, get_hash_backend, hamming
 
 DEFAULT_CODE_INDEX = "data/db/code_simhash_index.pkl"
 SHINGLE_SIZE = 4
@@ -49,19 +56,23 @@ def build_code_index(db_path: str | Path, index_path: str | Path = DEFAULT_CODE_
             token_counts[int(func_id)] = len(tokens)
             indexed += 1
     conn.close()
+    backend = get_hash_backend()
     index.metadata = {
         "kind": "normalized_code_simhash",
         "version": INDEX_VERSION,
+        "hash_backend": backend,
+        "token_order": "sorted_utf8",
         "shingle_size": SHINGLE_SIZE,
         "min_tokens": MIN_TOKENS,
         "max_hamming": MAX_HAMMING,
         "probe_bits": PROBE_BITS,
         "token_counts": token_counts,
-        "db_signature": db_mapping_signature(db_path),
+        "db_signature": db_mapping_signature(db_path) if db_mapping_signature is not None else None,
     }
     index.save(index_path)
     logger.info("结构 SimHash 索引写入 {}（{} 个函数）", index_path, indexed)
     return {"indexed": indexed, "index_path": str(index_path),
+            "hash_backend": backend,
             "db_signature": index.metadata["db_signature"]}
 
 
@@ -74,8 +85,20 @@ class CodeSimHashQuery:
         meta = self.index.metadata
         if meta.get("kind") != "normalized_code_simhash" or meta.get("version") != INDEX_VERSION:
             raise ValueError(f"结构 SimHash 索引格式不兼容：{index_path}")
+        cur_backend = get_hash_backend()
+        idx_backend = meta.get("hash_backend") or "xxh64"
+        if idx_backend != cur_backend:
+            raise ValueError(
+                f"结构 SimHash 哈希后端不兼容：索引后端=`{idx_backend}`，当前运行环境=`{cur_backend}`，"
+                "拒绝静默错配查询（请安装对应后端或重建索引）"
+            )
         if db_path is not None:
-            current = db_signature if db_signature is not None else db_mapping_signature(db_path)
+            if db_signature is not None:
+                current = db_signature
+            elif db_mapping_signature is not None:
+                current = db_mapping_signature(db_path)
+            else:
+                raise RuntimeError("校验 db_path 代际签名需要显式传入 db_signature 或安装 comparison 依赖")
             if meta.get("db_signature") != current:
                 raise ValueError("结构 SimHash 索引与 functions.db 不同代，请重建历史库")
         self.token_counts: dict[int, int] = meta.get("token_counts", {})

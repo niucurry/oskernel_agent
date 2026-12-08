@@ -21,6 +21,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from contextlib import nullcontext
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -121,6 +122,269 @@ def post_chat_completion(
     return {"error": last_err}
 
 
+def is_local_request_budget_denial(err_msg: str) -> bool:
+    """Return True iff `err_msg` came from the local RecordingProxy RequestBudget refusal."""
+    low = str(err_msg or "").lower()
+    return ("request budget unavailable or exhausted" in low) or ("local_request_budget_refused" in low)
+
+
+def is_provider_billing_402(err_msg: str) -> bool:
+    """Return True iff `err_msg` reflects an upstream provider HTTP 402 billing failure."""
+    s = str(err_msg or "")
+    if is_local_request_budget_denial(s):
+        return False
+    return ("HTTP 402" in s) or ("insufficient_balance" in s.lower())
+
+
+def _is_retryable_transport_error(err_msg: str) -> bool:
+    s = str(err_msg or "")
+    for code in ("HTTP 429", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504"):
+        if code in s:
+            return True
+    for exc_name in ("URLError:", "TimeoutError:", "ConnectionResetError:", "RemoteDisconnected:", "OSError:"):
+        if exc_name in s:
+            return True
+    return False
+
+
+def dispatch_budgeted_chat_completion(
+    url: str,
+    payload: dict[str, Any],
+    *,
+    timeout: int = 240,
+    max_transient_retries: int = 2,
+    label: str | None = None,
+    dollar_budget: Any | None = None,
+    budget_tag: str = "",
+    state_lock: threading.Lock | None = None,
+    abort_state: dict[str, Any] | None = None,
+    usages: list[dict[str, Any] | None] | None = None,
+    max_completion_tokens: int | None = None,
+) -> dict[str, Any]:
+    """Execute a chat completion with strict 1-to-1 per-physical-attempt budget reservation & settlement.
+
+    Every physical HTTP attempt through `RecordingProxy` checks shared abort flags under
+    `state_lock`, reserves `dollar_budget` independently, settles missing/failed usage as
+    retained ambiguous liability (never silently `$0.00`), and cleanly separates local
+    `RequestBudget` denials from upstream provider HTTP 402 billing failures.
+    """
+    lock_ctx = state_lock if state_lock is not None else nullcontext()
+    max_out = int(
+        max_completion_tokens
+        or payload.get("max_tokens")
+        or payload.get("max_completion_tokens")
+        or 1024
+    )
+    pchars = sum(len(str(m.get("content") or "")) for m in (payload.get("messages") or []))
+    attempts_made = 0
+
+    def _aborted() -> bool:
+        if abort_state is None:
+            return False
+        return bool(
+            abort_state.get("aborted_on_billing_error")
+            or abort_state.get("aborted_on_dollar_cap")
+            or abort_state.get("aborted_on_request_budget")
+        )
+
+    last_comp: dict[str, Any] = {"error": "not_attempted"}
+    for retry in range(max(0, int(max_transient_retries)) + 1):
+        with lock_ctx:
+            if _aborted():
+                return {
+                    "error": "aborted_before_dispatch",
+                    "aborted_skip": True,
+                    "physical_attempts": attempts_made,
+                }
+            if dollar_budget is not None:
+                reserved_wc = dollar_budget.reserve(pchars, max_out, tag=f"{budget_tag}-t{retry + 1}")
+                if reserved_wc is None:
+                    reason = dollar_budget.stop_reason or "dollar_cap_reached"
+                    if abort_state is not None:
+                        abort_state["aborted_on_dollar_cap"] = True
+                        abort_state["dollar_cap_stop_reason"] = reason
+                    return {
+                        "error": reason,
+                        "dollar_cap_refused": True,
+                        "physical_attempts": attempts_made,
+                    }
+            else:
+                reserved_wc = None
+
+        comp = post_chat_completion(url, payload, timeout=timeout, max_transient_retries=0, label=label)
+        attempts_made += 1
+        last_comp = dict(comp)
+        last_comp["physical_attempts"] = attempts_made
+
+        should_retry = False
+        with lock_ctx:
+            err = comp.get("error")
+            if err:
+                err_s = str(err)
+                if is_local_request_budget_denial(err_s):
+                    if dollar_budget is not None and reserved_wc is not None:
+                        dollar_budget.settle(reserved_wc, actual_usd=0.0, tag=f"{budget_tag}-t{retry + 1}-local-budget")
+                    if abort_state is not None:
+                        abort_state["aborted_on_request_budget"] = True
+                        abort_state["request_budget_stop_reason"] = err_s
+                    last_comp["local_request_budget_refused"] = True
+                    return last_comp
+                if is_provider_billing_402(err_s):
+                    if usages is not None:
+                        usages.append(comp.get("usage"))
+                    if dollar_budget is not None and reserved_wc is not None:
+                        dollar_budget.settle(reserved_wc, actual_usd=0.0, tag=f"{budget_tag}-t{retry + 1}-402")
+                    if abort_state is not None:
+                        abort_state["aborted_on_billing_error"] = True
+                    last_comp["provider_billing_402"] = True
+                    return last_comp
+                # Forwarded attempt failed with transient or non-retryable error:
+                # record usage slot and retain ambiguous liability in dollar_budget!
+                if usages is not None and "ConnectionRefusedError" not in err_s:
+                    usages.append(comp.get("usage"))
+                if dollar_budget is not None and reserved_wc is not None:
+                    settle_val = 0.0 if "ConnectionRefusedError" in err_s else None
+                    dollar_budget.settle(reserved_wc, actual_usd=settle_val, tag=f"{budget_tag}-t{retry + 1}-err")
+                if retry < max_transient_retries and _is_retryable_transport_error(err_s) and not _aborted():
+                    should_retry = True
+                else:
+                    return last_comp
+            else:
+                u = comp.get("usage")
+                has_known = isinstance(u, dict) and u.get("prompt_tokens") is not None
+                if usages is not None:
+                    usages.append(u)
+                if dollar_budget is not None and reserved_wc is not None:
+                    actual_u = compute_usage_cost([u])["usd"] if has_known else None
+                    dollar_budget.settle(
+                        reserved_wc,
+                        actual_usd=actual_u,
+                        usage=(u if has_known else None),
+                        tag=f"{budget_tag}-t{retry + 1}",
+                    )
+                return last_comp
+        if should_retry:
+            time.sleep(min(4.0, 0.35 * (2 ** retry)))
+    return last_comp
+
+
+def reconcile_egress_ledger(
+    stage_dir: Path,
+    recorded_usages_count: int,
+    budget: RequestBudget | None = None,
+) -> dict[str, Any]:
+    """Reconcile physical proxy response records against recorded usages and RequestBudget ledger.
+
+    Enforces ID-level bijection between forwarded proxy receipts and RequestBudget
+    reservations, rejecting duplicate receipts, missing receipts, pending settlements,
+    settlement errors, malformed receipt lines, and halted/bound-violation journals.
+    """
+    resp_path = stage_dir / "egress" / "responses.jsonl"
+    resp_exists = resp_path.exists()
+    total_records = 0
+    malformed_lines = 0
+    settlement_error_records = 0
+    forwarded_attempts = 0
+    local_refusals = 0
+    local_refusal_reasons: list[str] = []
+    forwarded_receipt_ids: list[str] = []
+    missing_receipt_id_count = 0
+    seq_ids: list[Any] = []
+
+    if resp_exists:
+        for raw_line in resp_path.read_text(encoding="utf-8").splitlines():
+            if not raw_line.strip():
+                continue
+            try:
+                rec = json.loads(raw_line)
+            except ValueError:
+                malformed_lines += 1
+                continue
+            if not isinstance(rec, dict):
+                malformed_lines += 1
+                continue
+            total_records += 1
+            if "seq" in rec:
+                seq_ids.append(rec["seq"])
+            if rec.get("budget_settlement_error"):
+                settlement_error_records += 1
+            if rec.get("forwarded") is False:
+                local_refusals += 1
+                if rec.get("budget_reason"):
+                    local_refusal_reasons.append(str(rec["budget_reason"]))
+            else:
+                forwarded_attempts += 1
+                rid = rec.get("budget_request_id")
+                if isinstance(rid, str) and rid.strip():
+                    forwarded_receipt_ids.append(rid.strip())
+                else:
+                    missing_receipt_id_count += 1
+
+    budget_snap = budget.snapshot() if budget is not None else None
+    budget_res_used = int(budget_snap["requests_used"]) if budget_snap is not None else None
+    budget_denied = int(budget_snap["denied_requests"]) if budget_snap is not None else None
+    budget_halted = bool(budget_snap["halted"]) if budget_snap is not None else False
+    duplicate_receipt_ids = len(forwarded_receipt_ids) - len(set(forwarded_receipt_ids))
+
+    pending_reservations = 0
+    bound_violation_reservations = 0
+    receipt_id_set_matches: bool | None = None
+    if budget_snap is not None:
+        reservations_map = budget_snap.get("reservations") or {}
+        if isinstance(reservations_map, dict):
+            pending_reservations = sum(
+                1 for r in reservations_map.values() if isinstance(r, dict) and r.get("state") == "pending"
+            )
+            bound_violation_reservations = sum(
+                1 for r in reservations_map.values() if isinstance(r, dict) and r.get("state") == "bound_violation"
+            )
+            receipt_id_set_matches = set(forwarded_receipt_ids) == set(reservations_map.keys())
+        else:
+            receipt_id_set_matches = False
+
+        reconciled = (
+            malformed_lines == 0
+            and settlement_error_records == 0
+            and forwarded_attempts == int(recorded_usages_count)
+            and budget_res_used == forwarded_attempts
+            and missing_receipt_id_count == 0
+            and duplicate_receipt_ids == 0
+            and receipt_id_set_matches is True
+            and pending_reservations == 0
+            and bound_violation_reservations == 0
+            and (not budget_halted)
+            and ((total_records > 0) or (forwarded_attempts == 0 and int(budget_denied or 0) == 0))
+        )
+    else:
+        seq_unique = (len(seq_ids) == len(set(seq_ids))) and (not seq_ids or len(seq_ids) == total_records)
+        reconciled = (
+            malformed_lines == 0
+            and settlement_error_records == 0
+            and forwarded_attempts == int(recorded_usages_count)
+            and (int(recorded_usages_count) == 0 or resp_exists)
+            and seq_unique
+        )
+
+    return {
+        "proxy_total_records": total_records,
+        "malformed_lines": malformed_lines,
+        "settlement_error_records": settlement_error_records,
+        "proxy_forwarded_attempts": forwarded_attempts,
+        "proxy_local_refusals": local_refusals,
+        "local_refusal_reasons": sorted(set(local_refusal_reasons)),
+        "recorded_usages_count": int(recorded_usages_count),
+        "budget_reservations_used": budget_res_used,
+        "budget_denied_requests": budget_denied,
+        "budget_halted": budget_halted,
+        "duplicate_receipt_ids": duplicate_receipt_ids,
+        "missing_receipt_id_count": missing_receipt_id_count,
+        "pending_reservations": pending_reservations,
+        "bound_violation_reservations": bound_violation_reservations,
+        "receipt_id_set_matches": receipt_id_set_matches,
+        "ledger_reconciled": reconciled,
+    }
+
+
 def extract_json_object(text: str) -> dict[str, Any] | None:
     raw = str(text or "").strip()
     if not raw:
@@ -140,6 +404,25 @@ def extract_json_object(text: str) -> dict[str, Any] | None:
             return obj if isinstance(obj, dict) else None
         except Exception:  # noqa: BLE001
             return None
+    return None
+
+
+def extract_stage1_payload(text: str) -> dict[str, Any] | None:
+    """Parse Stage-1 JSON object, also tolerating a bare empty JSON array `[]`."""
+    obj = extract_json_object(text)
+    if obj is not None:
+        return obj
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    m = re.search(r"```(?:json)?\s*(\[.*\])\s*```", raw, re.S)
+    cand = m.group(1).strip() if m else raw
+    try:
+        arr = parse_json(cand)
+        if isinstance(arr, list) and len(arr) == 0:
+            return {"candidates": []}
+    except Exception:  # noqa: BLE001
+        return None
     return None
 
 
@@ -226,11 +509,12 @@ def build_stage1_user_prompt(
     domain_note: str,
     mode: str = "recall_first_doubt_store",
     include_s2s3: bool = False,
+    repo_index: Any | None = None,
 ) -> str:
     if shard.get("view_kind"):
         from .cartographer import render_multi_view_unit_for_prompt
         from .repo_index import FrozenRepoIndex
-        idx = shard.get("_repo_index") or FrozenRepoIndex(repo)
+        idx = repo_index if repo_index is not None else (shard.get("_repo_index") or FrozenRepoIndex(repo))
         rendered = render_multi_view_unit_for_prompt(repo, idx, shard)
     else:
         rendered = render_shard_for_prompt(repo, shard)
@@ -250,7 +534,7 @@ def build_stage1_user_prompt(
         f"待评内核：{kernel_name}（赛道：{track}）\n"
         f"领域说明：{domain_note}\n"
         f"当前覆盖分片：{shard['shard_id']}（共 {shard['total_lines']} 行，文件：{', '.join(shard['files'])}）\n\n"
-        f"请通读以下全部源码行（及宿主结构笔记），并严格按如下 JSON Schema 返回结果（若本分片确无符合条件的 {empty_hint}，返回空数组 `[]`）：\n"
+        f"请通读以下全部源码行（及宿主结构笔记），并严格按如下 JSON Schema 返回结果（若本分片确无符合条件的 {empty_hint}，返回 `{{\"candidates\": []}}`）：\n"
         "{\n"
         '  "candidates": [\n'
         "    {\n"
@@ -272,39 +556,54 @@ def build_stage1_user_prompt(
 
 
 def _location_in_shard(location: str, shard: dict[str, Any]) -> bool:
+    """Strictly verify full containment of `[lo, hi]` in the union of delivered shard chunks."""
     parsed = parse_span(location)
     if parsed is None:
         return False
     rel, lo, hi = parsed
     if hi - lo + 1 > 160:
         return False
-    for ch in shard.get("chunks") or []:
-        if ch["path"] == rel and int(ch["start_line"]) <= hi and lo <= int(ch["end_line"]):
-            return True
-    return False
+    chunks = shard.get("chunks") or shard.get("file_ranges") or []
+    intervals = sorted(
+        (int(ch["start_line"]), int(ch["end_line"]))
+        for ch in chunks
+        if isinstance(ch, dict) and ch.get("path") == rel
+    )
+    if not intervals:
+        return False
+    # Merge adjacent/overlapping delivered intervals for this file and require full containment.
+    merged: list[tuple[int, int]] = []
+    for s, e in intervals:
+        if not merged or s > merged[-1][1] + 1:
+            merged.append((s, e))
+        else:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], e))
+    return any(s <= lo and hi <= e for s, e in merged)
 
 
-def validate_stage1_response(
+def validate_stage1_response_with_stats(
     parsed: dict[str, Any] | None,
     shard: dict[str, Any],
     graph: dict[str, Any],
     *,
     mode: str,
     allow_s2s3: bool = False,
-) -> tuple[list[dict[str, Any]] | None, str | None]:
+) -> tuple[list[dict[str, Any]] | None, str | None, dict[str, int]]:
+    stats = {"raw_candidates_count": 0, "dropped_out_of_shard_count": 0, "dropped_disallowed_class_count": 0}
     if not isinstance(parsed, dict):
-        return None, "response_not_json_object"
+        return None, "response_not_json_object", stats
     rows = parsed.get("candidates")
     if rows is None and isinstance(parsed.get("findings"), list):
         rows = parsed["findings"]
     if not isinstance(rows, list):
-        return None, "missing_candidates_list"
+        return None, "missing_candidates_list", stats
 
+    stats["raw_candidates_count"] = len(rows)
     allowed_classes = {"S1", "M1", "S2", "S3"} if allow_s2s3 else {"S1", "M1"}
     accepted: list[dict[str, Any]] = []
     for idx, row in enumerate(rows):
         if not isinstance(row, dict):
-            return None, f"candidate_{idx}_not_dict"
+            return None, f"candidate_{idx}_not_dict", stats
         loc = str(row.get("location") or "").strip()
         title = str(row.get("title") or "").strip()
         desc = str(row.get("description") or "").strip()
@@ -312,10 +611,12 @@ def validate_stage1_response(
             # Drop ungrounded/out-of-shard hallucinations rather than failing the whole shard
             # if other valid entries exist, unless schema is totally broken.
             if not loc and not title:
-                return None, f"candidate_{idx}_empty"
+                return None, f"candidate_{idx}_empty", stats
+            stats["dropped_out_of_shard_count"] += 1
             continue
         cls, sub = normalize_taxonomy(row.get("taxonomy_class"), row.get("subtype"))
         if cls not in allowed_classes:
+            stats["dropped_disallowed_class_count"] += 1
             continue
         conf = str(row.get("harvester_confidence") or "confident").strip().lower()
         if conf not in VALID_HARVESTER_CONFIDENCE:
@@ -338,10 +639,25 @@ def validate_stage1_response(
             "harvester_confidence": conf if mode == "recall_first_doubt_store" else "confident",
             "stage1_evidence_spans": ev_spans,
             "shard_id": shard["shard_id"],
+            "view_kind": str(shard.get("view_kind") or "clean_base"),
             "source_kind": "llm_stage1",
             "source_name": f"llm_{mode}",
         })
-    return accepted, None
+    return accepted, None, stats
+
+
+def validate_stage1_response(
+    parsed: dict[str, Any] | None,
+    shard: dict[str, Any],
+    graph: dict[str, Any],
+    *,
+    mode: str,
+    allow_s2s3: bool = False,
+) -> tuple[list[dict[str, Any]] | None, str | None]:
+    accepted, err, _stats = validate_stage1_response_with_stats(
+        parsed, shard, graph, mode=mode, allow_s2s3=allow_s2s3
+    )
+    return accepted, err
 
 
 def run_stage1_harvest(
@@ -360,15 +676,17 @@ def run_stage1_harvest(
     include_guides: bool = True,
     include_s2s3: bool = False,
     temperature: float = 0.25,
-    max_requests: int = 30,
-    max_total_tokens: int = 400_000,
-    max_prompt_tokens: int = 32_768,
+    max_requests: int | None = None,
+    max_total_tokens: int | None = None,
+    max_prompt_tokens: int = 65_536,
     max_completion_tokens: int = 4_096,
+    budget_ttl_seconds: int = 86_400,
     extra_body: dict[str, Any] | None = None,
     timeout: int = 240,
     max_workers: int = 1,
     guides: dict[str, dict[str, Any]] | None = None,
     dollar_budget: Any | None = None,
+    repo_index: Any | None = None,
 ) -> dict[str, Any]:
     """Execute Stage-1 harvesting across all deterministic coverage shards through RecordingProxy.
 
@@ -386,16 +704,22 @@ def run_stage1_harvest(
     )
     shards = sharding_bundle["shards"]
     graph = sharding_bundle["graph"]
+    shared_repo_index = repo_index if repo_index is not None else sharding_bundle.get("repo_index")
     n_passes = max(1, int(stage1_passes))
-    eff_max_requests = max(max_requests, len(shards) * n_passes * 2 + 4)
-    eff_max_tokens = max(max_total_tokens, eff_max_requests * (max_prompt_tokens + max_completion_tokens))
+    # Keep explicit caller request/token caps strictly binding; auto-size only when omitted.
+    eff_max_requests = int(max_requests) if max_requests is not None else (len(shards) * n_passes * 3 + 8)
+    eff_max_tokens = (
+        int(max_total_tokens)
+        if max_total_tokens is not None
+        else (eff_max_requests * (max_prompt_tokens + max_completion_tokens))
+    )
 
     policy = {
         "version": 1,
         "budget_id": f"stage1:{mode}:m{n_passes}:{out_dir.name}",
         "max_requests": eff_max_requests,
         "max_total_tokens": eff_max_tokens,
-        "expires_at": time.time() + 3600,
+        "expires_at": time.time() + max(60, int(budget_ttl_seconds)),
         "models": {
             model: {
                 "max_prompt_tokens": max_prompt_tokens,
@@ -410,16 +734,24 @@ def run_stage1_harvest(
 
     state_lock = threading.Lock()
     usages: list[dict[str, Any] | None] = []
-    aborted_on_billing_error = False
-    aborted_on_dollar_cap = False
+    abort_state: dict[str, Any] = {
+        "aborted_on_billing_error": False,
+        "aborted_on_dollar_cap": False,
+        "aborted_on_request_budget": False,
+        "request_budget_stop_reason": "",
+        "dollar_cap_stop_reason": "",
+    }
 
     def _run_one_shard(shard: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]], list[dict[str, Any]]]:
-        nonlocal aborted_on_billing_error, aborted_on_dollar_cap
         sh_all: list[dict[str, Any]] = []
         sh_by_pass: dict[str, list[dict[str, Any]]] = {str(p): [] for p in range(1, n_passes + 1)}
         sh_logs: list[dict[str, Any]] = []
         with state_lock:
-            if aborted_on_billing_error or aborted_on_dollar_cap:
+            if (
+                abort_state["aborted_on_billing_error"]
+                or abort_state["aborted_on_dollar_cap"]
+                or abort_state["aborted_on_request_budget"]
+            ):
                 return sh_all, sh_by_pass, sh_logs
         user_prompt = build_stage1_user_prompt(
             repo,
@@ -429,31 +761,36 @@ def run_stage1_harvest(
             domain_note=domain_note,
             mode=mode,
             include_s2s3=include_s2s3,
+            repo_index=shared_repo_index,
         )
         for pass_idx in range(1, n_passes + 1):
             with state_lock:
-                if aborted_on_billing_error or aborted_on_dollar_cap:
+                if (
+                    abort_state["aborted_on_billing_error"]
+                    or abort_state["aborted_on_dollar_cap"]
+                    or abort_state["aborted_on_request_budget"]
+                ):
                     break
             lbl = f"stage1-{mode}-{shard['shard_id']}-p{pass_idx}"
-            proxy.label = lbl
             messages = [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ]
             parsed_items: list[dict[str, Any]] | None = None
+            val_stats: dict[str, int] = {"raw_candidates_count": 0, "dropped_out_of_shard_count": 0, "dropped_disallowed_class_count": 0}
             last_err: str | None = None
             attempts = 0
+            physical_attempts = 0
             for attempt in range(2):
                 with state_lock:
-                    if dollar_budget is not None:
-                        pchars = sum(len(m["content"]) for m in messages)
-                        reserved_wc = dollar_budget.reserve(pchars, max_completion_tokens, tag=f"stage1-{shard['shard_id']}-p{pass_idx}-a{attempt+1}")
-                        if reserved_wc is None:
-                            last_err = dollar_budget.stop_reason or "dollar_cap_reached"
-                            aborted_on_dollar_cap = True
-                            break
-                    else:
-                        reserved_wc = None
+                    if (
+                        abort_state["aborted_on_billing_error"]
+                        or abort_state["aborted_on_dollar_cap"]
+                        or abort_state["aborted_on_request_budget"]
+                    ):
+                        if not last_err:
+                            last_err = "aborted_before_retry"
+                        break
                 attempts += 1
                 payload: dict[str, Any] = {
                     "model": model,
@@ -464,25 +801,26 @@ def run_stage1_harvest(
                 }
                 if extra_body:
                     payload.update(extra_body)
-                comp = post_chat_completion(proxy.base_url, payload, timeout=timeout, label=lbl)
-                with state_lock:
-                    usages.append(comp.get("usage"))
-                    if comp.get("error"):
-                        last_err = str(comp["error"])
-                        if "HTTP 402" in last_err or "insufficient_balance" in last_err.lower():
-                            aborted_on_billing_error = True
-                            if dollar_budget is not None and reserved_wc is not None:
-                                dollar_budget.settle(reserved_wc, actual_usd=0.0, tag=f"stage1-{shard['shard_id']}-p{pass_idx}-402")
-                        elif dollar_budget is not None and reserved_wc is not None:
-                            dollar_budget.settle(reserved_wc, actual_usd=None, tag=f"stage1-{shard['shard_id']}-p{pass_idx}-err")
-                        break
-                    if dollar_budget is not None and reserved_wc is not None:
-                        u = comp.get("usage") or {}
-                        actual_u = compute_usage_cost([u])["usd"] if u.get("prompt_tokens") is not None else None
-                        dollar_budget.settle(reserved_wc, actual_usd=actual_u, usage=u, tag=f"stage1-{shard['shard_id']}-p{pass_idx}")
+                comp = dispatch_budgeted_chat_completion(
+                    proxy.base_url,
+                    payload,
+                    timeout=timeout,
+                    max_transient_retries=2,
+                    label=lbl,
+                    dollar_budget=dollar_budget,
+                    budget_tag=f"stage1-{shard['shard_id']}-p{pass_idx}-a{attempt + 1}",
+                    state_lock=state_lock,
+                    abort_state=abort_state,
+                    usages=usages,
+                    max_completion_tokens=max_completion_tokens,
+                )
+                physical_attempts += int(comp.get("physical_attempts") or 0)
+                if comp.get("error"):
+                    last_err = str(comp["error"])
+                    break
                 content = str(comp.get("content") or "")
-                parsed = extract_json_object(content)
-                items, verr = validate_stage1_response(
+                parsed = extract_stage1_payload(content)
+                items, verr, val_stats = validate_stage1_response_with_stats(
                     parsed, shard, graph, mode=mode, allow_s2s3=include_s2s3
                 )
                 if items is not None:
@@ -505,14 +843,25 @@ def run_stage1_harvest(
                     it["stage1_pass_index"] = pass_idx
                 sh_all.extend(parsed_items)
                 sh_by_pass[str(pass_idx)].extend(parsed_items)
+            if parsed_items is not None:
+                st = "ok"
+            elif abort_state["aborted_on_billing_error"]:
+                st = "billing_aborted"
+            elif abort_state["aborted_on_dollar_cap"] or abort_state["aborted_on_request_budget"]:
+                st = "budget_stopped"
+            else:
+                st = "failed"
             sh_logs.append({
                 "shard_id": shard["shard_id"],
                 "pass_index": pass_idx,
                 "files": shard["files"],
                 "total_lines": shard["total_lines"],
                 "attempts": attempts,
-                "status": "ok" if parsed_items is not None else ("budget_stopped" if aborted_on_dollar_cap else "failed"),
+                "physical_attempts": physical_attempts,
+                "status": st,
                 "error": last_err,
+                "raw_candidates_count": val_stats["raw_candidates_count"],
+                "dropped_out_of_shard_count": val_stats["dropped_out_of_shard_count"],
                 "candidates_count": len(parsed_items or []),
             })
         return sh_all, sh_by_pass, sh_logs
@@ -535,6 +884,10 @@ def run_stage1_harvest(
 
     wall_s = round(time.monotonic() - started, 3)
     cost = compute_usage_cost(usages)
+    egress_rec = reconcile_egress_ledger(out_dir, len(usages), budget)
+    aborted_on_billing_error = bool(abort_state["aborted_on_billing_error"])
+    aborted_on_dollar_cap = bool(abort_state["aborted_on_dollar_cap"])
+    aborted_on_request_budget = bool(abort_state["aborted_on_request_budget"])
     result = {
         "stage": "stage1_harvest",
         "mode": mode,
@@ -545,13 +898,23 @@ def run_stage1_harvest(
         "include_s2s3": include_s2s3,
         "aborted_on_billing_error": aborted_on_billing_error,
         "aborted_on_dollar_cap": aborted_on_dollar_cap,
+        "aborted_on_request_budget": aborted_on_request_budget,
+        "request_budget_stop_reason": str(abort_state["request_budget_stop_reason"] or ""),
         "shards_completed": sum(1 for s in shard_logs if s["status"] == "ok"),
         "shards_total": len(shards) * n_passes,
-        "all_shards_completed": (not aborted_on_billing_error) and (not aborted_on_dollar_cap) and len(shard_logs) == len(shards) * n_passes and all(s["status"] == "ok" for s in shard_logs),
+        "all_shards_completed": (
+            (not aborted_on_billing_error)
+            and (not aborted_on_dollar_cap)
+            and (not aborted_on_request_budget)
+            and len(shard_logs) == len(shards) * n_passes
+            and all(s["status"] == "ok" for s in shard_logs)
+        ),
+        "dropped_out_of_shard_total": sum(int(s.get("dropped_out_of_shard_count") or 0) for s in shard_logs),
         "candidates": all_candidates,
         "candidates_by_pass": candidates_by_pass,
         "shard_logs": shard_logs,
         "egress": cost,
+        "egress_reconciliation": egress_rec,
         "dollar_budget": dollar_budget.to_dict() if dollar_budget is not None else None,
         "wall_seconds": wall_s,
     }

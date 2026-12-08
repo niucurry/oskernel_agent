@@ -25,6 +25,7 @@ free relational index on demand.
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -44,10 +45,31 @@ _LIFECYCLE_RELEASE_STEMS = (
 _GUARD_PAT = re.compile(r"\b(?:if|match|ensure!|ok_or|ok_or_else|map_err|return\s+Err|return\s+-E[A-Z0-9_]+)\b")
 _ERR_CODE_PAT = re.compile(r"\b(?:AxError::[A-Za-z0-9_]+|LinuxError::[A-Za-z0-9_]+|E[A-Z]{2,12})\b")
 _LOCK_PAT = re.compile(r"\.(?:lock|read|write|try_lock)\s*\(|\b(?:acquire|release|push_off|pop_off|spin_lock|mutex_lock)\b")
+_PERM_MODE_PAT = re.compile(
+    r"\b(?:S_ISUID|S_ISGID|S_ISVTX|CAP_[A-Z_]+|euid|egid|fsuid|supplementary_groups|NodePermission|can_write|can_read|check_perm|capable)\b"
+)
+_USER_PTR_PAT = re.compile(
+    r"\b(?:vm_read|vm_write|vm_read_slice|vm_write_slice|copyin|copyout|copy_to_user|copy_from_user|nullable|UserPtr|VmPtr|VmMutPtr)\b"
+)
+_DOMAIN_OBJECT_TYPES = (
+    "NodePermission", "FsContext", "FileFlags", "OpenFlags", "Termios", "VfsNodeOps",
+    "Inode", "PollEvents", "SpecialNode", "SigSet",
+)
+_OP_ROLE_MUTATE_STEMS = ("set", "chmod", "chown", "create", "mkdir", "mknod", "unlink", "link", "rename", "write", "trunc", "open", "ioctl", "update", "modify")
+_OP_ROLE_READ_STEMS = ("get", "read", "stat", "lookup", "poll", "check", "can_", "is_", "resolve")
 
 
 def _sha256_str(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _infer_op_role(fn_name: str) -> str:
+    low = fn_name.lower()
+    if any(k in low for k in _OP_ROLE_MUTATE_STEMS):
+        return "mutate"
+    if any(k in low for k in _OP_ROLE_READ_STEMS):
+        return "inspect"
+    return "other"
 
 
 def _fn_body_summary(lines: list[str], fn: dict[str, Any]) -> dict[str, Any]:
@@ -56,17 +78,122 @@ def _fn_body_summary(lines: list[str], fn: dict[str, Any]) -> dict[str, Any]:
     seg = lines[lo - 1 : hi]
     body = "\n".join(seg)
     sig = seg[0].strip() if seg else fn["name"]
+    loc = max(1, hi - lo + 1)
     guards = len(_GUARD_PAT.findall(body))
-    errs = sorted(set(_ERR_CODE_PAT.findall(body)))[:4]
+    errs = sorted(set(_ERR_CODE_PAT.findall(body)))[:6]
     locks = len(_LOCK_PAT.findall(body))
-    is_noop_like = (hi - lo + 1 <= 6) and ("Ok(0)" in body or "Ok(())" in body or "todo!" in body or "unimplemented!" in body or "ENOSYS" in body or "Unsupported" in body)
+    perm_checks = len(_PERM_MODE_PAT.findall(body))
+    user_checks = len(_USER_PTR_PAT.findall(body))
+    is_noop_like = (loc <= 6) and (
+        "Ok(0)" in body or "Ok(())" in body or "todo!" in body
+        or "unimplemented!" in body or "ENOSYS" in body or "Unsupported" in body
+    )
     return {
         "signature": sig[:110],
-        "lines": hi - lo + 1,
+        "lines": loc,
+        "op_role": _infer_op_role(fn["name"]),
         "guards": guards,
+        "guards_per_10loc": round(guards * 10.0 / loc, 3),
         "errors": errs,
         "locks": locks,
+        "locks_per_10loc": round(locks * 10.0 / loc, 3),
+        "perm_checks": perm_checks,
+        "user_ptr_checks": user_checks,
         "noop_or_stub_like": is_noop_like,
+    }
+
+
+def compute_peer_deviance_profile(
+    members: list[dict[str, Any]],
+    *,
+    min_support_ratio: float = 0.65,
+    laplace_alpha: float = 0.5,
+) -> dict[str, Any]:
+    """Compute length-normalized, leave-one-out smoothed information-theoretic deviance scores.
+
+    Follows Engler et al. (SOSP'01), APISan (USENIX Sec'16), CRIX (USENIX Sec'19), and
+    BugAuditor (USENIX Sec'26) defensive-handling inconsistency oracles while guarding
+    against small-group instability via:
+      1. Operation-role awareness and LOC-normalized guard/lock densities (`*_per_10loc`).
+      2. Leave-one-out Beta/Laplace smoothed feature belief `p_{k,-m}` with an explicit
+         minimum-support rule (`|G| >= 3` and `c_{k,-m} >= max(2, ceil(0.65*(|G|-1)))`)
+         before flagging a missing majority defensive check.
+      3. Robust MAD-scaled guard-density deficit (`max(0, median - x) / (1.4826*MAD + eps)`).
+    """
+    n = len(members)
+    if n < 2:
+        return {"has_divergence": False, "max_deviance_score": 0.0, "deviant_members": [], "feature_beliefs": {}}
+
+    feature_extractors: tuple[tuple[str, Any], ...] = (
+        ("has_guard", lambda m: int(m.get("guards", 0) > 0)),
+        ("has_lock", lambda m: int(m.get("locks", 0) > 0)),
+        ("has_error_return", lambda m: int(len(m.get("errors") or []) > 0)),
+        ("has_perm_or_mode_check", lambda m: int(m.get("perm_checks", 0) > 0)),
+        ("has_user_ptr_check", lambda m: int(m.get("user_ptr_checks", 0) > 0)),
+        ("is_non_stub", lambda m: int(not bool(m.get("noop_or_stub_like")))),
+    )
+
+    # Precompute binary defensive vectors and LOC-normalized guard densities.
+    feat_matrix: dict[str, list[int]] = {
+        fname: [fn(m) for m in members] for fname, fn in feature_extractors
+    }
+    guard_dens = [float(m.get("guards_per_10loc", 0.0)) for m in members]
+    sorted_gd = sorted(guard_dens)
+    mid = n // 2
+    med_gd = sorted_gd[mid] if (n % 2 == 1) else 0.5 * (sorted_gd[mid - 1] + sorted_gd[mid])
+    abs_devs = sorted(abs(x - med_gd) for x in guard_dens)
+    mad_gd = abs_devs[mid] if (n % 2 == 1) else 0.5 * (abs_devs[mid - 1] + abs_devs[mid])
+    scale_gd = max(0.5, 1.4826 * mad_gd)
+
+    feature_beliefs: dict[str, dict[str, float]] = {}
+    for fname, vec in feat_matrix.items():
+        p = sum(vec) / n
+        ent = 0.0
+        if 0.0 < p < 1.0:
+            ent = -(p * math.log2(p) + (1.0 - p) * math.log2(1.0 - p))
+        feature_beliefs[fname] = {"frequency": round(p, 4), "entropy_bits": round(ent, 4)}
+
+    min_other_support = max(2, math.ceil(min_support_ratio * (n - 1))) if n >= 3 else 2
+    deviant_members: list[dict[str, Any]] = []
+    max_dev = 0.0
+
+    for idx, m in enumerate(members):
+        missing_checks: list[str] = []
+        info_surprise = 0.0
+        if n >= 3:
+            for fname, vec in feat_matrix.items():
+                if vec[idx] == 0:
+                    other_pos = sum(vec) - vec[idx]
+                    if other_pos >= min_other_support:
+                        p_loo = (other_pos + laplace_alpha) / ((n - 1) + 2.0 * laplace_alpha)
+                        info_surprise += -math.log2(max(1e-6, 1.0 - p_loo))
+                        missing_checks.append(fname)
+        # Robust one-sided guard-density deficit (only flags abnormally under-guarded peers).
+        gd_deficit = max(0.0, (med_gd - guard_dens[idx]) / scale_gd) if n >= 3 else 0.0
+        stub_pen = 1.25 if (m.get("noop_or_stub_like") and any(not x.get("noop_or_stub_like") for x in members)) else 0.0
+        dev_score = round(info_surprise + 0.35 * min(4.0, gd_deficit) + stub_pen, 4)
+        m["deviance_score"] = dev_score
+        m["missing_majority_checks"] = missing_checks
+        if dev_score > max_dev:
+            max_dev = dev_score
+        if missing_checks or stub_pen > 0.0 or dev_score >= 1.2:
+            deviant_members.append({
+                "impl_type": m.get("impl_type", ""),
+                "name": m.get("name", ""),
+                "file": m.get("file", ""),
+                "deviance_score": dev_score,
+                "missing_majority_checks": missing_checks,
+            })
+
+    guard_vals = {m.get("guards", 0) > 0 for m in members}
+    stub_vals = {bool(m.get("noop_or_stub_like")) for m in members}
+    err_sets = {tuple(m.get("errors") or ()) for m in members}
+    has_div = bool(deviant_members) or len(guard_vals) > 1 or len(stub_vals) > 1 or len(err_sets) > 1
+    return {
+        "has_divergence": has_div,
+        "max_deviance_score": round(max_dev, 4),
+        "deviant_members": sorted(deviant_members, key=lambda d: (-d["deviance_score"], d["file"], d["name"])),
+        "feature_beliefs": feature_beliefs,
     }
 
 
@@ -88,7 +215,8 @@ class HostCartographer:
 
     def __init__(self, repo_index: FrozenRepoIndex, manifest_files: list[str]) -> None:
         self.repo_index = repo_index
-        self.manifest_files = [f for f in manifest_files if f in repo_index.files]
+        # Deterministically sort & deduplicate manifest files so relation discovery is 100% manifest-order invariant.
+        self.manifest_files = sorted(dict.fromkeys(f for f in manifest_files if f in repo_index.files))
         self.manifest_set = set(self.manifest_files)
 
         self.vertical_chains: list[dict[str, Any]] = []
@@ -102,20 +230,47 @@ class HostCartographer:
         out: list[dict[str, Any]] = []
         for f in self.manifest_files:
             out.extend(self.repo_index.file_functions.get(f, []))
+        out.sort(key=lambda fn: (fn["file"], int(fn["start_line"]), int(fn["end_line"]), fn["name"]))
         return out
 
-    def _extract_calls_in_span(self, rel: str, lo: int, hi: int) -> list[str]:
+    def _extract_calls_with_lines_in_span(
+        self,
+        rel: str,
+        lo: int,
+        hi: int,
+        *,
+        self_fn_name: str = "",
+    ) -> dict[str, list[int]]:
+        """Extract called function/method identifiers mapped to their sorted 1-based call-site line numbers.
+
+        Excludes function declarations (`fn foo(` in Rust and header lines `ln <= lo + 3` matching
+        `self_fn_name` in C/Rust) as well as line comments, so a function's own signature is never
+        mistaken for a cross-file call site.
+        """
         lines = self.repo_index.files.get(rel, [])
-        body = "\n".join(lines[max(0, lo - 1) : min(len(lines), hi)])
-        seen: set[str] = set()
-        res: list[str] = []
-        for m in _CALL_TOKEN_RE.finditer(body):
-            tok = m.group(1)
-            if tok in _C_KEYWORDS or tok in _IDENT_STOPWORDS or tok in seen:
+        start_idx = max(0, lo - 1)
+        end_idx = min(len(lines), hi)
+        by_tok: dict[str, list[int]] = {}
+        for idx in range(start_idx, end_idx):
+            ln = idx + 1
+            code_part = re.sub(r"//.*$", "", lines[idx])
+            if not code_part.strip():
                 continue
-            seen.add(tok)
-            res.append(tok)
-        return res
+            for m in _CALL_TOKEN_RE.finditer(code_part):
+                tok = m.group(1)
+                if tok in _C_KEYWORDS or tok in _IDENT_STOPWORDS:
+                    continue
+                prefix = code_part[: m.start()].rstrip()
+                # Skip Rust `fn <name>(` declarations and enclosing function signature header lines.
+                if re.search(r"\bfn$", prefix):
+                    continue
+                if self_fn_name and tok == self_fn_name and ln <= lo + 3:
+                    continue
+                by_tok.setdefault(tok, []).append(ln)
+        return by_tok
+
+    def _extract_calls_in_span(self, rel: str, lo: int, hi: int, *, self_fn_name: str = "") -> list[str]:
+        return list(self._extract_calls_with_lines_in_span(rel, lo, hi, self_fn_name=self_fn_name).keys())
 
     def _extract_fields_in_span(self, rel: str, lo: int, hi: int) -> set[str]:
         lines = self.repo_index.files.get(rel, [])
@@ -145,10 +300,18 @@ class HostCartographer:
             if len(members) < 2:
                 continue
             summaries = [_fn_body_summary(self.repo_index.files[m["file"]], m) for m in members]
-            guard_vals = {s["guards"] > 0 for s in summaries}
-            stub_vals = {s["noop_or_stub_like"] for s in summaries}
-            err_sets = {tuple(s["errors"]) for s in summaries}
-            has_divergence = len(guard_vals) > 1 or len(stub_vals) > 1 or len(err_sets) > 1
+            member_rows = [
+                {
+                    "file": m["file"],
+                    "impl_type": m.get("impl_type") or Path(m["file"]).stem,
+                    "name": m["name"],
+                    "start_line": m["start_line"],
+                    "end_line": m["end_line"],
+                    **s,
+                }
+                for m, s in zip(members, summaries)
+            ]
+            dev_prof = compute_peer_deviance_profile(member_rows)
             gid = f"peer:{tr}::{nm}"
             seen_peer_keys.add(nm)
             self.peer_groups.append({
@@ -156,19 +319,12 @@ class HostCartographer:
                 "kind": "trait_method_peers",
                 "interface": tr,
                 "method": nm,
-                "member_count": len(members),
-                "has_divergence": has_divergence,
-                "members": [
-                    {
-                        "file": m["file"],
-                        "impl_type": m.get("impl_type") or Path(m["file"]).stem,
-                        "name": m["name"],
-                        "start_line": m["start_line"],
-                        "end_line": m["end_line"],
-                        **s,
-                    }
-                    for m, s in zip(members, summaries)
-                ],
+                "member_count": len(member_rows),
+                "has_divergence": dev_prof["has_divergence"],
+                "max_deviance_score": dev_prof["max_deviance_score"],
+                "deviant_members": dev_prof["deviant_members"],
+                "feature_beliefs": dev_prof["feature_beliefs"],
+                "members": member_rows,
             })
 
         # Fallback interface-like peer methods across >=3 distinct manifest files/types (covers C vtables & untraited dispatch methods!)
@@ -179,24 +335,29 @@ class HostCartographer:
             if len(distinct_files) < 3:
                 continue
             summaries = [_fn_body_summary(self.repo_index.files[m["file"]], m) for m in members]
+            member_rows = [
+                {
+                    "file": m["file"],
+                    "impl_type": m.get("impl_type") or Path(m["file"]).stem,
+                    "name": m["name"],
+                    "start_line": m["start_line"],
+                    "end_line": m["end_line"],
+                    **s,
+                }
+                for m, s in zip(members, summaries)
+            ]
+            dev_prof = compute_peer_deviance_profile(member_rows)
             self.peer_groups.append({
                 "group_id": f"peer:*::{nm}",
                 "kind": "cross_module_method_peers",
                 "interface": "duck_or_ops",
                 "method": nm,
-                "member_count": len(members),
-                "has_divergence": True,
-                "members": [
-                    {
-                        "file": m["file"],
-                        "impl_type": m.get("impl_type") or Path(m["file"]).stem,
-                        "name": m["name"],
-                        "start_line": m["start_line"],
-                        "end_line": m["end_line"],
-                        **s,
-                    }
-                    for m, s in zip(members, summaries)
-                ],
+                "member_count": len(member_rows),
+                "has_divergence": dev_prof["has_divergence"],
+                "max_deviance_score": dev_prof["max_deviance_score"],
+                "deviant_members": dev_prof["deviant_members"],
+                "feature_beliefs": dev_prof["feature_beliefs"],
+                "members": member_rows,
             })
 
         # Fallback C vtable / operation-suffix peer groups across >=2 distinct C files
@@ -217,29 +378,75 @@ class HostCartographer:
                 if len({m["file"] for m in members}) < 2 or len(members) > 12:
                     continue
                 summaries = [_fn_body_summary(self.repo_index.files[m["file"]], m) for m in members]
-                guard_vals = {s["guards"] > 0 for s in summaries}
-                stub_vals = {s["noop_or_stub_like"] for s in summaries}
-                err_sets = {tuple(s["errors"]) for s in summaries}
-                has_div = len(guard_vals) > 1 or len(stub_vals) > 1 or len(err_sets) > 1
+                member_rows = [
+                    {
+                        "file": m["file"],
+                        "impl_type": Path(m["file"]).stem,
+                        "name": m["name"],
+                        "start_line": m["start_line"],
+                        "end_line": m["end_line"],
+                        **s,
+                    }
+                    for m, s in zip(members, summaries)
+                ]
+                dev_prof = compute_peer_deviance_profile(member_rows)
                 self.peer_groups.append({
                     "group_id": f"peer:c_ops::{op}",
                     "kind": "c_subsystem_op_peers",
                     "interface": "c_subsystem_ops",
                     "method": op,
-                    "member_count": len(members),
-                    "has_divergence": has_div,
-                    "members": [
-                        {
-                            "file": m["file"],
-                            "impl_type": Path(m["file"]).stem,
-                            "name": m["name"],
-                            "start_line": m["start_line"],
-                            "end_line": m["end_line"],
-                            **s,
-                        }
-                        for m, s in zip(members, summaries)
-                    ],
+                    "member_count": len(member_rows),
+                    "has_divergence": dev_prof["has_divergence"],
+                    "max_deviance_score": dev_prof["max_deviance_score"],
+                    "deviant_members": dev_prof["deviant_members"],
+                    "feature_beliefs": dev_prof["feature_beliefs"],
+                    "members": member_rows,
                 })
+
+        # Domain-Object Operation-Conditioned Peer Groups: group handlers sharing both a domain
+        # security/metadata object type AND operation role (mutate vs inspect) across >=2 functions.
+        by_domain_role: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+        for fn in manifest_fns:
+            flines = self.repo_index.files.get(fn["file"], [])
+            body = "\n".join(flines[max(0, fn["start_line"] - 1) : min(len(flines), fn["end_line"])])
+            role = _infer_op_role(fn["name"])
+            if role == "other":
+                continue
+            for dtype in _DOMAIN_OBJECT_TYPES:
+                if re.search(rf"\b{re.escape(dtype)}\b", body):
+                    by_domain_role[(dtype, role)].append(fn)
+        for (dtype, role), members in sorted(by_domain_role.items()):
+            distinct_files = {m["file"] for m in members}
+            # Require either cross-file siblings OR >=3 same-role handlers on a security object.
+            if (len(distinct_files) < 2 and len(members) < 3) or len(members) > 10:
+                continue
+            summaries = [_fn_body_summary(self.repo_index.files[m["file"]], m) for m in members]
+            member_rows = [
+                {
+                    "file": m["file"],
+                    "impl_type": m.get("impl_type") or Path(m["file"]).stem,
+                    "name": m["name"],
+                    "start_line": m["start_line"],
+                    "end_line": m["end_line"],
+                    **s,
+                }
+                for m, s in zip(members, summaries)
+            ]
+            dev_prof = compute_peer_deviance_profile(member_rows)
+            if not dev_prof["has_divergence"]:
+                continue
+            self.peer_groups.append({
+                "group_id": f"peer:domain::{dtype}:{role}",
+                "kind": "domain_object_peers",
+                "interface": f"{dtype}({role})",
+                "method": role,
+                "member_count": len(member_rows),
+                "has_divergence": dev_prof["has_divergence"],
+                "max_deviance_score": dev_prof["max_deviance_score"],
+                "deviant_members": dev_prof["deviant_members"],
+                "feature_beliefs": dev_prof["feature_beliefs"],
+                "members": member_rows,
+            })
 
         # 2. Entry-to-Backend Vertical Contract Chains
         # Entrypoints: `sys_*` functions, dispatcher functions in `syscall/`, C RTOS APIs,
@@ -272,50 +479,97 @@ class HostCartographer:
             manifest_defs_by_name[fn["name"]].append(fn)
 
         for ep in entrypoints:
-            hop1_calls = self._extract_calls_in_span(ep["file"], ep["start_line"], ep["end_line"])
-            hop1_targets: list[dict[str, Any]] = []
-            hop2_targets: list[dict[str, Any]] = []
+            hop1_call_map = self._extract_calls_with_lines_in_span(
+                ep["file"], ep["start_line"], ep["end_line"], self_fn_name=ep["name"]
+            )
+            hop1_by_key: dict[tuple[str, int, int, str], dict[str, Any]] = {}
+            hop2_by_key: dict[tuple[str, int, int, str], dict[str, Any]] = {}
             unresolved_externals: list[str] = []
 
-            for cname in hop1_calls:
-                m_defs = [d for d in manifest_defs_by_name.get(cname, []) if not (d["file"] == ep["file"] and d["start_line"] == ep["start_line"])]
+            for cname in sorted(hop1_call_map.keys()):
+                ep_call_lines = sorted(set(hop1_call_map[cname]))
+                m_defs = sorted(
+                    [
+                        d for d in manifest_defs_by_name.get(cname, [])
+                        if not (d["file"] == ep["file"] and d["start_line"] == ep["start_line"])
+                    ],
+                    key=lambda d: (d["file"], int(d["start_line"]), int(d["end_line"]), d["name"]),
+                )
                 if m_defs:
                     for md in m_defs[:4]:
-                        if md not in hop1_targets:
-                            hop1_targets.append(md)
-                        # Trace hop 2 from intermediate forwarder (e.g., File::ioctl -> Device::ioctl -> Tty::ioctl!)
-                        for c2 in self._extract_calls_in_span(md["file"], md["start_line"], md["end_line"]):
-                            for md2 in manifest_defs_by_name.get(c2, [])[:5]:
-                                if md2["file"] != ep["file"] and md2 not in hop1_targets and md2 not in hop2_targets:
-                                    hop2_targets.append(md2)
+                        k1 = (md["file"], int(md["start_line"]), int(md["end_line"]), md["name"])
+                        if k1 not in hop1_by_key:
+                            hop1_by_key[k1] = {
+                                "file": md["file"],
+                                "name": md["name"],
+                                "impl_type": md.get("impl_type", ""),
+                                "start_line": int(md["start_line"]),
+                                "end_line": int(md["end_line"]),
+                                "entry_callsite_lines": list(ep_call_lines),
+                            }
+                        else:
+                            hop1_by_key[k1]["entry_callsite_lines"] = sorted(
+                                set(hop1_by_key[k1]["entry_callsite_lines"]) | set(ep_call_lines)
+                            )
+                        # Trace hop 2 from intermediate forwarder WITH connecting call-site lines!
+                        hop2_call_map = self._extract_calls_with_lines_in_span(
+                            md["file"], md["start_line"], md["end_line"], self_fn_name=md["name"]
+                        )
+                        for c2 in sorted(hop2_call_map.keys()):
+                            h1_call_lines = sorted(set(hop2_call_map[c2]))
+                            m2_defs = sorted(
+                                manifest_defs_by_name.get(c2, []),
+                                key=lambda d: (d["file"], int(d["start_line"]), int(d["end_line"]), d["name"]),
+                            )
+                            for md2 in m2_defs[:5]:
+                                k2 = (md2["file"], int(md2["start_line"]), int(md2["end_line"]), md2["name"])
+                                if md2["file"] != ep["file"] and k2 not in hop1_by_key:
+                                    if k2 not in hop2_by_key:
+                                        hop2_by_key[k2] = {
+                                            "file": md2["file"],
+                                            "name": md2["name"],
+                                            "impl_type": md2.get("impl_type", ""),
+                                            "start_line": int(md2["start_line"]),
+                                            "end_line": int(md2["end_line"]),
+                                            "entry_callsite_lines": list(ep_call_lines),
+                                            "hop1_callsite_lines": list(h1_call_lines),
+                                            "via_hop1": {
+                                                "file": md["file"],
+                                                "name": md["name"],
+                                                "start_line": int(md["start_line"]),
+                                                "end_line": int(md["end_line"]),
+                                            },
+                                        }
                 elif cname in self.repo_index.definitions:
                     # Defined in repo outside manifest (available on demand for verification!)
                     ext_files = sorted({d["file"] for d in self.repo_index.definitions[cname]})
                     unresolved_externals.append(f"{cname}@{ext_files[0]}")
+
+            # Deterministically sort targets before bounded truncation so manifest order NEVER affects relations!
+            hop1_targets = [hop1_by_key[k] for k in sorted(hop1_by_key.keys())][:5]
+            hop2_targets = [hop2_by_key[k] for k in sorted(hop2_by_key.keys()) if k not in hop1_by_key][:6]
 
             # Require at least one cross-file hop inside manifest to form a true cross-file vertical chain
             cross_hops = [t for t in (hop1_targets + hop2_targets) if t["file"] != ep["file"]]
             if not cross_hops:
                 continue
 
+            # Qualified, span-bearing relation ID guarantees zero collisions in `rel_universe`!
+            impl_tag = ep.get("impl_type") or "_"
+            chain_id = f"vert:{ep['file']}:{ep['start_line']}-{ep['end_line']}:{impl_tag}:{ep['name']}"
             self.vertical_chains.append({
-                "chain_id": f"vert:{ep['file']}:{ep['name']}",
+                "chain_id": chain_id,
                 "entry": {
                     "file": ep["file"],
                     "name": ep["name"],
-                    "start_line": ep["start_line"],
-                    "end_line": ep["end_line"],
+                    "impl_type": ep.get("impl_type", ""),
+                    "start_line": int(ep["start_line"]),
+                    "end_line": int(ep["end_line"]),
                 },
-                "hop1_forwarders": [
-                    {"file": t["file"], "name": t["name"], "impl_type": t.get("impl_type", ""), "start_line": t["start_line"], "end_line": t["end_line"]}
-                    for t in hop1_targets[:5]
-                ],
-                "hop2_backends": [
-                    {"file": t["file"], "name": t["name"], "impl_type": t.get("impl_type", ""), "start_line": t["start_line"], "end_line": t["end_line"]}
-                    for t in hop2_targets[:6]
-                ],
+                "hop1_forwarders": hop1_targets,
+                "hop2_backends": hop2_targets,
                 "distinct_files": sorted({ep["file"]} | {t["file"] for t in cross_hops}),
-                "external_callees_outside_manifest": unresolved_externals[:6],
+                "external_callees_outside_manifest": sorted(set(unresolved_externals))[:6],
             })
 
         # 3. Lifecycle Coupling Pairs: link acquire <-> release strictly by shared `impl_type` OR shared rare struct field!
@@ -342,7 +596,10 @@ class HostCartographer:
                     continue
                 seen_lc.add(key_lc)
                 self.lifecycle_pairs.append({
-                    "pair_id": f"life:{acq.get('impl_type') or Path(acq['file']).stem}:{acq['name']}<->{rel_fn['name']}",
+                    "pair_id": (
+                        f"life:{acq['file']}:{acq['start_line']}-{acq['end_line']}:{acq['name']}"
+                        f"<->{rel_fn['file']}:{rel_fn['start_line']}-{rel_fn['end_line']}:{rel_fn['name']}"
+                    ),
                     "owner_type": acq.get("impl_type") or rel_fn.get("impl_type") or "",
                     "shared_fields": shared_flds[:5],
                     "cross_file": acq["file"] != rel_fn["file"],
@@ -447,10 +704,29 @@ class HostCartographer:
         max_peer_units: int = 4,
         max_lifecycle_units: int = 4,
         clean_base_shards: list[dict[str, Any]] | None = None,
+        packing_strategy: str = "submodular",
+        overlay_line_budget: int | None = None,
+        total_budget_lines: int | None = None,
     ) -> dict[str, Any]:
-        """Pack Vertical, Peer, Lifecycle, and Residual units achieving 100% deterministic manifest line coverage."""
+        """Pack Vertical, Peer, Lifecycle, and Base/Residual units achieving 100% deterministic line coverage.
+
+        Supports:
+          - `packing_strategy="submodular"` (v4 default): Precomputes feasible complete-witness prompt
+            bundles `u in B`, assigns each bundle its exact completely-witnessed relation set `R_u`
+            (verifying BOTH connecting call-site lines AND target endpoint spans) and rendered line
+            cost `c(u)` (source lines + note lines), and solves the monotone submodular Budgeted
+            Maximum Coverage problem:
+                max_{S subseteq B: sum_{u in S} c(u) <= B_overlay} sum_{e in U_{u in S} R_u} w(e)
+            via the modified greedy algorithm `max(density_greedy, best_singleton)` (Khuller, Moss
+            & Naor 1999; closed tight >= 0.405 factor proven by Tang et al., ACM POMACS /
+            arXiv:2008.05391, 2021, for fixed nonnegative relation weights & additive bundle costs).
+          - `packing_strategy="greedy_v3"`: Legacy v3.4 fixed-cap sequential packing for ablation.
+        """
+        if overlay_line_budget is None and total_budget_lines is not None:
+            overlay_line_budget = total_budget_lines
         units: list[dict[str, Any]] = []
         delivered_lines: dict[str, set[int]] = {f: set() for f in self.manifest_files}
+        submodular_diag: dict[str, Any] | None = None
 
         def _coalesce_spans(raw_spans: list[tuple[str, int, int, str]]) -> tuple[list[dict[str, Any]], int]:
             by_file: dict[str, list[tuple[int, int, str]]] = defaultdict(list)
@@ -487,7 +763,6 @@ class HostCartographer:
             slices, tot = _coalesce_spans(spans)
             if not slices or tot == 0:
                 return False
-            # Skip if >90% of lines were ALREADY co-delivered in an identical view_kind unit
             new_line_cnt = sum(
                 len(set(range(s["start_line"], s["end_line"] + 1)) - delivered_lines[s["path"]])
                 for s in slices
@@ -510,34 +785,365 @@ class HostCartographer:
             })
             return True
 
-        # 1. Vertical Contract Units (rank by number of distinct cross-layer files covered!)
-        ranked_vc = sorted(
-            self.vertical_chains,
-            key=lambda vc: (-len(vc["distinct_files"]), -(len(vc["hop1_forwarders"]) + len(vc["hop2_backends"])), vc["chain_id"]),
-        )
-        vc_added = 0
-        # Merge related vertical chains until `max_lines_per_unit`
-        cur_vc_spans: list[tuple[str, int, int, str]] = []
-        cur_vc_notes: list[str] = []
-        for vc in ranked_vc:
-            if vc_added >= max_vertical_units:
-                break
-            cand_spans: list[tuple[str, int, int, str]] = []
-            ep = vc["entry"]
-            cand_spans.append((ep["file"], ep["start_line"], min(ep["end_line"], ep["start_line"] + 140), f"entry:{ep['name']}"))
-            for h1 in vc["hop1_forwarders"]:
-                cand_spans.append((h1["file"], h1["start_line"], min(h1["end_line"], h1["start_line"] + 90), f"dispatch:{h1['name']}"))
-            for h2 in vc["hop2_backends"]:
-                cand_spans.append((h2["file"], h2["start_line"], min(h2["end_line"], h2["start_line"] + 90), f"backend:{h2['name']}"))
+        def _fn_span_cap(fn_obj: dict[str, Any], cap: int) -> tuple[str, int, int]:
+            lo = int(fn_obj["start_line"])
+            hi = int(fn_obj["end_line"])
+            if hi - lo + 1 <= cap:
+                return fn_obj["file"], lo, hi
+            return fn_obj["file"], lo, lo + cap - 1
 
-            _, test_tot = _coalesce_spans(cur_vc_spans + cand_spans)
-            note = (
-                f"- 纵向链 `{ep['file']}::{ep['name']}` -> "
-                f"转发 {[h['file']+':'+h['name'] for h in vc['hop1_forwarders']]} -> "
-                f"后端 {[h['file']+':'+h['name'] for h in vc['hop2_backends']]}"
-                + (f"（清单外可查依赖：{vc['external_callees_outside_manifest']}）" if vc["external_callees_outside_manifest"] else "")
+        if packing_strategy == "submodular":
+            # Build complete-witness relational universe E = {rel_id: (weight, required_fns, spans, view_kind, note)}.
+            rel_universe: dict[str, dict[str, Any]] = {}
+
+            for vc in self.vertical_chains:
+                ep = vc["entry"]
+                ep_f, ep_lo, ep_hi = _fn_span_cap(ep, 180)
+                c_spans: list[tuple[str, int, int, str]] = [(ep_f, ep_lo, ep_hi, f"entry:{ep['name']}")]
+                cross_h1_reqs: list[dict[str, Any]] = []
+                cross_h2_reqs: list[dict[str, Any]] = []
+                for h1 in vc["hop1_forwarders"]:
+                    # Ensure connecting call-site line(s) in `entry` are actually included in `c_spans`!
+                    for cln in (h1.get("entry_callsite_lines") or [])[:1]:
+                        if cln > ep_hi:
+                            c_spans.append((ep_f, max(ep_lo, cln - 6), min(ep["end_line"], cln + 8), f"entry_callsite:{h1['name']}"))
+                    f1, l1, r1 = _fn_span_cap(h1, 120)
+                    c_spans.append((f1, l1, r1, f"dispatch:{h1['name']}"))
+                    if f1 != ep_f:
+                        cross_h1_reqs.append({
+                            "target": (f1, int(h1["start_line"]), int(h1["end_line"])),
+                            "entry_callsite_lines": list(h1.get("entry_callsite_lines") or []),
+                        })
+                for h2 in vc["hop2_backends"]:
+                    for cln in (h2.get("entry_callsite_lines") or [])[:1]:
+                        if cln > ep_hi:
+                            c_spans.append((ep_f, max(ep_lo, cln - 6), min(ep["end_line"], cln + 8), f"entry_callsite:{h2['name']}"))
+                    via = h2.get("via_hop1")
+                    if via:
+                        vf, vlo, vhi = _fn_span_cap(via, 120)
+                        c_spans.append((vf, vlo, vhi, f"bridge:{via['name']}"))
+                        for bcln in (h2.get("hop1_callsite_lines") or [])[:1]:
+                            if bcln > vhi:
+                                c_spans.append((vf, max(vlo, bcln - 6), min(via["end_line"], bcln + 8), f"bridge_callsite:{h2['name']}"))
+                    f2, l2, r2 = _fn_span_cap(h2, 120)
+                    c_spans.append((f2, l2, r2, f"backend:{h2['name']}"))
+                    if f2 != ep_f:
+                        cross_h2_reqs.append({
+                            "target": (f2, int(h2["start_line"]), int(h2["end_line"])),
+                            "entry_callsite_lines": list(h2.get("entry_callsite_lines") or []),
+                            "via_hop1": (via["file"], int(via["start_line"]), int(via["end_line"])) if via else None,
+                            "hop1_callsite_lines": list(h2.get("hop1_callsite_lines") or []),
+                        })
+                note = (
+                    f"- 纵向链 `{ep['file']}::{ep['name']}` -> "
+                    f"转发 {[h['file']+':'+h['name'] for h in vc['hop1_forwarders']]} -> "
+                    f"后端 {[h['file']+':'+h['name'] for h in vc['hop2_backends']]}"
+                    + (f"（清单外可查依赖：{vc['external_callees_outside_manifest']}）" if vc["external_callees_outside_manifest"] else "")
+                )
+                w = 1.0 + 0.35 * max(0, len(vc["distinct_files"]) - 1) + 0.15 * min(4, len(vc["hop2_backends"]))
+                rid = vc["chain_id"]
+                if rid in rel_universe:
+                    raise ValueError(f"Duplicate vertical relation ID in rel_universe: {rid}")
+                rel_universe[rid] = {
+                    "rel_id": rid,
+                    "view_kind": "vertical_contract",
+                    "weight": round(w, 4),
+                    "entry": (ep_f, int(ep["start_line"]), int(ep["end_line"])),
+                    "cross_h1_reqs": cross_h1_reqs,
+                    "cross_h2_reqs": cross_h2_reqs,
+                    "spans": c_spans,
+                    "note": note,
+                }
+
+            for pg in self.peer_groups:
+                if len({m["file"] for m in pg["members"]}) < 2 and pg.get("kind") != "domain_object_peers":
+                    continue
+                c_spans = []
+                req_members: list[tuple[str, int, int]] = []
+                for m in pg["members"]:
+                    mf, ml, mr = _fn_span_cap(m, 115)
+                    c_spans.append((mf, ml, mr, f"peer:{m['impl_type']}::{m['name']}"))
+                    req_members.append((mf, ml, mr))
+                matrix_rows = [
+                    f"Peer 组 `{pg['interface']}::{pg['method']}`（成员数={pg['member_count']}，"
+                    f"行为差异={pg['has_divergence']}，最大偏离度={pg.get('max_deviance_score', 0.0):.2f}）："
+                ]
+                for m in pg["members"]:
+                    miss = m.get("missing_majority_checks") or []
+                    miss_s = f" missing={miss}" if miss else ""
+                    matrix_rows.append(
+                        f"  * `{m['impl_type']}` ({m['file']}:{m['start_line']}-{m['end_line']}) | "
+                        f"guards={m['guards']} ({m.get('guards_per_10loc', 0.0):.1f}/10L) locks={m['locks']} "
+                        f"errs={m['errors']} stub_like={m['noop_or_stub_like']} dev={m.get('deviance_score', 0.0):.2f}{miss_s}"
+                    )
+                w = (2.0 if pg["has_divergence"] else 0.9) + 0.5 * min(4.0, float(pg.get("max_deviance_score", 0.0)))
+                if pg["group_id"] in rel_universe:
+                    raise ValueError(f"Duplicate peer relation ID in rel_universe: {pg['group_id']}")
+                rel_universe[pg["group_id"]] = {
+                    "rel_id": pg["group_id"],
+                    "view_kind": "peer_matrix",
+                    "weight": round(w, 4),
+                    "members_req": req_members,
+                    "min_members_req": min(3, len(req_members)),
+                    "spans": c_spans,
+                    "note": "\n".join(matrix_rows),
+                }
+
+            for lp in self.lifecycle_pairs:
+                a, r = lp["acquire"], lp["release"]
+                af, al, ar = _fn_span_cap(a, 120)
+                rf, rl, rr = _fn_span_cap(r, 120)
+                c_spans = [(af, al, ar, f"acquire:{a['name']}"), (rf, rl, rr, f"release:{r['name']}")]
+                note = (
+                    f"- 生命周期对 `{lp['pair_id']}` (owner=`{lp['owner_type']}`, shared_fields={lp['shared_fields']}): "
+                    f"获取 `{a['file']}:{a['start_line']}-{a['end_line']}` <-> 释放/清理 `{r['file']}:{r['start_line']}-{r['end_line']}`"
+                )
+                w = (2.2 if lp["cross_file"] else 0.8) + 0.25 * len(lp["shared_fields"])
+                if lp["pair_id"] in rel_universe:
+                    raise ValueError(f"Duplicate lifecycle relation ID in rel_universe: {lp['pair_id']}")
+                rel_universe[lp["pair_id"]] = {
+                    "rel_id": lp["pair_id"],
+                    "view_kind": "lifecycle_coupling",
+                    "weight": round(w, 4),
+                    "pair_req": ((af, al, ar), (rf, rl, rr)),
+                    "spans": c_spans,
+                    "note": note,
+                }
+
+            for idx_o, orp in enumerate(self.orphan_resources):
+                rid = f"hazard:orphan:{orp['symbol']}:{idx_o}"
+                sp = (orp["file"], orp["start_line"], orp["end_line"], f"orphan_no_release:{orp['symbol']}")
+                rel_universe[rid] = {
+                    "rel_id": rid,
+                    "view_kind": "lifecycle_coupling",
+                    "weight": 3.0,
+                    "hazard_span": (orp["file"], orp["start_line"], orp["end_line"]),
+                    "spans": [sp],
+                    "note": f"- {orp['note']}",
+                }
+            for idx_a, ah in enumerate(self.atomic_hazards[:8]):
+                rid = f"hazard:atomic:{ah['file']}:{ah['line']}:{idx_a}"
+                sp = (ah["file"], ah["start_line"], ah["end_line"], f"lock_user_copy:{ah['function']}")
+                rel_universe[rid] = {
+                    "rel_id": rid,
+                    "view_kind": "lifecycle_coupling",
+                    "weight": 2.6,
+                    "hazard_span": (ah["file"], ah["start_line"], ah["end_line"]),
+                    "spans": [sp],
+                    "note": f"- {ah['note']}",
+                }
+
+            def _bundle_witnesses(slices: list[dict[str, Any]], cand_rel_ids: list[str] | None = None) -> set[str]:
+                """Return the exact set R_u of relations COMPLETELY witnessed by `slices`.
+
+                For vertical contract chains, requires BOTH entry/target endpoint span overlap
+                AND delivery of the specific connecting call-site line(s) in the entry (and hop-1
+                bridge for 2-hop backends).
+                """
+                def _cov(fp: str, lo: int, hi: int, min_req: int = 8) -> bool:
+                    req_lines = min(min_req, max(1, hi - lo + 1))
+                    for sl in slices:
+                        if sl["path"] == fp:
+                            ov = min(int(sl["end_line"]), hi) - max(int(sl["start_line"]), lo) + 1
+                            if ov >= req_lines:
+                                return True
+                    return False
+
+                def _cov_any_line(fp: str, line_nos: list[int]) -> bool:
+                    if not line_nos:
+                        return True
+                    for ln in line_nos:
+                        for sl in slices:
+                            if sl["path"] == fp and int(sl["start_line"]) <= ln <= int(sl["end_line"]):
+                                return True
+                    return False
+
+                witnessed: set[str] = set()
+                check_ids = cand_rel_ids if cand_rel_ids is not None else list(rel_universe.keys())
+                for rid in check_ids:
+                    rinfo = rel_universe[rid]
+                    vk = rinfo["view_kind"]
+                    if vk == "vertical_contract":
+                        ef, elo, ehi = rinfo["entry"]
+                        if not _cov(ef, elo, ehi, min_req=6):
+                            continue
+                        h1_ok = any(
+                            _cov_any_line(ef, req["entry_callsite_lines"])
+                            and _cov(req["target"][0], req["target"][1], req["target"][2], min_req=8)
+                            for req in rinfo.get("cross_h1_reqs", [])
+                        )
+                        h2_ok = any(
+                            _cov_any_line(ef, req["entry_callsite_lines"])
+                            and (
+                                req["via_hop1"] is None
+                                or (
+                                    _cov(req["via_hop1"][0], req["via_hop1"][1], req["via_hop1"][2], min_req=6)
+                                    and _cov_any_line(req["via_hop1"][0], req["hop1_callsite_lines"])
+                                )
+                            )
+                            and _cov(req["target"][0], req["target"][1], req["target"][2], min_req=8)
+                            for req in rinfo.get("cross_h2_reqs", [])
+                        )
+                        if h1_ok or h2_ok:
+                            witnessed.add(rid)
+                    elif vk == "peer_matrix":
+                        hits = sum(1 for mf, mlo, mhi in rinfo["members_req"] if _cov(mf, mlo, mhi))
+                        if hits >= rinfo["min_members_req"]:
+                            witnessed.add(rid)
+                    elif "pair_req" in rinfo:
+                        (af, alo, ahi), (rf, rlo, rhi) = rinfo["pair_req"]
+                        if _cov(af, alo, ahi) and _cov(rf, rlo, rhi):
+                            witnessed.add(rid)
+                    elif "hazard_span" in rinfo:
+                        hf, hlo, hhi = rinfo["hazard_span"]
+                        if _cov(hf, hlo, hhi):
+                            witnessed.add(rid)
+                return witnessed
+
+            # Precompute feasible complete-witness candidate bundles B grouped by view kind.
+            # Overlap-aware bundling packs relations sharing files/dispatchers first to amortize line cost.
+            candidate_bundles: list[dict[str, Any]] = []
+            view_meta = {
+                "vertical_contract": (
+                    "跨层入口→分派→后端契约审计单元",
+                    "【宿主结构笔记：纵向调用与参数/命令分派链（重点核查参数/标志丢失、错误码契约失配、未处理命令分支与空桩转发）】",
+                ),
+                "peer_matrix": (
+                    "同级 Trait/Ops 与领域对象一致性对比单元",
+                    "【宿主结构笔记：同级与领域对象实现对比矩阵（含去一法信息论偏离度与缺失多数守卫提示，重点对比守卫、权限、锁、返回值与空桩差异）】",
+                ),
+                "lifecycle_coupling": (
+                    "资源生命周期对偶、孤儿表泄漏与持锁跨用户态风险审计单元",
+                    "【宿主结构笔记：获取↔释放/Drop 对偶、零释放全局容器与持锁跨用户态拷贝风险】",
+                ),
+            }
+
+            for vk in ("vertical_contract", "peer_matrix", "lifecycle_coupling"):
+                vk_rels = [r for r in rel_universe.values() if r["view_kind"] == vk]
+                if not vk_rels:
+                    continue
+                # Build overlap-affinity packed bundles covering ALL feasible relations in `vk_rels`.
+                remaining_ids = [r["rel_id"] for r in sorted(vk_rels, key=lambda x: (-x["weight"], x["rel_id"]))]
+                unassigned = set(remaining_ids)
+                while unassigned:
+                    # Seed new bundle with highest-weight unassigned relation that fits.
+                    seed_id = next((rid for rid in remaining_ids if rid in unassigned), None)
+                    if seed_id is None:
+                        break
+                    unassigned.remove(seed_id)
+                    seed_r = rel_universe[seed_id]
+                    cur_spans = list(seed_r["spans"])
+                    cur_notes = [seed_r["note"]]
+                    cur_slices, cur_tot = _coalesce_spans(cur_spans)
+                    if cur_tot > max_lines_per_unit + 140 and cur_spans:
+                        # Proportionally cap individual spans in a giant single relation so it stays feasible.
+                        per_cap = max(35, (max_lines_per_unit - 40) // max(1, len(cur_spans)))
+                        cur_spans = [
+                            (f, lo, min(hi, lo + per_cap - 1), tag)
+                            for f, lo, hi, tag in cur_spans
+                        ]
+                        cur_slices, cur_tot = _coalesce_spans(cur_spans)
+                    if cur_tot > max_lines_per_unit + 180 or not cur_slices:
+                        continue
+                    # Greedily add unassigned relations with highest weight / incremental-line-cost ratio!
+                    while unassigned:
+                        best_add: tuple[float, float, str, list[dict[str, Any]], int] | None = None
+                        for cand_id in sorted(unassigned):
+                            cr = rel_universe[cand_id]
+                            test_slices, test_tot = _coalesce_spans(cur_spans + cr["spans"])
+                            if test_tot > max_lines_per_unit:
+                                continue
+                            inc_lines = max(1, test_tot - cur_tot)
+                            ratio = cr["weight"] / inc_lines
+                            if best_add is None or (ratio, cr["weight"]) > (best_add[0], best_add[1]):
+                                best_add = (ratio, cr["weight"], cand_id, test_slices, test_tot)
+                        if best_add is None:
+                            break
+                        _, _, add_id, cur_slices, cur_tot = best_add
+                        unassigned.remove(add_id)
+                        cur_spans.extend(rel_universe[add_id]["spans"])
+                        cur_notes.append(rel_universe[add_id]["note"])
+
+                    # Complete-witness credit set R_u over same-view relations (exact set cover ground truth!).
+                    witnessed_ids = _bundle_witnesses(cur_slices, remaining_ids)
+                    title_s, note_hdr = view_meta[vk]
+                    rendered_notes = note_hdr + "\n" + "\n".join(cur_notes)
+                    note_line_cost = max(2, len(rendered_notes.splitlines()))
+                    candidate_bundles.append({
+                        "bundle_id": f"bundle-{len(candidate_bundles) + 1:02d}-{vk[:4]}",
+                        "view_kind": vk,
+                        "title": title_s,
+                        "code_notes": rendered_notes,
+                        "spans": cur_spans,
+                        "slices": cur_slices,
+                        "source_lines": cur_tot,
+                        "rendered_cost": cur_tot + note_line_cost,
+                        "witnessed_relations": witnessed_ids,
+                    })
+
+            # Solve provably monotone submodular Budgeted Maximum Coverage over candidate_bundles!
+            if overlay_line_budget is None:
+                # Default budget scales naturally with configured unit caps (plus gentle redundancy floor
+                # so dense cross-layer repos aren't arbitrarily clipped at 6 units while staying bounded).
+                cap_budget = (max_vertical_units + max_peer_units + max_lifecycle_units) * max_lines_per_unit
+                manifest_loc = sum(len(self.repo_index.files[f]) for f in self.manifest_files)
+                eff_budget = max(cap_budget, int(1.15 * manifest_loc))
+            else:
+                eff_budget = int(overlay_line_budget)
+
+            rel_weights = {rid: float(r["weight"]) for rid, r in rel_universe.items()}
+            selected_bundles, submodular_diag = solve_submodular_multiview_cover(
+                candidate_bundles,
+                rel_weights,
+                budget=eff_budget,
             )
-            if cur_vc_spans and test_tot > max_lines_per_unit:
+            submodular_diag["relation_universe_size"] = len(rel_universe)
+            submodular_diag["total_candidate_cost_lines"] = sum(int(b["rendered_cost"]) for b in candidate_bundles)
+            submodular_diag["budget_binding"] = sum(int(b["rendered_cost"]) for b in candidate_bundles) > eff_budget
+            for b in selected_bundles:
+                _register_unit(b["view_kind"], b["title"], b["code_notes"], b["spans"])
+        else:
+            # Legacy v3.4 fixed-cap sequential greedy packing (preserved for direct controlled ablation).
+            ranked_vc = sorted(
+                self.vertical_chains,
+                key=lambda vc: (-len(vc["distinct_files"]), -(len(vc["hop1_forwarders"]) + len(vc["hop2_backends"])), vc["chain_id"]),
+            )
+            vc_added = 0
+            cur_vc_spans: list[tuple[str, int, int, str]] = []
+            cur_vc_notes: list[str] = []
+            for vc in ranked_vc:
+                if vc_added >= max_vertical_units:
+                    break
+                cand_spans: list[tuple[str, int, int, str]] = []
+                ep = vc["entry"]
+                cand_spans.append((ep["file"], ep["start_line"], min(ep["end_line"], ep["start_line"] + 140), f"entry:{ep['name']}"))
+                for h1 in vc["hop1_forwarders"]:
+                    cand_spans.append((h1["file"], h1["start_line"], min(h1["end_line"], h1["start_line"] + 90), f"dispatch:{h1['name']}"))
+                for h2 in vc["hop2_backends"]:
+                    cand_spans.append((h2["file"], h2["start_line"], min(h2["end_line"], h2["start_line"] + 90), f"backend:{h2['name']}"))
+
+                _, test_tot = _coalesce_spans(cur_vc_spans + cand_spans)
+                note = (
+                    f"- 纵向链 `{ep['file']}::{ep['name']}` -> "
+                    f"转发 {[h['file']+':'+h['name'] for h in vc['hop1_forwarders']]} -> "
+                    f"后端 {[h['file']+':'+h['name'] for h in vc['hop2_backends']]}"
+                    + (f"（清单外可查依赖：{vc['external_callees_outside_manifest']}）" if vc["external_callees_outside_manifest"] else "")
+                )
+                if cur_vc_spans and test_tot > max_lines_per_unit:
+                    if _register_unit(
+                        "vertical_contract",
+                        "跨层入口→分派→后端契约审计单元",
+                        "【宿主结构笔记：纵向调用与参数/命令分派链（重点核查参数/标志丢失、错误码契约失配、未处理命令分支与空桩转发）】\n" + "\n".join(cur_vc_notes),
+                        cur_vc_spans,
+                    ):
+                        vc_added += 1
+                    cur_vc_spans = []
+                    cur_vc_notes = []
+                _, single_tot = _coalesce_spans(cand_spans)
+                if single_tot <= max_lines_per_unit + 120:
+                    cur_vc_spans.extend(cand_spans)
+                    cur_vc_notes.append(note)
+            if cur_vc_spans and vc_added < max_vertical_units:
                 if _register_unit(
                     "vertical_contract",
                     "跨层入口→分派→后端契约审计单元",
@@ -545,44 +1151,42 @@ class HostCartographer:
                     cur_vc_spans,
                 ):
                     vc_added += 1
-                cur_vc_spans = []
-                cur_vc_notes = []
-            _, single_tot = _coalesce_spans(cand_spans)
-            if single_tot <= max_lines_per_unit + 120:
-                cur_vc_spans.extend(cand_spans)
-                cur_vc_notes.append(note)
-        if cur_vc_spans and vc_added < max_vertical_units:
-            if _register_unit(
-                "vertical_contract",
-                "跨层入口→分派→后端契约审计单元",
-                "【宿主结构笔记：纵向调用与参数/命令分派链（重点核查参数/标志丢失、错误码契约失配、未处理命令分支与空桩转发）】\n" + "\n".join(cur_vc_notes),
-                cur_vc_spans,
-            ):
-                vc_added += 1
 
-        # 2. Peer Matrix Units (prioritize divergent trait/interface groups with >=2 members)
-        ranked_pg = sorted(
-            self.peer_groups,
-            key=lambda g: (0 if g["has_divergence"] else 1, -g["member_count"], g["group_id"]),
-        )
-        pg_added = 0
-        cur_pg_spans: list[tuple[str, int, int, str]] = []
-        cur_pg_notes: list[str] = []
-        for pg in ranked_pg:
-            if pg_added >= max_peer_units:
-                break
-            cand_spans = [
-                (m["file"], m["start_line"], min(m["end_line"], m["start_line"] + 95), f"peer:{m['impl_type']}::{m['name']}")
-                for m in pg["members"]
-            ]
-            matrix_rows = [f"Peer 组 `{pg['interface']}::{pg['method']}`（成员数={pg['member_count']}，行为差异={pg['has_divergence']}）："]
-            for m in pg["members"]:
-                matrix_rows.append(
-                    f"  * `{m['impl_type']}` ({m['file']}:{m['start_line']}-{m['end_line']}) | "
-                    f"guards={m['guards']} locks={m['locks']} errs={m['errors']} stub_like={m['noop_or_stub_like']}"
-                )
-            _, test_tot = _coalesce_spans(cur_pg_spans + cand_spans)
-            if cur_pg_spans and test_tot > max_lines_per_unit:
+            ranked_pg = sorted(
+                self.peer_groups,
+                key=lambda g: (0 if g["has_divergence"] else 1, -float(g.get("max_deviance_score", 0.0)), -g["member_count"], g["group_id"]),
+            )
+            pg_added = 0
+            cur_pg_spans: list[tuple[str, int, int, str]] = []
+            cur_pg_notes: list[str] = []
+            for pg in ranked_pg:
+                if pg_added >= max_peer_units:
+                    break
+                cand_spans = [
+                    (m["file"], m["start_line"], min(m["end_line"], m["start_line"] + 95), f"peer:{m['impl_type']}::{m['name']}")
+                    for m in pg["members"]
+                ]
+                matrix_rows = [f"Peer 组 `{pg['interface']}::{pg['method']}`（成员数={pg['member_count']}，行为差异={pg['has_divergence']}）："]
+                for m in pg["members"]:
+                    matrix_rows.append(
+                        f"  * `{m['impl_type']}` ({m['file']}:{m['start_line']}-{m['end_line']}) | "
+                        f"guards={m['guards']} locks={m['locks']} errs={m['errors']} stub_like={m['noop_or_stub_like']}"
+                    )
+                _, test_tot = _coalesce_spans(cur_pg_spans + cand_spans)
+                if cur_pg_spans and test_tot > max_lines_per_unit:
+                    if _register_unit(
+                        "peer_matrix",
+                        "同级 Trait/Ops 实现一致性对比单元",
+                        "【宿主结构笔记：同级实现对比矩阵（重点对比各实现对同一接口的守卫检查、锁保护、阻塞/非阻塞语义、返回值与空桩退化差异）】\n" + "\n".join(cur_pg_notes),
+                        cur_pg_spans,
+                    ):
+                        pg_added += 1
+                    cur_pg_spans, cur_pg_notes = [], []
+                _, single_tot = _coalesce_spans(cand_spans)
+                if single_tot <= max_lines_per_unit + 120:
+                    cur_pg_spans.extend(cand_spans)
+                    cur_pg_notes.append("\n".join(matrix_rows))
+            if cur_pg_spans and pg_added < max_peer_units:
                 if _register_unit(
                     "peer_matrix",
                     "同级 Trait/Ops 实现一致性对比单元",
@@ -590,70 +1194,55 @@ class HostCartographer:
                     cur_pg_spans,
                 ):
                     pg_added += 1
-                cur_pg_spans, cur_pg_notes = [], []
-            _, single_tot = _coalesce_spans(cand_spans)
-            if single_tot <= max_lines_per_unit + 120:
-                cur_pg_spans.extend(cand_spans)
-                cur_pg_notes.append("\n".join(matrix_rows))
-        if cur_pg_spans and pg_added < max_peer_units:
-            if _register_unit(
-                "peer_matrix",
-                "同级 Trait/Ops 实现一致性对比单元",
-                "【宿主结构笔记：同级实现对比矩阵（重点对比各实现对同一接口的守卫检查、锁保护、阻塞/非阻塞语义、返回值与空桩退化差异）】\n" + "\n".join(cur_pg_notes),
-                cur_pg_spans,
-            ):
-                pg_added += 1
 
-        # 3. Lifecycle Coupling Units (prioritize cross-file pairs and pairs with shared state fields)
-        ranked_lc = sorted(
-            self.lifecycle_pairs,
-            key=lambda lp: (0 if lp["cross_file"] else 1, -len(lp["shared_fields"]), lp["pair_id"]),
-        )
-        lc_added = 0
-        cur_lc_spans: list[tuple[str, int, int, str]] = []
-        cur_lc_notes: list[str] = []
-        for lp in ranked_lc:
-            if lc_added >= max_lifecycle_units:
-                break
-            a, r = lp["acquire"], lp["release"]
-            cand_spans = [
-                (a["file"], a["start_line"], min(a["end_line"], a["start_line"] + 100), f"acquire:{a['name']}"),
-                (r["file"], r["start_line"], min(r["end_line"], r["start_line"] + 100), f"release:{r['name']}"),
-            ]
-            note = (
-                f"- 生命周期对 `{lp['pair_id']}` (owner=`{lp['owner_type']}`, shared_fields={lp['shared_fields']}): "
-                f"获取 `{a['file']}:{a['start_line']}-{a['end_line']}` <-> 释放/清理 `{r['file']}:{r['start_line']}-{r['end_line']}`"
+            ranked_lc = sorted(
+                self.lifecycle_pairs,
+                key=lambda lp: (0 if lp["cross_file"] else 1, -len(lp["shared_fields"]), lp["pair_id"]),
             )
-            _, test_tot = _coalesce_spans(cur_lc_spans + cand_spans)
-            if cur_lc_spans and test_tot > max_lines_per_unit:
+            lc_added = 0
+            cur_lc_spans: list[tuple[str, int, int, str]] = []
+            cur_lc_notes: list[str] = []
+            for lp in ranked_lc:
+                if lc_added >= max_lifecycle_units:
+                    break
+                a, r = lp["acquire"], lp["release"]
+                cand_spans = [
+                    (a["file"], a["start_line"], min(a["end_line"], a["start_line"] + 100), f"acquire:{a['name']}"),
+                    (r["file"], r["start_line"], min(r["end_line"], r["start_line"] + 100), f"release:{r['name']}"),
+                ]
+                note = (
+                    f"- 生命周期对 `{lp['pair_id']}` (owner=`{lp['owner_type']}`, shared_fields={lp['shared_fields']}): "
+                    f"获取 `{a['file']}:{a['start_line']}-{a['end_line']}` <-> 释放/清理 `{r['file']}:{r['start_line']}-{r['end_line']}`"
+                )
+                _, test_tot = _coalesce_spans(cur_lc_spans + cand_spans)
+                if cur_lc_spans and test_tot > max_lines_per_unit:
+                    if _register_unit(
+                        "lifecycle_coupling",
+                        "资源与状态生命周期对偶审计单元",
+                        "【宿主结构笔记：获取↔释放/Drop 对偶关系（重点核查引用计数/全局表残留、关闭时对端唤醒遗漏、异常路径回滚与锁顺序）】\n" + "\n".join(cur_lc_notes),
+                        cur_lc_spans,
+                    ):
+                        lc_added += 1
+                    cur_lc_spans, cur_lc_notes = [], []
+                _, single_tot = _coalesce_spans(cand_spans)
+                if single_tot <= max_lines_per_unit + 100:
+                    cur_lc_spans.extend(cand_spans)
+                    cur_lc_notes.append(note)
+            has_special_hazards = bool(self.orphan_resources or self.atomic_hazards)
+            for orp in self.orphan_resources:
+                cur_lc_spans.append((orp["file"], orp["start_line"], orp["end_line"], f"orphan_no_release:{orp['symbol']}"))
+                cur_lc_notes.append(f"- {orp['note']}")
+            for ah in self.atomic_hazards[:6]:
+                cur_lc_spans.append((ah["file"], ah["start_line"], ah["end_line"], f"lock_user_copy:{ah['function']}"))
+                cur_lc_notes.append(f"- {ah['note']}")
+            if cur_lc_spans and (lc_added < max_lifecycle_units or has_special_hazards):
                 if _register_unit(
                     "lifecycle_coupling",
-                    "资源与状态生命周期对偶审计单元",
-                    "【宿主结构笔记：获取↔释放/Drop 对偶关系（重点核查引用计数/全局表残留、关闭时对端唤醒遗漏、异常路径回滚与锁顺序）】\n" + "\n".join(cur_lc_notes),
+                    "资源生命周期对偶、孤儿表泄漏与持锁跨用户态风险审计单元",
+                    "【宿主结构笔记：获取↔释放/Drop 对偶、零释放全局容器与持锁跨用户态拷贝风险】\n" + "\n".join(cur_lc_notes),
                     cur_lc_spans,
                 ):
                     lc_added += 1
-                cur_lc_spans, cur_lc_notes = [], []
-            _, single_tot = _coalesce_spans(cand_spans)
-            if single_tot <= max_lines_per_unit + 100:
-                cur_lc_spans.extend(cand_spans)
-                cur_lc_notes.append(note)
-        # Inject Orphan One-Sided Containers & Atomic Lock-Across-User-Copy Hazards into lifecycle/hazard unit!
-        has_special_hazards = bool(self.orphan_resources or self.atomic_hazards)
-        for orp in self.orphan_resources:
-            cur_lc_spans.append((orp["file"], orp["start_line"], orp["end_line"], f"orphan_no_release:{orp['symbol']}"))
-            cur_lc_notes.append(f"- {orp['note']}")
-        for ah in self.atomic_hazards[:6]:
-            cur_lc_spans.append((ah["file"], ah["start_line"], ah["end_line"], f"lock_user_copy:{ah['function']}"))
-            cur_lc_notes.append(f"- {ah['note']}")
-        if cur_lc_spans and (lc_added < max_lifecycle_units or has_special_hazards):
-            if _register_unit(
-                "lifecycle_coupling",
-                "资源生命周期对偶、孤儿表泄漏与持锁跨用户态风险审计单元",
-                "【宿主结构笔记：获取↔释放/Drop 对偶、零释放全局容器与持锁跨用户态拷贝风险】\n" + "\n".join(cur_lc_notes),
-                cur_lc_spans,
-            ):
-                lc_added += 1
 
         # 4. Base/Residual Coverage Layer:
         # When `clean_base_shards` is provided, keep 100% intact whole-function base shards
@@ -739,6 +1328,8 @@ class HostCartographer:
             "delivered_unique_lines": total_delivered_unique,
             "line_coverage_ratio": round(total_delivered_unique / max(1, total_manifest_lines), 6),
             "missing_lines": missing_lines,
+            "packing_strategy": packing_strategy,
+            "submodular_diagnostics": submodular_diag,
             "unit_counts_by_view": dict(Counter(u.get("view_kind", "clean_base") for u in units)),
             "total_units": len(units),
             "total_prompt_lines_across_units": sum(u["total_lines"] for u in units),
@@ -748,43 +1339,100 @@ class HostCartographer:
         }
 
     def evaluate_relation_codelivery(self, shards_or_units: list[dict[str, Any]]) -> dict[str, Any]:
-        """Compute fraction of extracted cross-file relations whose endpoints are co-delivered in >=1 unit."""
-        def _unit_covers_fn(unit: dict[str, Any], fpath: str, start_ln: int, end_ln: int) -> bool:
+        """Compute exact fraction of extracted cross-file relations co-delivered in >=1 unit.
+
+        Strictly inspects exact delivered line ranges (`file_ranges` OR `chunks` on clean base
+        shards) AND verifies connecting call-site lines for vertical contract chains — NEVER
+        over-crediting an entire file or disconnected endpoints!
+        """
+        def _unit_ranges_for_file(unit: dict[str, Any], fpath: str) -> list[tuple[int, int]]:
             ranges = unit.get("file_ranges")
-            if isinstance(ranges, list):
-                for r in ranges:
-                    if r.get("path") == fpath:
-                        ov = min(int(r["end_line"]), end_ln) - max(int(r["start_line"]), start_ln) + 1
-                        if ov >= min(8, end_ln - start_ln + 1):
-                            return True
-                return False
-            if isinstance(ranges, dict) and fpath in ranges:
+            if isinstance(ranges, list) and ranges:
+                return [(int(r["start_line"]), int(r["end_line"])) for r in ranges if r.get("path") == fpath]
+            if isinstance(ranges, dict) and ranges:
+                if fpath not in ranges:
+                    return []
                 r = ranges[fpath]
                 lo, hi = (int(r[0]), int(r[1])) if isinstance(r, (list, tuple)) else (int(r["start_line"]), int(r["end_line"]))
-                ov = min(hi, end_ln) - max(lo, start_ln) + 1
-                return ov >= min(8, end_ln - start_ln + 1)
-            return fpath in (unit.get("files") or [])
+                return [(lo, hi)]
+            chunks = unit.get("chunks")
+            if isinstance(chunks, list) and chunks:
+                return [(int(ch["start_line"]), int(ch["end_line"])) for ch in chunks if ch.get("path") == fpath]
+            return []
+
+        def _unit_covers_fn(unit: dict[str, Any], fpath: str, start_ln: int, end_ln: int, min_req: int = 8) -> bool:
+            req = min(min_req, max(1, end_ln - start_ln + 1))
+            for lo, hi in _unit_ranges_for_file(unit, fpath):
+                if min(hi, end_ln) - max(lo, start_ln) + 1 >= req:
+                    return True
+            return False
+
+        def _unit_covers_any_line(unit: dict[str, Any], fpath: str, line_nos: list[int]) -> bool:
+            if not line_nos:
+                return True
+            segs = _unit_ranges_for_file(unit, fpath)
+            for ln in line_nos:
+                if any(lo <= ln <= hi for lo, hi in segs):
+                    return True
+            return False
+
+        def _unit_witnesses_h1(unit: dict[str, Any], ep: dict[str, Any], h1: dict[str, Any]) -> bool:
+            return (
+                _unit_covers_fn(unit, ep["file"], ep["start_line"], ep["end_line"], min_req=6)
+                and _unit_covers_any_line(unit, ep["file"], list(h1.get("entry_callsite_lines") or []))
+                and _unit_covers_fn(unit, h1["file"], h1["start_line"], h1["end_line"], min_req=8)
+            )
+
+        def _unit_witnesses_h2(unit: dict[str, Any], ep: dict[str, Any], h2: dict[str, Any]) -> bool:
+            via = h2.get("via_hop1")
+            via_ok = (
+                via is None
+                or (
+                    _unit_covers_fn(unit, via["file"], via["start_line"], via["end_line"], min_req=6)
+                    and _unit_covers_any_line(unit, via["file"], list(h2.get("hop1_callsite_lines") or []))
+                )
+            )
+            return (
+                _unit_covers_fn(unit, ep["file"], ep["start_line"], ep["end_line"], min_req=6)
+                and _unit_covers_any_line(unit, ep["file"], list(h2.get("entry_callsite_lines") or []))
+                and via_ok
+                and _unit_covers_fn(unit, h2["file"], h2["start_line"], h2["end_line"], min_req=8)
+            )
 
         vert_total = len(self.vertical_chains)
         vert_codeliv = 0
+        vert_full_witness = 0
         for vc in self.vertical_chains:
             ep = vc["entry"]
-            targets = [t for t in (vc["hop1_forwarders"] + vc["hop2_backends"]) if t["file"] != ep["file"]]
+            h1_cross = [t for t in vc["hop1_forwarders"] if t["file"] != ep["file"]]
+            h2_cross = [t for t in vc["hop2_backends"] if t["file"] != ep["file"]]
             if any(
-                _unit_covers_fn(u, ep["file"], ep["start_line"], ep["end_line"])
-                and any(_unit_covers_fn(u, t["file"], t["start_line"], t["end_line"]) for t in targets)
+                any(_unit_witnesses_h1(u, ep, h1) for h1 in h1_cross)
+                or any(_unit_witnesses_h2(u, ep, h2) for h2 in h2_cross)
                 for u in shards_or_units
             ):
                 vert_codeliv += 1
+            if (h1_cross or h2_cross) and any(
+                all(_unit_witnesses_h1(u, ep, h1) for h1 in h1_cross)
+                and all(_unit_witnesses_h2(u, ep, h2) for h2 in h2_cross)
+                for u in shards_or_units
+            ):
+                vert_full_witness += 1
 
         peer_cross = [pg for pg in self.peer_groups if len({m["file"] for m in pg["members"]}) >= 2]
         peer_codeliv = 0
+        peer_full_witness = 0
         for pg in peer_cross:
             if any(
                 sum(1 for m in pg["members"] if _unit_covers_fn(u, m["file"], m["start_line"], m["end_line"])) >= min(3, len(pg["members"]))
                 for u in shards_or_units
             ):
                 peer_codeliv += 1
+            if any(
+                all(_unit_covers_fn(u, m["file"], m["start_line"], m["end_line"]) for m in pg["members"])
+                for u in shards_or_units
+            ):
+                peer_full_witness += 1
 
         lc_cross = [lp for lp in self.lifecycle_pairs if lp["cross_file"]]
         lc_codeliv = 0
@@ -801,13 +1449,205 @@ class HostCartographer:
             "vertical_chains_total": vert_total,
             "vertical_chains_codelivered": vert_codeliv,
             "vertical_codelivery_rate": round(vert_codeliv / max(1, vert_total), 4) if vert_total else None,
+            "vertical_full_witness_codelivered": vert_full_witness,
+            "vertical_full_witness_rate": round(vert_full_witness / max(1, vert_total), 4) if vert_total else None,
             "cross_file_peer_groups_total": len(peer_cross),
             "cross_file_peer_groups_codelivered": peer_codeliv,
             "peer_codelivery_rate": round(peer_codeliv / max(1, len(peer_cross)), 4) if peer_cross else None,
+            "peer_full_witness_codelivered": peer_full_witness,
+            "peer_full_witness_rate": round(peer_full_witness / max(1, len(peer_cross)), 4) if peer_cross else None,
             "cross_file_lifecycle_total": len(lc_cross),
             "cross_file_lifecycle_codelivered": lc_codeliv,
             "lifecycle_codelivery_rate": round(lc_codeliv / max(1, len(lc_cross)), 4) if lc_cross else None,
         }
+
+
+def solve_submodular_multiview_cover(
+    candidate_bundles: list[dict[str, Any]],
+    relation_weights: dict[str, float],
+    *,
+    budget: int,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Modified-Greedy Budgeted Monotone Submodular Maximum Coverage solver.
+
+    Each bundle `u` has fixed complete-witness relation set `R_u` and additive rendered cost `c(u)`.
+    Objective: `F(S) = sum_{e in U_{u in S} R_u} w(e)` (w(e) >= 0) subject to `sum_{u in S} c(u) <= budget`.
+    Returns `max(density_greedy, best_feasible_singleton)` (Khuller, Moss & Naor 1999; proven
+    >= 0.405 worst-case approximation factor closing the KMN proof gap by Tang et al., ACM POMACS /
+    arXiv:2008.05391, 2021), and computes exact OPT via branch-and-bound when `|B| <= 22`.
+    """
+    feasible = [
+        b for b in candidate_bundles
+        if int(b.get("rendered_cost") or 0) > 0
+        and int(b["rendered_cost"]) <= budget
+        and bool(b.get("witnessed_relations"))
+    ]
+    total_possible_w = sum(relation_weights.get(e, 1.0) for e in {r for b in feasible for r in b["witnessed_relations"]})
+    if not feasible or budget <= 0:
+        return [], {
+            "algorithm": "khuller_moss_naor_budgeted_submodular",
+            "candidate_bundles": len(candidate_bundles),
+            "feasible_bundles": len(feasible),
+            "selected_bundles": 0,
+            "budget_lines": budget,
+            "used_cost_lines": 0,
+            "achieved_weight": 0.0,
+            "total_feasible_weight": round(total_possible_w, 4),
+            "weighted_coverage_ratio": 1.0 if total_possible_w == 0 else 0.0,
+            "exact_opt_weight": 0.0 if total_possible_w == 0 else None,
+            "optimality_ratio": 1.0 if total_possible_w == 0 else None,
+        }
+
+    # Solution A: Cost-effective marginal-gain-per-line greedy over monotone submodular F(S).
+    covered: set[str] = set()
+    used_cost = 0
+    greedy_sel: list[dict[str, Any]] = []
+    remaining = list(feasible)
+    while remaining:
+        best_idx = -1
+        best_key: tuple[float, float, str] | None = None
+        for idx, b in enumerate(remaining):
+            cost = int(b["rendered_cost"])
+            if used_cost + cost > budget:
+                continue
+            marginal = sum(relation_weights.get(e, 1.0) for e in b["witnessed_relations"] if e not in covered)
+            if marginal <= 0.0:
+                continue
+            density = marginal / cost
+            # Compare exact unrounded (density, marginal) so small-weight ratios never collapse to false ties!
+            key = (density, marginal, b["bundle_id"])
+            if best_key is None or (key[0], key[1]) > (best_key[0], best_key[1]) or (
+                (key[0], key[1]) == (best_key[0], best_key[1]) and key[2] < best_key[2]
+            ):
+                best_idx = idx
+                best_key = key
+        if best_idx < 0:
+            break
+        chosen = remaining.pop(best_idx)
+        greedy_sel.append(chosen)
+        used_cost += int(chosen["rendered_cost"])
+        covered.update(chosen["witnessed_relations"])
+
+    greedy_val = sum(relation_weights.get(e, 1.0) for e in covered)
+
+    # Solution B: Best feasible singleton bundle (required for the Khuller-Moss-Naor guarantee).
+    best_single = max(
+        feasible,
+        key=lambda b: (
+            sum(relation_weights.get(e, 1.0) for e in b["witnessed_relations"]),
+            -int(b["rendered_cost"]),
+            b["bundle_id"],
+        ),
+    )
+    single_val = sum(relation_weights.get(e, 1.0) for e in best_single["witnessed_relations"])
+
+    if single_val > greedy_val:
+        final_sel = [best_single]
+        final_val = single_val
+        final_cost = int(best_single["rendered_cost"])
+        final_cov = set(best_single["witnessed_relations"])
+        winner = "best_singleton"
+    else:
+        final_sel = greedy_sel
+        final_val = greedy_val
+        final_cost = used_cost
+        final_cov = covered
+        winner = "density_greedy"
+
+    exact_opt: float | None = None
+    opt_ratio: float | None = None
+    if len(feasible) <= 22:
+        _, exact_opt = solve_exact_bundle_cover(feasible, relation_weights, budget=budget)
+        opt_ratio = round(final_val / exact_opt, 6) if exact_opt > 0 else 1.0
+
+    return final_sel, {
+        "algorithm": "khuller_moss_naor_budgeted_submodular",
+        "winner": winner,
+        "candidate_bundles": len(candidate_bundles),
+        "feasible_bundles": len(feasible),
+        "selected_bundles": len(final_sel),
+        "budget_lines": budget,
+        "used_cost_lines": final_cost,
+        "covered_relations_count": len(final_cov),
+        "achieved_weight": round(final_val, 4),
+        "total_feasible_weight": round(total_possible_w, 4),
+        "weighted_coverage_ratio": round(final_val / total_possible_w, 4) if total_possible_w > 0 else 1.0,
+        "exact_opt_weight": round(exact_opt, 4) if exact_opt is not None else None,
+        "optimality_ratio": opt_ratio,
+    }
+
+
+def solve_exact_bundle_cover(
+    bundles: list[dict[str, Any]],
+    relation_weights: dict[str, float],
+    *,
+    budget: int,
+) -> tuple[list[int], float]:
+    """Exact branch-and-bound solver for small Budgeted Maximum Coverage instances (|B| <= 22)."""
+    m = len(bundles)
+    if m == 0 or budget <= 0:
+        return [], 0.0
+    # Precompute bitmasks over universe relations for fast O(1) union & upper-bound pruning.
+    all_rels = sorted({r for b in bundles for r in b["witnessed_relations"]})
+    r_idx = {r: i for i, r in enumerate(all_rels)}
+    w_arr = [float(relation_weights.get(r, 1.0)) for r in all_rels]
+
+    order = sorted(
+        range(m),
+        key=lambda i: (
+            -sum(relation_weights.get(r, 1.0) for r in bundles[i]["witnessed_relations"]) / max(1, int(bundles[i]["rendered_cost"])),
+            int(bundles[i]["rendered_cost"]),
+        ),
+    )
+    costs = [int(bundles[i]["rendered_cost"]) for i in order]
+    masks = []
+    for i in order:
+        mk = 0
+        for r in bundles[i]["witnessed_relations"]:
+            mk |= 1 << r_idx[r]
+        masks.append(mk)
+
+    # Suffix union masks for admissible upper bound.
+    suf_union = [0] * (m + 1)
+    for i in range(m - 1, -1, -1):
+        suf_union[i] = suf_union[i + 1] | masks[i]
+
+    def _mask_val(mk: int) -> float:
+        tot = 0.0
+        cur = mk
+        while cur:
+            lsb = cur & -cur
+            tot += w_arr[lsb.bit_length() - 1]
+            cur ^= lsb
+        return tot
+
+    best_val = -1.0
+    best_chosen: list[int] = []
+
+    def _dfs(pos: int, rem_budget: int, cov_mask: int, cur_val: float, chosen: list[int]) -> None:
+        nonlocal best_val, best_chosen
+        if cur_val > best_val:
+            best_val = cur_val
+            best_chosen = list(chosen)
+        if pos >= m or rem_budget <= 0:
+            return
+        potential = suf_union[pos] & ~cov_mask
+        if potential == 0:
+            return
+        if cur_val + _mask_val(potential) <= best_val:
+            return
+        # Branch 1: take bundle `pos` if it fits and adds new coverage.
+        if costs[pos] <= rem_budget:
+            added = masks[pos] & ~cov_mask
+            if added:
+                chosen.append(order[pos])
+                _dfs(pos + 1, rem_budget - costs[pos], cov_mask | added, cur_val + _mask_val(added), chosen)
+                chosen.pop()
+        # Branch 2: skip bundle `pos`.
+        _dfs(pos + 1, rem_budget, cov_mask, cur_val, chosen)
+
+    _dfs(0, budget, 0, 0.0, [])
+    return sorted(best_chosen), max(0.0, best_val)
 
 
 def render_multi_view_unit_for_prompt(repo_root: Path, repo_index: FrozenRepoIndex, unit: dict[str, Any]) -> str:

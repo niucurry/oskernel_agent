@@ -823,6 +823,7 @@ def run_exp4_paired_blocks(
                         dual_s1_res["candidates"] + plugin_cands,
                         graph=graph,
                         total_stage1_passes=stage1_passes,
+                        clustering_mode="greedy_legacy",
                     )
                     superset_cands, dropped_m1_singletons = filter_stage1_consensus(
                         union_all,
@@ -1012,13 +1013,13 @@ def summarize_exp4(
 
         for rd in complete_reps:
             d_s1 = json.loads((rd / "direct_m3/stage1_result.json").read_text())
-            d_p1 = canonical_merge_candidates(d_s1["candidates_by_pass"].get("1") or [], graph=graph, total_stage1_passes=1)
-            d_all = canonical_merge_candidates(d_s1["candidates"], graph=graph, total_stage1_passes=stage1_passes)
+            d_p1 = canonical_merge_candidates(d_s1["candidates_by_pass"].get("1") or [], graph=graph, total_stage1_passes=1, clustering_mode="greedy_legacy")
+            d_all = canonical_merge_candidates(d_s1["candidates"], graph=graph, total_stage1_passes=stage1_passes, clustering_mode="greedy_legacy")
             d_cons, _ = filter_stage1_consensus(d_all, total_passes=stage1_passes, min_s1_hits=2, min_m1_hits=2, always_keep_plugins=False)
-            d_p1_plg = canonical_merge_candidates((d_s1["candidates_by_pass"].get("1") or []) + plugin_cands, graph=graph, total_stage1_passes=1)
-            d_cons_plg = canonical_merge_candidates(d_cons + plugin_cands, graph=graph, total_stage1_passes=1)
+            d_p1_plg = canonical_merge_candidates((d_s1["candidates_by_pass"].get("1") or []) + plugin_cands, graph=graph, total_stage1_passes=1, clustering_mode="greedy_legacy")
+            d_cons_plg = canonical_merge_candidates(d_cons + plugin_cands, graph=graph, total_stage1_passes=1, clustering_mode="greedy_legacy")
 
-            arms_runs["plugins_only"].append(canonical_merge_candidates(plugin_cands, graph=graph))
+            arms_runs["plugins_only"].append(canonical_merge_candidates(plugin_cands, graph=graph, clustering_mode="greedy_legacy"))
             arms_runs["direct_m1_pass1"].append(d_p1)
             arms_runs["direct_m3_union"].append(d_all)
             arms_runs["direct_m3_consensus"].append(d_cons)
@@ -1026,7 +1027,7 @@ def summarize_exp4(
             arms_runs["direct_m3_consensus_plus_plugins"].append(d_cons_plg)
 
             u_s1 = json.loads((rd / "dual_stage1_m3/stage1_result.json").read_text())
-            u_p1 = canonical_merge_candidates((u_s1["candidates_by_pass"].get("1") or []) + plugin_cands, graph=graph, total_stage1_passes=1)
+            u_p1 = canonical_merge_candidates((u_s1["candidates_by_pass"].get("1") or []) + plugin_cands, graph=graph, total_stage1_passes=1, clustering_mode="greedy_legacy")
             u_all = json.loads((rd / "dual_union_all.json").read_text())
             u_sup = json.loads((rd / "dual_superset_for_stage2.json").read_text())
             u_sym = [c for c in u_sup if c.get("has_plugin_corroboration") or int(c.get("stage1_pass_hits") or 0) >= 2]
@@ -1454,7 +1455,7 @@ def run_exp5_interface_and_builtin(
     reg.register(BuiltInS2S3StaticPlugin())
     reg.register(SarifExternalPlugin(synth_sarif_p, tool_label="synthetic_c_fixture_tool"))
     raw_cands, counts = reg.run_all(sc7_rp, sc7_graph, scope_files=sc7_scope)
-    merged = canonical_merge_candidates(raw_cands, graph=sc7_graph)
+    merged = canonical_merge_candidates(raw_cands, graph=sc7_graph, clustering_mode="greedy_legacy")
 
     imported_keys = {c.get("sarif_result_key") for c in raw_cands if c.get("sarif_result_key")}
     imported_classes = {c.get("sarif_result_key"): c.get("taxonomy_class") for c in raw_cands if c.get("sarif_result_key")}

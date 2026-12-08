@@ -1,17 +1,36 @@
-"""64 位加权 SimHash 生成与汉明距离。"""
+"""64 位加权 SimHash 生成与汉明距离（支持 xxHash 与纯标准库 BLAKE2b 显式后端隔离）。"""
 
 from __future__ import annotations
 
-import xxhash
+import hashlib
+
+try:
+    import xxhash  # type: ignore[import-not-found]
+    HASH_BACKEND = "xxh64"
+except ImportError:
+    xxhash = None
+    HASH_BACKEND = "blake2b_64"
 
 BITS = 64
 
 
-def token_hash(token: str) -> int:
-    """token 的 64 位哈希。"""
-    # xxhash 4.x no longer implicitly encodes str inputs. Keep the hash stable
-    # across supported xxhash versions by always passing UTF-8 bytes.
-    return xxhash.xxh64_intdigest(token.encode("utf-8"))
+def get_hash_backend() -> str:
+    """Return active 64-bit token hash backend (`xxh64` or pure-stdlib `blake2b_64`)."""
+    return HASH_BACKEND
+
+
+def token_hash(token: str, *, backend: str | None = None) -> int:
+    """token 的 64 位哈希（显式区分 xxh64 与 blake2b_64 防止跨后端静默失配）。"""
+    eff_backend = backend or HASH_BACKEND
+    raw = token.encode("utf-8")
+    if eff_backend == "xxh64":
+        if xxhash is None:
+            raise RuntimeError("xxhash backend requested but `xxhash` package is not installed")
+        # xxhash 4.x no longer implicitly encodes str inputs. Always pass UTF-8 bytes.
+        return xxhash.xxh64_intdigest(raw)
+    if eff_backend == "blake2b_64":
+        return int.from_bytes(hashlib.blake2b(raw, digest_size=8).digest(), "little")
+    raise ValueError(f"Unknown SimHash token hash backend: {eff_backend!r}")
 
 
 def hamming(a: int, b: int) -> int:
@@ -36,7 +55,7 @@ class SimHasher:
         供分段查询时做比特松弛（翻转累加绝对值最小、即最“不确定”的位）。
         """
         acc = [0.0] * BITS
-        for t in set(tokens):  # 特征按集合计
+        for t in sorted(set(tokens)):  # 特征按集合并按确定性 UTF-8 顺序累加（跨 PYTHONHASHSEED 一致）
             w = self.weights.get(t, self.default_weight)
             if w <= 0:
                 continue

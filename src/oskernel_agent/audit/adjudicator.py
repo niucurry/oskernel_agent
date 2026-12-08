@@ -27,6 +27,7 @@ falsification, and anti-anchoring guardrails:
 from __future__ import annotations
 
 import json
+import math
 import threading
 import time
 from collections import Counter
@@ -38,7 +39,12 @@ from oskernel_agent.engines.request_budget import RequestBudget
 from oskernel_agent.engines.request_recorder import RecordingProxy
 
 from .guides_loader import load_guides, render_guides_for_prompt
-from .harvester import compute_usage_cost, extract_json_object, post_chat_completion
+from .harvester import (
+    compute_usage_cost,
+    dispatch_budgeted_chat_completion,
+    extract_json_object,
+    reconcile_egress_ledger,
+)
 from .schema import VALID_VERDICTS
 from .slicer import check_slice_span, render_slice_bundle
 
@@ -77,15 +83,15 @@ def build_stage2_system_prompt(
     else:
         core = (
             "你是 OS 内核评审的**第二阶段独立裁决员（Independent Host-Sliced & Census-Grounded Adjudicator）**。\n"
-            "你将收到待裁决的候选条目（`S1` 重大功能缺陷、`S2` 安全与崩溃漏洞、`S3` 跨层逻辑与泄漏缺陷，或 `M1` 超越基线优点）以及宿主静态提取的冻结源码切片与全仓完备普查证明。\n"
-            "你没有外部文件交互工具，必须严格依据下方源码切片、宿主普查证明与冻结领域标准独立作出裁决：\n"
+            "你将收到待裁决的候选条目（`S1` 重大功能缺陷、`S2` 安全与崩溃漏洞、`S3` 跨层逻辑与泄漏缺陷，或 `M1` 超越基线优点）以及宿主静态提取的冻结源码切片与已索引源码静态普查记录。\n"
+            "你没有外部文件交互工具，必须严格依据下方源码切片、宿主静态普查记录与冻结领域标准独立作出裁决：\n"
             "1. **对 `S1`/`S2`/`S3` 缺陷候选的裁决准则**：\n"
-            "   - 判 `supported`：源码切片（结合下方『宿主全仓完备普查证明』）直接证实该缺陷真实存在且未被调用方守卫/配套方法化解（包括：测试特判 S1-A、空桩/哑句柄/静默丢数据 S1-B、严重语义退化 S1-C、注释/接口契约背离 S1-D；权限漏检/未受控分配/持自旋锁跨用户态拷贝/用户态可达 `todo!`/`unreachable!` panic S2；参数位宽或指针类型失配/跨层错误码或标志契约失配/全局表或槽位获取后无释放路径泄漏/行规程或目录缓存状态机错误 S3）。\n"
-            "   - **善用『宿主全仓完备普查证明』消除伪 insufficient（关键）**：当切片附有『宿主全仓完备普查证明』指出某全局表全仓 `0` 次移除调用、某结构体全仓 `impl Drop` 数为 `0`、或某信号/标志全仓出现 `0` 次时，该全仓不存在性已由宿主对 100% 仓库源码静态穷举证实，**严禁**再以『切片外可能有释放/发送逻辑』为由误判 `insufficient`！\n"
+            "   - 判 `supported`：源码切片（结合下方『宿主已索引源码静态普查记录』）直接证实该缺陷真实存在且未被调用方守卫/配套方法化解（包括：测试特判 S1-A、空桩/哑句柄/静默丢数据 S1-B、严重语义退化 S1-C、注释/接口契约背离 S1-D；权限漏检/未受控分配/持自旋锁跨用户态拷贝/用户态可达 `todo!`/`unreachable!` panic S2；参数位宽或指针类型失配/跨层错误码或标志契约失配/全局表或槽位获取后无释放路径泄漏/行规程或目录缓存状态机错误 S3）。\n"
+            "   - **善用『宿主已索引源码静态普查记录』消除伪 insufficient 与死代码误报（关键）**：当切片附有『宿主已索引源码静态普查记录』指出某全局表在已索引源码中 `0` 次移除调用、某容器的具体读写/释放分布、某结构体已索引源码 `impl Drop` 数为 `0`、或某信号/标志已索引源码出现 `0` 次时，该静态统计已由宿主在当前冻结索引的 C/Rust 源码范围内核对（不含宏展开、内联汇编、链接脚本与未挂载外部依赖），**不要**再以『切片外仓库源码可能另有释放/发送逻辑』为由随意误判 `insufficient`；同时，若可达性普查显示被控函数在已索引 C/Rust 源码中 `0` 次直接调用且 `0` 次函数指针引用（`no_observed_reference_in_indexed_sources`），须谨慎区分『未接线死代码』（不应确认为活跃运行时崩溃/越权漏洞，除非候选本身指控 S1-B/C 未接线空实现）与外部汇编/链接入口。\n"
             "   - **两步防误报证伪门禁（判 `supported` 前必查，任一命中即判 `contradicted`）**：\n"
             "     (a) **所属类型、函数职责边界与布尔代数核验**：核对切片头的 `enclosing=impl ...` 标记（严禁把 `impl File` 方法张冠李戴为 `impl Directory`）；裁决必须严格针对候选 `location` 所在函数的真实职责——若候选指控函数 A（如输入轮询 `poll`）缺失某逻辑（如阻塞阈值 `VMIN`），但函数 A 自身守卫正确且该职责本就属于并已由同文件函数 B（如 `read`）承担，必须判 `contradicted`（不得把函数 B 的独立问题算在正常工作的函数 A 头上）；对复杂条件分支（如 `!(A || B || C)` 与 `!A && !B && !C`）必须先做德摩根等价验算，逻辑等价者必须判 `contradicted`！\n"
             "     (b) **区分『丢弃参数的真哑桩』与『Linux/POSIX 正常语义』**：若某命令分支读取了用户开关参数（如 `_enabled`）却完全丢弃不改任何状态便直接返回 `Ok(0)`，即使其他命令（如 `F_SETOWN`）存在相关状态表，该分支本身仍属确凿的 `S1-B` 伪实现，应判 `supported`；同理，`ENOTTY`（`NotATty`）在 POSIX 中专用于非法 `ioctl`，对字符设备（如 `>> /dev/null`）执行 `O_APPEND` 写入返回 `NotATty` 属于真实契约错误而非标准行为。反之，若源码确实符合真实 Linux 语义（如只读目录 `write` 返回 `EBADF`、`/dev/full` 的 `read` 填零且仅 `write` 返 `ENOSPC`、`readlinkat` 对 `size<=0` 返 `EINVAL` 且允许 `O_PATH`、`utimensat` 在 `FS_APPEND_FL` 上允许全 `UTIME_NOW`/`UTIME_OMIT`），必须判 `contradicted`！\n"
-            "   - 判 `insufficient`：仅当核心结论确实依赖未提供的外部库或切片外某个具体仓内函数/类型，且『宿主全仓完备普查证明』也未覆盖时才判 `insufficient`，并在 `missing_symbol` 字段填入最关键的 1 个待补查函数名或类型名（无则留空 `\"\"`）。\n"
+            "   - 判 `insufficient`：仅当核心结论确实依赖未提供的外部库或切片外某个具体仓内函数/类型，且『宿主已索引源码静态普查记录』也未覆盖时才判 `insufficient`，并在 `missing_symbol` 字段填入最关键的 1 个待补查函数名或类型名（无则留空 `\"\"`）。\n"
             "2. **对 `M1` 候选（超越基线的工程优点）**：\n"
             "   - 判 `supported`：源码直接证实该机制在仓库内真实完整落地、入口可达且实质超越 `baseline_knowledge.md` 的 Tier-0 基线。\n"
             "   - 判 `contradicted`：仅属 Tier-0 常规教学基线水平、常规 POSIX 参数校验封装、空桩/半成品（自身含严重缺陷或未完成 TODO），或入口白名单不可达。\n"
@@ -309,11 +315,341 @@ def validate_and_ground_vote(
     return grounded, None
 
 
+def compute_vote_grounding_score(
+    vote: dict[str, Any],
+    candidate: dict[str, Any] | None = None,
+) -> float:
+    """Host-only post-firewall grounding specificity score in [0.45, 1.0].
+
+    Measures how concretely a completed vote grounded its verdict inside verified host
+    source slices (cross-file span citation, multiple distinct spans, absence of ungrounded
+    span demotion). Strictly computed AFTER receiving LLM votes — never enters prompts.
+    """
+    if vote.get("demoted_for_ungrounded_spans"):
+        return 0.45
+    verdict = str(vote.get("verdict") or "insufficient")
+    spans = (
+        vote.get("verified_spans") or []
+        if verdict == "supported"
+        else (vote.get("verified_counterevidence_spans") or vote.get("verified_spans") or [])
+    )
+    if verdict == "insufficient":
+        return 0.70 if not vote.get("span_errors") else 0.55
+    if not spans:
+        return 0.50
+    score = 0.72
+    distinct_files = {str(sp.get("path") or "") for sp in spans if isinstance(sp, dict)}
+    if len(distinct_files) >= 2:
+        score += 0.16
+    elif len(spans) >= 2:
+        score += 0.08
+    if candidate:
+        cand_loc = str(candidate.get("location") or "")
+        cand_file = cand_loc.split(":", 1)[0] if ":" in cand_loc else ""
+        if cand_file and any(f and f != cand_file for f in distinct_files):
+            score += 0.08
+    if vote.get("span_errors"):
+        score -= 0.08
+    return round(max(0.45, min(1.0, score)), 4)
+
+
+def compute_host_corroboration_prior(candidate: dict[str, Any] | None) -> float:
+    """Host-only Stage-1 cross-view/plugin corroboration prior pi_+ in [0.42, 0.78].
+
+    Strictly used inside the host sequential stopping controller (MSPRT) and NEVER exposed
+    to Stage-2 LLM prompts (enforcing the Information Firewall).
+    """
+    if not candidate:
+        return 0.45
+    distinct_views = int(candidate.get("stage1_distinct_views_count") or len(candidate.get("stage1_view_kinds_seen") or []))
+    pass_hits = int(candidate.get("stage1_pass_hits") or 0)
+    has_plugin = bool(candidate.get("has_plugin_corroboration"))
+    src_kind = str(candidate.get("source_kind") or "")
+    if src_kind == "hybrid_plugin_and_llm" or (has_plugin and pass_hits >= 1):
+        return 0.76
+    if distinct_views >= 2:
+        return 0.74
+    if pass_hits >= 3:
+        return 0.68
+    if pass_hits == 2:
+        return 0.56
+    return 0.45
+
+
+def aggregate_msprt_votes(
+    votes: list[dict[str, Any]],
+    *,
+    alpha_fp: float = 0.08,
+    beta_fn: float = 0.10,
+    alpha_0: float = 0.15,
+    candidate_prior: float | None = None,
+    candidate: dict[str, Any] | None = None,
+    expected_k: int | None = None,
+) -> dict[str, Any]:
+    """Three-Hypothesis Prior-Weighted Sequential Likelihood-Ratio Decision Rule.
+
+    Inspired by Wald/Dragalin three-hypothesis sequential testing (without claiming formal
+    finite-horizon Wald error bounds under uncalibrated emission models). Evaluates
+    hypotheses H_+ (valid), H_- (contradicted/invalid), H_0 (indeterminate/abstain)
+    sequentially over grounded votes `v_1, ..., v_t`:
+      - Confirm (H_+) iff LLR_{+/-} >= log((1 - beta_fn) / alpha_fp) AND LLR_{+/0} >= log(1 / alpha_0),
+        AND at least 2 grounded `supported` votes (enforcing multi-vote confirmation safety on EVERY path).
+      - Refute  (H_-) iff LLR_{-/+} >= log((1 - alpha_fp) / beta_fn) AND LLR_{-/0} >= log(1 / alpha_0)
+        (intentionally asymmetric: strong grounded refutation on a low-prior candidate may early-stop at 1 vote).
+      - Abstain (H_0) iff LLR_{0/+} >= log(1 / alpha_0) AND LLR_{0/-} >= log(1 / alpha_0).
+      - Horizon fallback (when `scheduled_k` finishes without crossing early-stop boundaries):
+        requires `c_sup >= max(2, maj)` and half-boundary positive LLR to confirm, or
+        `c_con >= max(2, maj)` and half-boundary negative LLR to refute; otherwise abstains.
+    """
+    if not (0.0 < alpha_fp < 1.0):
+        raise ValueError(f"alpha_fp must lie in (0, 1), got {alpha_fp!r}")
+    if not (0.0 < beta_fn < 1.0):
+        raise ValueError(f"beta_fn must lie in (0, 1), got {beta_fn!r}")
+    if alpha_fp + beta_fn >= 1.0:
+        raise ValueError(f"alpha_fp + beta_fn must be < 1.0, got {alpha_fp!r} + {beta_fn!r}")
+    if not (0.0 < alpha_0 < 1.0):
+        raise ValueError(f"alpha_0 must lie in (0, 1), got {alpha_0!r}")
+    if expected_k is not None and int(expected_k) < 1:
+        raise ValueError(f"expected_k must be >= 1, got {expected_k!r}")
+
+    completed_k = len(votes)
+    scheduled_k = int(expected_k) if expected_k is not None else max(3, completed_k)
+    if expected_k is not None and completed_k > scheduled_k:
+        raise ValueError(f"Received {completed_k} votes exceeding scheduled expected_k={scheduled_k}")
+
+    # Validate unique, in-schedule `vote_index` (`1 <= vote_index <= scheduled_k`) whenever indexed votes are supplied.
+    present_vidx: list[int] = []
+    for v in votes:
+        vi = v.get("vote_index")
+        if vi is not None:
+            if not isinstance(vi, int) or isinstance(vi, bool) or vi < 1 or vi > scheduled_k:
+                raise ValueError(f"vote_index must lie in [1, {scheduled_k}], got {vi!r}")
+            present_vidx.append(vi)
+    if present_vidx and len(present_vidx) != len(set(present_vidx)):
+        raise ValueError(f"Duplicate scheduled vote_index values in votes: {present_vidx!r}")
+    pi_pos = float(candidate_prior) if candidate_prior is not None else compute_host_corroboration_prior(candidate)
+    pi_pos = max(0.05, min(0.95, pi_pos))
+    # Allocate prior mass cleanly across (H_+, H_-, H_0) with fixed indeterminate prior 0.15.
+    pi_0 = 0.15
+    pi_p = (1.0 - pi_0) * pi_pos
+    pi_n = (1.0 - pi_0) * (1.0 - pi_pos)
+
+    thresh_pos_neg = math.log((1.0 - beta_fn) / max(1e-6, alpha_fp))
+    thresh_neg_pos = math.log((1.0 - alpha_fp) / max(1e-6, beta_fn))
+    thresh_vs_null = math.log(1.0 / max(1e-6, alpha_0))
+
+    if not votes:
+        return {
+            "policy": "msprt",
+            "decision_rule_kind": "prior_weighted_sequential_lr",
+            "final_decision": "needs_human_review",
+            "effective_verdict": "insufficient",
+            "majority_lean": "insufficient",
+            "vote_counts": {"supported": 0, "contradicted": 0, "insufficient": 0},
+            "scheduled_k": scheduled_k,
+            "completed_k": 0,
+            "effective_k": 0,
+            "execution_incomplete": scheduled_k > 0,
+            "unanimous": False,
+            "stopped_early": False,
+            "stop_hypothesis": "none",
+            "candidate_prior": round(pi_pos, 4),
+            "prior_p_valid": round(pi_p, 6),
+            "posterior_p_valid": 0.0,
+            "score_eligible": False,
+            "llr_pos_vs_neg": round(math.log(pi_p / pi_n), 4),
+            "llr_pos_vs_null": round(math.log(pi_p / pi_0), 4),
+            "llr_neg_vs_null": round(math.log(pi_n / pi_0), 4),
+            "wald_thresholds": {
+                "pos_vs_neg": round(thresh_pos_neg, 4),
+                "neg_vs_pos": round(thresh_neg_pos, 4),
+                "vs_null": round(thresh_vs_null, 4),
+            },
+            "reason": "无有效复核投票（执行失败或未返回）。",
+            "verified_spans": [],
+            "verified_counterevidence_spans": [],
+        }
+
+    # Sort sequentially by vote_index if present.
+    ordered = (
+        sorted(votes, key=lambda v: int(v["vote_index"]))
+        if all(isinstance(v.get("vote_index"), int) for v in votes)
+        else list(votes)
+    )
+
+    log_p = math.log(pi_p)
+    log_n = math.log(pi_n)
+    log_0 = math.log(pi_0)
+    used_votes: list[dict[str, Any]] = []
+    stopped_early = False
+    stop_hyp = "none"
+
+    for v in ordered:
+        used_votes.append(v)
+        g = compute_vote_grounding_score(v, candidate)
+        verd = str(v.get("verdict") or "insufficient")
+        # Calibrated conditional emission probabilities P(v | H_j, g)
+        p_sup_hp = 0.78 + 0.12 * g
+        p_con_hp = 0.06
+        p_ins_hp = max(0.02, 1.0 - p_sup_hp - p_con_hp)
+
+        p_con_hn = 0.78 + 0.12 * g
+        p_sup_hn = 0.07
+        p_ins_hn = max(0.02, 1.0 - p_con_hn - p_sup_hn)
+
+        p_ins_h0 = 0.74
+        p_sup_h0 = 0.14
+        p_con_h0 = 0.12
+
+        if verd == "supported":
+            log_p += math.log(p_sup_hp)
+            log_n += math.log(p_sup_hn)
+            log_0 += math.log(p_sup_h0)
+        elif verd == "contradicted":
+            log_p += math.log(p_con_hp)
+            log_n += math.log(p_con_hn)
+            log_0 += math.log(p_con_h0)
+        else:
+            log_p += math.log(p_ins_hp)
+            log_n += math.log(p_ins_hn)
+            log_0 += math.log(p_ins_h0)
+
+        llr_pn = log_p - log_n
+        llr_p0 = log_p - log_0
+        llr_n0 = log_n - log_0
+        sup_so_far = sum(1 for x in used_votes if x.get("verdict") == "supported")
+
+        # Check three-hypothesis sequential stopping boundaries.
+        # Enforce scheduled majority & >= 2 grounded supports on EVERY confirmation path.
+        min_confirm_sup = max(2, (scheduled_k // 2) + 1)
+        if sup_so_far >= min_confirm_sup and llr_pn >= thresh_pos_neg and llr_p0 >= thresh_vs_null:
+            stop_hyp = "H_pos"
+            stopped_early = len(used_votes) < scheduled_k
+            break
+        if (-llr_pn) >= thresh_neg_pos and llr_n0 >= thresh_vs_null:
+            stop_hyp = "H_neg"
+            stopped_early = len(used_votes) < scheduled_k
+            break
+        if (-llr_p0) >= thresh_vs_null and (-llr_n0) >= thresh_vs_null:
+            stop_hyp = "H_null"
+            stopped_early = len(used_votes) < scheduled_k
+            break
+
+    # Compute exact normalized posterior over {H_+, H_-, H_0}.
+    m_log = max(log_p, log_n, log_0)
+    ep, en, e0 = math.exp(log_p - m_log), math.exp(log_n - m_log), math.exp(log_0 - m_log)
+    z = ep + en + e0
+    post_p, post_n, post_0 = ep / z, en / z, e0 / z
+
+    counts = Counter(v["verdict"] for v in used_votes)
+    c_sup, c_con, c_ins = counts.get("supported", 0), counts.get("contradicted", 0), counts.get("insufficient", 0)
+    if c_sup > c_con and c_sup > c_ins:
+        lean = "supported"
+    elif c_con > c_sup and c_con > c_ins:
+        lean = "contradicted"
+    else:
+        lean = "insufficient"
+
+    if stop_hyp == "H_pos":
+        eff_verdict, decision = "supported", "confirmed"
+    elif stop_hyp == "H_neg":
+        eff_verdict, decision = "contradicted", "refuted"
+    elif stop_hyp == "H_null":
+        eff_verdict, decision = "insufficient", "needs_human_review"
+    else:
+        # Horizon K_max reached without crossing an early-stop boundary:
+        # enforce the two-support safety invariant (`max(2, maj)`) on every path, else abstain!
+        maj = max(2, (scheduled_k // 2) + 1)
+        if c_sup >= maj and (log_p - log_n) >= 0.5 * thresh_pos_neg and (log_p - log_0) > 0.0:
+            eff_verdict, decision = "supported", "confirmed"
+        elif c_con >= maj and (log_n - log_p) >= 0.5 * thresh_neg_pos and (log_n - log_0) > 0.0:
+            eff_verdict, decision = "contradicted", "refuted"
+        else:
+            eff_verdict, decision = "insufficient", "needs_human_review"
+
+    matching = [v for v in used_votes if v["verdict"] == eff_verdict] or [v for v in used_votes if v["verdict"] == lean] or used_votes
+    rep = matching[0]
+    merged_ev: list[dict[str, Any]] = []
+    seen_ev: set[str] = set()
+    merged_ce: list[dict[str, Any]] = []
+    seen_ce: set[str] = set()
+    for v in matching:
+        for sp in v.get("verified_spans") or []:
+            if sp["ref"] not in seen_ev:
+                seen_ev.add(sp["ref"])
+                merged_ev.append(sp)
+        for sp in v.get("verified_counterevidence_spans") or []:
+            if sp["ref"] not in seen_ce:
+                seen_ce.add(sp["ref"])
+                merged_ce.append(sp)
+
+    exec_inc = (len(used_votes) < scheduled_k) and (not stopped_early)
+    unanimous = (len(used_votes) > 0) and (len({v["verdict"] for v in used_votes}) == 1) and (not exec_inc)
+    return {
+        "policy": "msprt",
+        "decision_rule_kind": "prior_weighted_sequential_lr",
+        "final_decision": decision,
+        "effective_verdict": eff_verdict,
+        "majority_lean": lean,
+        "vote_counts": {"supported": c_sup, "contradicted": c_con, "insufficient": c_ins},
+        "scheduled_k": scheduled_k,
+        "completed_k": completed_k,
+        "effective_k": len(used_votes),
+        "execution_incomplete": exec_inc,
+        "unanimous": unanimous,
+        "stopped_early": stopped_early,
+        "stop_hypothesis": stop_hyp,
+        "candidate_prior": round(pi_pos, 4),
+        "prior_p_valid": round(pi_p, 6),
+        "posterior_p_valid": round(post_p, 6),
+        "score_eligible": not exec_inc,
+        "posterior_p_invalid": round(post_n, 6),
+        "posterior_p_null": round(post_0, 6),
+        "llr_pos_vs_neg": round(log_p - log_n, 4),
+        "llr_pos_vs_null": round(log_p - log_0, 4),
+        "llr_neg_vs_null": round(log_n - log_0, 4),
+        "wald_thresholds": {
+            "pos_vs_neg": round(thresh_pos_neg, 4),
+            "neg_vs_pos": round(thresh_neg_pos, 4),
+            "vs_null": round(thresh_vs_null, 4),
+        },
+        "reason": rep["reason"],
+        "verified_spans": merged_ev,
+        "verified_counterevidence_spans": merged_ce,
+    }
+
+
+def msprt_should_stop(
+    votes: list[dict[str, Any]],
+    *,
+    alpha_fp: float = 0.08,
+    beta_fn: float = 0.10,
+    alpha_0: float = 0.15,
+    candidate_prior: float | None = None,
+    candidate: dict[str, Any] | None = None,
+    scheduled_k: int = 3,
+) -> tuple[bool, dict[str, Any]]:
+    """Online stopping predicate for MSPRT: returns `(should_stop_now, msprt_state)`."""
+    state = aggregate_msprt_votes(
+        votes,
+        alpha_fp=alpha_fp,
+        beta_fn=beta_fn,
+        alpha_0=alpha_0,
+        candidate_prior=candidate_prior,
+        candidate=candidate,
+        expected_k=scheduled_k,
+    )
+    return bool(state["stop_hypothesis"] != "none"), state
+
+
 def aggregate_self_consistency_votes(
     votes: list[dict[str, Any]],
     *,
     policy: str = "strict_consensus",
     expected_k: int | None = None,
+    candidate: dict[str, Any] | None = None,
+    alpha_fp: float = 0.08,
+    beta_fn: float = 0.10,
 ) -> dict[str, Any]:
     """Aggregate K grounded votes into a final calibrated decision.
 
@@ -329,7 +665,18 @@ def aggregate_self_consistency_votes(
           dissent OR missing vote -> `needs_human_review`.
       - `adaptive_k2_early_stop`: offline simulation stopping after scheduled Votes 1 & 2 if both
           succeeded and agreed on `supported` or `contradicted`; otherwise uses all votes with `scheduled_k` quorum.
+      - `selective_k2`: asymmetric early stop (stops at K=1 on `contradicted`/`insufficient`, K=2 on `supported` agreement).
+      - `msprt`: Three-hypothesis Wald/Dragalin conditional-LR Sequential Probability Ratio Test
+          with host-side grounding specificity & cross-view corroboration prior.
     """
+    if policy == "msprt":
+        return aggregate_msprt_votes(
+            votes,
+            alpha_fp=alpha_fp,
+            beta_fn=beta_fn,
+            candidate=candidate,
+            expected_k=expected_k,
+        )
     completed_k = len(votes)
     scheduled_k = max(int(expected_k), completed_k) if expected_k is not None else completed_k
     execution_incomplete = completed_k < scheduled_k
@@ -498,12 +845,16 @@ def run_stage2_adjudication(
     aggregation_policy: str = "majority",
     early_stop_k2: bool = False,
     selective_k2: bool = False,
+    msprt_early_stop: bool = False,
+    msprt_alpha_fp: float = 0.08,
+    msprt_beta_fn: float = 0.10,
     repo_index_by_family: dict[str, Any] | None = None,
     dollar_budget: Any | None = None,
-    max_requests: int = 60,
-    max_total_tokens: int = 600_000,
-    max_prompt_tokens: int = 32_768,
+    max_requests: int | None = None,
+    max_total_tokens: int | None = None,
+    max_prompt_tokens: int = 65_536,
     max_completion_tokens: int = 4_096,
+    budget_ttl_seconds: int = 86_400,
     extra_body: dict[str, Any] | None = None,
     timeout: int = 240,
     max_workers: int = 1,
@@ -527,14 +878,19 @@ def run_stage2_adjudication(
     batches: list[list[dict[str, Any]]] = [
         items[i:i + max(1, batch_size)] for i in range(0, len(items), max(1, batch_size))
     ]
-    eff_max_requests = max(max_requests, len(batches) * k_votes * 2 + 4)
-    eff_max_tokens = max(max_total_tokens, eff_max_requests * (max_prompt_tokens + max_completion_tokens))
+    # Keep explicit caller request/token caps strictly binding; auto-size only when omitted.
+    eff_max_requests = int(max_requests) if max_requests is not None else (len(batches) * k_votes * 3 + 8)
+    eff_max_tokens = (
+        int(max_total_tokens)
+        if max_total_tokens is not None
+        else (eff_max_requests * (max_prompt_tokens + max_completion_tokens))
+    )
     policy = {
         "version": 1,
         "budget_id": f"stage2:k{k_votes}:{out_dir.name}",
         "max_requests": eff_max_requests,
         "max_total_tokens": eff_max_tokens,
-        "expires_at": time.time() + 3600,
+        "expires_at": time.time() + max(60, int(budget_ttl_seconds)),
         "models": {
             model: {
                 "max_prompt_tokens": max_prompt_tokens,
@@ -551,17 +907,30 @@ def run_stage2_adjudication(
     votes_by_item: dict[str, list[dict[str, Any]]] = {it["item_id"]: [] for it in items}
     early_stopped_items: set[str] = set()
     saved_votes_k2: int = 0
+    rescue_calls_count: int = 0
     budget_exhausted_items: list[str] = []
     usages: list[dict[str, Any] | None] = []
-    aborted_on_billing_error = False
-    aborted_on_dollar_cap = False
+    abort_state: dict[str, Any] = {
+        "aborted_on_billing_error": False,
+        "aborted_on_dollar_cap": False,
+        "aborted_on_request_budget": False,
+        "request_budget_stop_reason": "",
+        "dollar_cap_stop_reason": "",
+    }
+
+    def _is_aborted() -> bool:
+        return bool(
+            abort_state["aborted_on_billing_error"]
+            or abort_state["aborted_on_dollar_cap"]
+            or abort_state["aborted_on_request_budget"]
+        )
 
     def _run_one_batch(b_pair: tuple[int, list[dict[str, Any]]]) -> list[dict[str, Any]]:
-        nonlocal saved_votes_k2, aborted_on_billing_error, aborted_on_dollar_cap
+        nonlocal saved_votes_k2, rescue_calls_count
         b_idx, batch = b_pair
         b_logs: list[dict[str, Any]] = []
         with state_lock:
-            if aborted_on_billing_error or aborted_on_dollar_cap:
+            if _is_aborted():
                 return b_logs
         bid = f"batch-{b_idx:02d}"
         user_prompt = build_stage2_batch_prompt(
@@ -569,9 +938,37 @@ def run_stage2_adjudication(
         )
         for vote_idx in range(1, k_votes + 1):
             with state_lock:
-                if aborted_on_billing_error or aborted_on_dollar_cap:
+                if _is_aborted():
                     break
-            if selective_k2 and vote_idx >= 2 and len(batch) == 1:
+            if (msprt_early_stop or aggregation_policy == "msprt") and vote_idx >= 2 and len(batch) == 1:
+                iid0 = batch[0]["item_id"]
+                with state_lock:
+                    vlist0 = list(votes_by_item[iid0])
+                if vlist0:
+                    stop_now, _mstate = msprt_should_stop(
+                        vlist0,
+                        alpha_fp=msprt_alpha_fp,
+                        beta_fn=msprt_beta_fn,
+                        candidate=batch[0].get("candidate"),
+                        scheduled_k=k_votes,
+                    )
+                    if stop_now:
+                        rem_skip = k_votes - vote_idx + 1
+                        with state_lock:
+                            early_stopped_items.add(iid0)
+                            saved_votes_k2 += rem_skip
+                        for skip_v in range(vote_idx, k_votes + 1):
+                            b_logs.append({
+                                "batch_id": bid,
+                                "vote_index": skip_v,
+                                "item_ids": [iid0],
+                                "attempts": 0,
+                                "physical_attempts": 0,
+                                "status": "early_stopped_msprt",
+                                "error": None,
+                            })
+                        break
+            elif selective_k2 and vote_idx >= 2 and len(batch) == 1:
                 iid0 = batch[0]["item_id"]
                 with state_lock:
                     vlist0 = list(votes_by_item[iid0])
@@ -587,6 +984,7 @@ def run_stage2_adjudication(
                             "vote_index": skip_v,
                             "item_ids": [iid0],
                             "attempts": 0,
+                            "physical_attempts": 0,
                             "status": "early_stopped_k2",
                             "error": None,
                         })
@@ -600,6 +998,7 @@ def run_stage2_adjudication(
                         "vote_index": vote_idx,
                         "item_ids": [iid0],
                         "attempts": 0,
+                        "physical_attempts": 0,
                         "status": "early_stopped_k2",
                         "error": None,
                     })
@@ -618,13 +1017,13 @@ def run_stage2_adjudication(
                         "vote_index": vote_idx,
                         "item_ids": [iid0],
                         "attempts": 0,
+                        "physical_attempts": 0,
                         "status": "early_stopped_k2",
                         "error": None,
                     })
                     continue
 
             lbl = f"stage2-{bid}-v{vote_idx}"
-            proxy.label = lbl
             messages = [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
@@ -632,21 +1031,13 @@ def run_stage2_adjudication(
             grounded_rows: list[dict[str, Any]] | None = None
             last_err: str | None = None
             attempts = 0
+            physical_attempts = 0
             for attempt in range(2):
                 with state_lock:
-                    if dollar_budget is not None:
-                        pchars = sum(len(m["content"]) for m in messages)
-                        reserved_wc = dollar_budget.reserve(pchars, max_completion_tokens, tag=f"stage2-{bid}-v{vote_idx}-a{attempt+1}")
-                        if reserved_wc is None:
-                            last_err = dollar_budget.stop_reason or "dollar_cap_reached"
-                            aborted_on_dollar_cap = True
-                            for bit in batch:
-                                if bit["item_id"] not in budget_exhausted_items:
-                                    budget_exhausted_items.append(bit["item_id"])
-                            break
-                    else:
-                        reserved_wc = None
-
+                    if _is_aborted():
+                        if not last_err:
+                            last_err = "aborted_before_retry"
+                        break
                 attempts += 1
                 payload: dict[str, Any] = {
                     "model": model,
@@ -657,22 +1048,28 @@ def run_stage2_adjudication(
                 }
                 if extra_body:
                     payload.update(extra_body)
-                comp = post_chat_completion(proxy.base_url, payload, timeout=timeout, label=lbl)
-                with state_lock:
-                    usages.append(comp.get("usage"))
-                    if comp.get("error"):
-                        last_err = str(comp["error"])
-                        if "HTTP 402" in last_err or "insufficient_balance" in last_err.lower():
-                            aborted_on_billing_error = True
-                            if dollar_budget is not None and reserved_wc is not None:
-                                dollar_budget.settle(reserved_wc, actual_usd=0.0, tag=f"stage2-{bid}-v{vote_idx}-402")
-                        elif dollar_budget is not None and reserved_wc is not None:
-                            dollar_budget.settle(reserved_wc, actual_usd=None, tag=f"stage2-{bid}-v{vote_idx}-err")
-                        break
-                    if dollar_budget is not None and reserved_wc is not None:
-                        u = comp.get("usage") or {}
-                        actual_u = compute_usage_cost([u])["usd"] if u.get("prompt_tokens") is not None else None
-                        dollar_budget.settle(reserved_wc, actual_usd=actual_u, usage=u, tag=f"stage2-{bid}-v{vote_idx}")
+                comp = dispatch_budgeted_chat_completion(
+                    proxy.base_url,
+                    payload,
+                    timeout=timeout,
+                    max_transient_retries=2,
+                    label=lbl,
+                    dollar_budget=dollar_budget,
+                    budget_tag=f"stage2-{bid}-v{vote_idx}-a{attempt + 1}",
+                    state_lock=state_lock,
+                    abort_state=abort_state,
+                    usages=usages,
+                    max_completion_tokens=max_completion_tokens,
+                )
+                physical_attempts += int(comp.get("physical_attempts") or 0)
+                if comp.get("dollar_cap_refused"):
+                    with state_lock:
+                        for bit in batch:
+                            if bit["item_id"] not in budget_exhausted_items:
+                                budget_exhausted_items.append(bit["item_id"])
+                if comp.get("error"):
+                    last_err = str(comp["error"])
+                    break
                 content = str(comp.get("content") or "")
                 parsed = extract_json_object(content)
                 rows, verr = validate_and_ground_vote(parsed, batch, repos_by_family)
@@ -692,7 +1089,7 @@ def run_stage2_adjudication(
                     },
                 ]
 
-            # 1-Hop On-Demand Symbol Rescue on Vote #1 `insufficient`!
+            # 1-Hop On-Demand Symbol Rescue on Vote #1 `insufficient` (fully budget- & abort-governed)!
             if (
                 vote_idx == 1
                 and len(batch) == 1
@@ -702,50 +1099,79 @@ def run_stage2_adjudication(
                 and repo_index_by_family
                 and batch[0]["family"] in repo_index_by_family
             ):
-                from .repo_index import augment_slice_for_missing_symbol
-                it0 = batch[0]
-                fam0 = it0["family"]
-                msym = str(grounded_rows[0]["missing_symbol"])
-                new_sb, added_sp = augment_slice_for_missing_symbol(
-                    repos_by_family[fam0], it0["host_supplied_source_slices"], repo_index_by_family[fam0], msym
-                )
-                if added_sp:
-                    it0["host_supplied_source_slices"] = new_sb
-                    user_prompt = build_stage2_batch_prompt(batch, repos_by_family, legacy_finding_mode=legacy_finding_mode)
-                    rlbl = f"stage2-{bid}-v1-rescue"
-                    rpayload: dict[str, Any] = {
-                        "model": model,
-                        "messages": [
-                            {"role": "system", "content": system_prompt},
-                            {"role": "user", "content": user_prompt},
-                        ],
-                        "temperature": temperature,
-                        "max_tokens": max_completion_tokens,
-                        "stream": False,
-                    }
-                    if extra_body:
-                        rpayload.update(extra_body)
-                    rcomp = post_chat_completion(proxy.base_url, rpayload, timeout=timeout, label=rlbl)
-                    with state_lock:
-                        usages.append(rcomp.get("usage"))
-                    if not rcomp.get("error"):
-                        rrows, _ = validate_and_ground_vote(extract_json_object(str(rcomp.get("content") or "")), batch, repos_by_family)
-                        if rrows is not None:
-                            grounded_rows = rrows
-                            grounded_rows[0]["rescued_by_symbol"] = msym
-                            grounded_rows[0]["rescue_added_spans"] = added_sp
+                with state_lock:
+                    skip_rescue = _is_aborted()
+                if not skip_rescue:
+                    from .repo_index import augment_slice_for_missing_symbol
+                    it0 = batch[0]
+                    fam0 = it0["family"]
+                    msym = str(grounded_rows[0]["missing_symbol"])
+                    new_sb, added_sp = augment_slice_for_missing_symbol(
+                        repos_by_family[fam0], it0["host_supplied_source_slices"], repo_index_by_family[fam0], msym
+                    )
+                    if added_sp:
+                        it0["host_supplied_source_slices"] = new_sb
+                        user_prompt = build_stage2_batch_prompt(batch, repos_by_family, legacy_finding_mode=legacy_finding_mode)
+                        rlbl = f"stage2-{bid}-v1-rescue"
+                        rpayload: dict[str, Any] = {
+                            "model": model,
+                            "messages": [
+                                {"role": "system", "content": system_prompt},
+                                {"role": "user", "content": user_prompt},
+                            ],
+                            "temperature": temperature,
+                            "max_tokens": max_completion_tokens,
+                            "stream": False,
+                        }
+                        if extra_body:
+                            rpayload.update(extra_body)
+                        rcomp = dispatch_budgeted_chat_completion(
+                            proxy.base_url,
+                            rpayload,
+                            timeout=timeout,
+                            max_transient_retries=2,
+                            label=rlbl,
+                            dollar_budget=dollar_budget,
+                            budget_tag=f"stage2-{bid}-v1-rescue",
+                            state_lock=state_lock,
+                            abort_state=abort_state,
+                            usages=usages,
+                            max_completion_tokens=max_completion_tokens,
+                        )
+                        r_phys = int(rcomp.get("physical_attempts") or 0)
+                        with state_lock:
+                            rescue_calls_count += r_phys
+                            if rcomp.get("dollar_cap_refused") and it0["item_id"] not in budget_exhausted_items:
+                                budget_exhausted_items.append(it0["item_id"])
+                        if not rcomp.get("error"):
+                            rrows, _ = validate_and_ground_vote(
+                                extract_json_object(str(rcomp.get("content") or "")), batch, repos_by_family
+                            )
+                            if rrows is not None:
+                                grounded_rows = rrows
+                                grounded_rows[0]["rescued_by_symbol"] = msym
+                                grounded_rows[0]["rescue_added_spans"] = added_sp
 
             if grounded_rows is not None:
                 with state_lock:
                     for row in grounded_rows:
                         row["vote_index"] = vote_idx
                         votes_by_item[row["item_id"]].append(row)
+            if grounded_rows is not None:
+                b_status = "ok"
+            elif abort_state["aborted_on_billing_error"]:
+                b_status = "billing_aborted"
+            elif abort_state["aborted_on_dollar_cap"] or abort_state["aborted_on_request_budget"]:
+                b_status = "budget_stopped"
+            else:
+                b_status = "failed"
             b_logs.append({
                 "batch_id": bid,
                 "vote_index": vote_idx,
                 "item_ids": [it["item_id"] for it in batch],
                 "attempts": attempts,
-                "status": "ok" if grounded_rows is not None else ("budget_stopped" if aborted_on_dollar_cap else "failed"),
+                "physical_attempts": physical_attempts,
+                "status": b_status,
                 "error": last_err,
             })
         return b_logs
@@ -767,19 +1193,76 @@ def run_stage2_adjudication(
         iid = it["item_id"]
         vlist = votes_by_item[iid]
         is_early_k2 = iid in early_stopped_items
-        if selective_k2 and aggregation_policy == "majority":
+        if (msprt_early_stop or aggregation_policy == "msprt") and aggregation_policy in ("majority", "msprt"):
+            eff_policy = "msprt"
+        elif selective_k2 and aggregation_policy == "majority":
             eff_policy = "selective_k2"
         elif early_stop_k2 and aggregation_policy == "majority":
             eff_policy = "adaptive_k2_early_stop"
         else:
             eff_policy = aggregation_policy
-        agg_primary = aggregate_self_consistency_votes(vlist, policy=eff_policy, expected_k=k_votes)
+        agg_primary = aggregate_self_consistency_votes(
+            vlist,
+            policy=eff_policy,
+            expected_k=k_votes,
+            candidate=it.get("candidate"),
+            alpha_fp=msprt_alpha_fp,
+            beta_fn=msprt_beta_fn,
+        )
+        counts_v = Counter(v.get("verdict") for v in vlist)
+        maj_need = (k_votes // 2) + 1
+        maj_settled = (len(vlist) >= k_votes) or any(
+            counts_v.get(vk, 0) >= maj_need for vk in ("supported", "contradicted", "insufficient")
+        )
+        strict_settled = (len(vlist) >= k_votes) or (len({v.get("verdict") for v in vlist}) > 1)
+
+        def _unavailable_comparator(pol_name: str) -> dict[str, Any]:
+            return {
+                "policy": pol_name,
+                "status": "unavailable_early_stopped",
+                "final_decision": None,
+                "effective_verdict": None,
+                "majority_lean": None,
+                "vote_counts": {
+                    "supported": counts_v.get("supported", 0),
+                    "contradicted": counts_v.get("contradicted", 0),
+                    "insufficient": counts_v.get("insufficient", 0),
+                },
+                "scheduled_k": k_votes,
+                "completed_k": len(vlist),
+                "effective_k": len(vlist),
+                "execution_incomplete": True,
+                "unanimous": False,
+                "reason": f"由于早停策略 `{eff_policy}` 在第 {len(vlist)}/{k_votes} 票终止，未观测完整 K 票对照策略 `{pol_name}`。",
+                "verified_spans": [],
+                "verified_counterevidence_spans": [],
+            }
+
         agg_all = {
             "k1_first": aggregate_self_consistency_votes(vlist, policy="k1_first", expected_k=k_votes),
-            "majority": aggregate_self_consistency_votes(vlist, policy=eff_policy if is_early_k2 else "majority", expected_k=k_votes),
-            "strict_consensus": aggregate_self_consistency_votes(vlist, policy="strict_consensus", expected_k=k_votes),
-            "adaptive_k2_early_stop": aggregate_self_consistency_votes(vlist, policy="adaptive_k2_early_stop", expected_k=k_votes),
+            "majority": (
+                aggregate_self_consistency_votes(vlist, policy="majority", expected_k=k_votes)
+                if (maj_settled or not is_early_k2)
+                else _unavailable_comparator("majority")
+            ),
+            "strict_consensus": (
+                aggregate_self_consistency_votes(vlist, policy="strict_consensus", expected_k=k_votes)
+                if (strict_settled or not is_early_k2)
+                else _unavailable_comparator("strict_consensus")
+            ),
+            "adaptive_k2_early_stop": (
+                aggregate_self_consistency_votes(vlist, policy="adaptive_k2_early_stop", expected_k=k_votes)
+                if (len(vlist) >= min(2, k_votes) or not is_early_k2)
+                else _unavailable_comparator("adaptive_k2_early_stop")
+            ),
             "selective_k2": aggregate_self_consistency_votes(vlist, policy="selective_k2", expected_k=k_votes),
+            "msprt": aggregate_msprt_votes(
+                vlist,
+                alpha_fp=msprt_alpha_fp,
+                beta_fn=msprt_beta_fn,
+                candidate=it.get("candidate"),
+                expected_k=k_votes,
+            ),
         }
         exec_inc = (len(vlist) < k_votes) and (not is_early_k2)
         adjudicated_items.append({
@@ -790,11 +1273,17 @@ def run_stage2_adjudication(
             "votes": vlist,
             "scheduled_k": k_votes,
             "completed_k": len(vlist),
+            "effective_k": agg_primary.get("effective_k", len(vlist)),
             "early_stopped_k2": is_early_k2,
+            "stopped_early": bool(agg_primary.get("stopped_early", is_early_k2)),
+            "stop_hypothesis": agg_all["msprt"].get("stop_hypothesis", "none"),
             "execution_incomplete": exec_inc,
+            "score_eligible": (len(vlist) > 0) and (not exec_inc),
             "primary_policy": eff_policy,
             "decision": agg_primary["final_decision"],
             "effective_verdict": agg_primary["effective_verdict"],
+            "prior_p_valid": agg_all["msprt"]["prior_p_valid"],
+            "posterior_p_valid": 0.0 if len(vlist) == 0 else agg_all["msprt"]["posterior_p_valid"],
             "vote_counts": agg_primary["vote_counts"],
             "unanimous": agg_primary["unanimous"],
             "reason": agg_primary["reason"],
@@ -805,6 +1294,11 @@ def run_stage2_adjudication(
 
     wall_s = round(time.monotonic() - started, 3)
     cost = compute_usage_cost(usages)
+    egress_rec = reconcile_egress_ledger(out_dir, len(usages), budget)
+    total_vote_calls = sum(int(b.get("physical_attempts") or b.get("attempts") or 0) for b in batch_logs)
+    aborted_on_billing_error = bool(abort_state["aborted_on_billing_error"])
+    aborted_on_dollar_cap = bool(abort_state["aborted_on_dollar_cap"])
+    aborted_on_request_budget = bool(abort_state["aborted_on_request_budget"])
     result = {
         "stage": "stage2_adjudication",
         "model": model,
@@ -815,16 +1309,29 @@ def run_stage2_adjudication(
         "legacy_finding_mode": legacy_finding_mode,
         "aggregation_policy": aggregation_policy,
         "early_stop_k2": early_stop_k2,
+        "selective_k2": selective_k2,
+        "msprt_early_stop": msprt_early_stop,
         "early_stopped_k2_items": len(early_stopped_items),
         "saved_votes_k2": saved_votes_k2,
+        "rescue_calls": rescue_calls_count,
+        "total_calls_including_rescue": total_vote_calls + rescue_calls_count,
         "aborted_on_billing_error": aborted_on_billing_error,
         "aborted_on_dollar_cap": aborted_on_dollar_cap,
+        "aborted_on_request_budget": aborted_on_request_budget,
+        "request_budget_stop_reason": str(abort_state["request_budget_stop_reason"] or ""),
         "budget_exhausted_items": budget_exhausted_items,
-        "all_batches_completed": (not aborted_on_billing_error) and (not aborted_on_dollar_cap) and len(batch_logs) == len(batches) * k_votes and all(b["status"] in ("ok", "early_stopped_k2") for b in batch_logs),
+        "all_batches_completed": (
+            (not aborted_on_billing_error)
+            and (not aborted_on_dollar_cap)
+            and (not aborted_on_request_budget)
+            and len(batch_logs) == len(batches) * k_votes
+            and all(b["status"] in ("ok", "early_stopped_k2", "early_stopped_msprt") for b in batch_logs)
+        ),
         "incomplete_items_count": sum(1 for it in adjudicated_items if it["execution_incomplete"]),
         "items": adjudicated_items,
         "batch_logs": batch_logs,
         "egress": cost,
+        "egress_reconciliation": egress_rec,
         "dollar_budget": dollar_budget.to_dict() if dollar_budget is not None else None,
         "wall_seconds": wall_s,
     }

@@ -64,6 +64,10 @@ _RUST_QUAL_CALL_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]{2,})::([A-Za-z_][A-Za
 _FIELD_ACCESS_RE = re.compile(r"(?:->|\.)\s*([A-Za-z_][A-Za-z0-9_]{3,})\b")
 _CFG_MOD_RE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]+)\s*;")
 _PATH_ATTR_RE = re.compile(r'#\[path\s*=\s*"([^"]+)"\]')
+_EXTERN_TRAIT_ALIAS_RE = re.compile(r"#\[(?:[\w:]+::)?extern_trait\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)\s*\]")
+_TRAIT_PROXY_CALL_RE = re.compile(
+    r"\b([A-Z][A-Za-z0-9_]*)(?:::[a-z_][a-z0-9_]*\s*\([^)]*\))?\s*(?:\.|::)\s*([a-z_][a-z0-9_]*)\s*\("
+)
 
 _C_KEYWORDS = frozenset({
     "if", "else", "for", "while", "switch", "return", "sizeof", "typeof", "defined",
@@ -123,8 +127,268 @@ def _find_brace_block_end(lines: list[str], start_idx0: int, max_span: int = 240
     return min(n, start_idx0 + min(max_span, 60))
 
 
+_RUST_STRUCT_RE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Za-z_][A-Za-z0-9_]*)\b")
+_RUST_FIELD_DECL_RE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?([a-z_][A-Za-z0-9_]*)\s*:\s*([^,{}]+)")
+_RUST_FIELD_CALL_RE = re.compile(r"\b(?:self\.)?([a-z_][A-Za-z0-9_]*)\s*\.\s*([a-z_][A-Za-z0-9_]*)\s*\(")
+_C_STRUCT_RE = re.compile(r"^\s*(?:typedef\s+)?struct\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{")
+_C_FIELD_DECL_RE = re.compile(r"^\s*(?:const\s+)?(?:struct\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\*+\s*([A-Za-z_][A-Za-z0-9_]*)\s*;")
+_IDENT_WORD_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]{2,})\b")
+
+# Generic pure-utility third-party crates excluded from vendored auto-indexing unless explicitly patched.
+_GENERIC_UTILITY_CRATES = frozenset({
+    "log", "bitflags", "cfg-if", "spin", "lazy_static", "once_cell", "serde", "syn", "quote",
+    "proc-macro2", "paste", "thiserror", "num_enum", "enum_dispatch", "intrusive-collections",
+    "slab", "hashbrown", "smallvec", "rand", "rand_core", "rand_chacha", "byteorder", "zerocopy",
+    "bytemuck", "libc", "anyhow", "eyre", "itoa", "ryu", "memchr", "aho-corasick", "regex",
+    "regex-syntax", "regex-automata", "unicode-ident", "semver", "version_check", "cc", "pkg-config",
+    "autocfg", "cfg_aliases", "either", "itertools", "futures", "futures-core", "futures-util",
+    "pin-project", "pin-project-lite", "bytes", "hex", "base64", "sha2", "digest", "generic-array",
+    "typenum", "subtle", "zeroize", "chrono", "time", "uuid", "url", "percent-encoding",
+    "addr2line", "gimli", "object", "miniz_oxide", "adler", "flate2", "crc32fast", "elf",
+    "xmas-elf", "goblin", "scroll", "plain", "tock-registers", "volatile", "bit_field", "bitvec",
+    "funty", "radium", "tap", "wyz", "linked_list_allocator", "buddy_system_allocator", "fdt",
+    "riscv", "x86_64", "aarch64-cpu", "loongArch64", "crate_interface", "scope-local",
+    "percpu", "defmt", "heapless", "nb", "embedded-hal", "critical-section", "portable-atomic",
+    "atomic-polyfill", "downcast-rs", "lock_api", "scopeguard", "parking_lot", "crossbeam",
+    "strum", "strum_macros", "linkme", "ouroboros", "uluru", "weak-map",
+})
+
+# Core OS VFS/VM/lifecycle method verbs eligible for receiver-typed delegation even though bare names are common.
+_TYPED_DELEGATION_VERBS = frozenset({
+    "read", "write", "read_at", "write_at", "open", "close", "ioctl", "poll", "append",
+    "set_len", "sync", "stat", "metadata", "lookup", "create", "unlink", "rename",
+    "vm_read", "vm_write", "vm_read_slice", "vm_write_slice", "alloc", "free", "mmap", "munmap",
+})
+
+
+def _extract_rust_base_type(type_expr: str) -> str:
+    """Unwrap generic smart-pointer/lock wrappers (Arc/Mutex/SpinNoIrq/Option/Box) to base type."""
+    cur = str(type_expr or "").strip().rstrip(",")
+    cur = re.sub(r"//.*$", "", cur).strip()
+    cur = re.sub(r"^&(?:'[a-z_]+\s+)?(?:mut\s+)?", "", cur).strip()
+    wrappers = ("Arc", "Box", "Mutex", "RwLock", "SpinNoIrq", "SpinNoPreempt", "SpinRaw", "Option", "RefCell", "Weak", "ManuallyDrop", "MaybeUninit")
+    for _ in range(4):
+        m = re.match(r"^(?:[A-Za-z0-9_]+::)*([A-Za-z_][A-Za-z0-9_]*)<(.+)>$", cur)
+        if m and m.group(1) in wrappers:
+            cur = m.group(2).strip()
+            # Keep first generic type argument when comma-separated (e.g. Mutex<T, RawSpin>)
+            depth = 0
+            cut = len(cur)
+            for idx, ch in enumerate(cur):
+                if ch == "<":
+                    depth += 1
+                elif ch == ">":
+                    depth = max(0, depth - 1)
+                elif ch == "," and depth == 0:
+                    cut = idx
+                    break
+            cur = cur[:cut].strip()
+        else:
+            break
+    # Strip trailing generic params on base type (e.g., `axfs::File<...>` -> `axfs::File`).
+    cur = re.sub(r"<.*>$", "", cur).strip()
+    m_ty = re.match(r"^([A-Za-z_][A-Za-z0-9_:]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)$", cur)
+    return m_ty.group(1) if m_ty else ""
+
+
+def _parse_cargo_lock_versions(repo_root: Path) -> dict[str, list[str]]:
+    """Parse `Cargo.lock` into `{package_name: [versions...]}` via stdlib tomllib."""
+    lock_path = repo_root / "Cargo.lock"
+    if not lock_path.is_file():
+        return {}
+    try:
+        data = tomllib.loads(lock_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    out: dict[str, list[str]] = defaultdict(list)
+    for pkg in data.get("package") or []:
+        if isinstance(pkg, dict) and isinstance(pkg.get("name"), str):
+            ver = str(pkg.get("version") or "")
+            if ver not in out[pkg["name"]]:
+                out[pkg["name"]].append(ver)
+    return dict(out)
+
+
+def _find_cargo_vendor_dirs(repo_root: Path) -> list[Path]:
+    """Resolve active `[source.<name>] directory = '...'` vendor directories from Cargo config."""
+    dirs: list[Path] = []
+    seen: set[Path] = set()
+    for cfg in (repo_root / ".cargo" / "config.toml", repo_root / "cargo-config.toml", repo_root / ".cargo" / "config"):
+        if not cfg.is_file():
+            continue
+        try:
+            data = tomllib.loads(cfg.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        sources = data.get("source")
+        if not isinstance(sources, dict):
+            continue
+        crates_io = sources.get("crates-io")
+        repl_name = crates_io.get("replace-with") if isinstance(crates_io, dict) else None
+        target_srcs = [sources.get(repl_name)] if (isinstance(repl_name, str) and isinstance(sources.get(repl_name), dict)) else list(sources.values())
+        for src_tbl in target_srcs:
+            if isinstance(src_tbl, dict) and isinstance(src_tbl.get("directory"), str):
+                dpath = (repo_root / src_tbl["directory"]).resolve()
+                try:
+                    dpath.relative_to(repo_root.resolve())
+                except ValueError:
+                    continue
+                if dpath.is_dir() and dpath not in seen:
+                    seen.add(dpath)
+                    dirs.append(dpath)
+    return dirs
+
+
+def discover_active_local_cargo_crates(repo_root: Path) -> tuple[set[str], dict[str, dict[str, Any]]]:
+    """Resolve active patched and vendored OS-dependency crates from Cargo.toml + Cargo.lock + Cargo config.
+
+    Returns `(allowed_rel_dirs, resolution_ledger)` where each entry records exact package name,
+    library identifier, resolved lockfile version, and provenance (`patch_crates_io` vs
+    `active_vendored_direct_dep`). Strictly bounded (<=45 .rs files, <=12k LOC per crate).
+    """
+    root = repo_root.resolve()
+    allowed_prefixes: set[str] = set()
+    ledger: dict[str, dict[str, Any]] = {}
+    lock_versions = _parse_cargo_lock_versions(root)
+    vendor_dirs = _find_cargo_vendor_dirs(root)
+
+    def _inspect_crate_dir(
+        resolved: Path,
+        dep_name: str,
+        source_kind: str,
+        *,
+        require_lock_version_match: bool = False,
+    ) -> bool:
+        try:
+            rel_dir = resolved.relative_to(root).as_posix()
+        except ValueError:
+            return False
+        if not resolved.is_dir() or rel_dir in allowed_prefixes:
+            return rel_dir in allowed_prefixes
+        if not any(seg in {"vendor", "third_party"} for seg in rel_dir.split("/")):
+            return False
+        rs_files = list(resolved.rglob("*.rs"))
+        if not rs_files or len(rs_files) > 45:
+            return False
+        loc = 0
+        for rf in rs_files:
+            try:
+                loc += rf.read_bytes().count(b"\n") + 1
+            except OSError:
+                pass
+        if not (0 < loc <= 12_000):
+            return False
+        pkg_name = ""
+        lib_name = dep_name.replace("-", "_")
+        ver = ""
+        crate_toml = resolved / "Cargo.toml"
+        if crate_toml.is_file():
+            try:
+                cdata = tomllib.loads(crate_toml.read_text(encoding="utf-8"))
+                pkg_name = str((cdata.get("package") or {}).get("name") or "")
+                ver = str((cdata.get("package") or {}).get("version") or "")
+                lib_n = (cdata.get("lib") or {}).get("name")
+                lib_name = str(lib_n or pkg_name or dep_name).replace("-", "_")
+            except (OSError, ValueError):
+                pass
+        # Validate crate package identity against expected dependency name when Cargo.toml is present.
+        exp_norm = dep_name.replace("_", "-").lower()
+        if pkg_name and pkg_name.replace("_", "-").lower() != exp_norm:
+            return False
+        effective_pkg = pkg_name or dep_name
+        expected_lock_vers = list(lock_versions.get(effective_pkg, []) or lock_versions.get(dep_name, []))
+        version_verified: bool | None = (ver in expected_lock_vers) if (expected_lock_vers and ver) else None
+        if require_lock_version_match and expected_lock_vers:
+            if not ver or ver not in expected_lock_vers:
+                return False
+
+        allowed_prefixes.add(rel_dir)
+        ledger[rel_dir] = {
+            "package": effective_pkg,
+            "lib_name": lib_name,
+            "version": ver,
+            "lockfile_versions": expected_lock_vers,
+            "version_verified": version_verified,
+            "source": source_kind,
+            "rs_files": len(rs_files),
+            "loc": loc,
+        }
+        return True
+
+    # Collect active manifests (root, workspace members, kernel/Cargo.toml)
+    manifests: list[Path] = []
+    for cand in (root / "Cargo.toml", root / "kernel" / "Cargo.toml"):
+        if cand.is_file() and cand not in manifests:
+            manifests.append(cand)
+
+    direct_dep_pkgs: set[str] = set()
+    for cpath in manifests:
+        try:
+            data = tomllib.loads(cpath.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        base_dir = cpath.parent
+
+        # 1. Explicit `path = "..."` declarations (including `[patch.crates-io]`).
+        stack: list[tuple[str, Any]] = [
+            (k, data.get(k)) for k in ("dependencies", "workspace", "patch") if isinstance(data.get(k), dict)
+        ]
+        while stack:
+            sec_name, cur = stack.pop()
+            if not isinstance(cur, dict):
+                continue
+            for k, v in cur.items():
+                if isinstance(v, dict):
+                    p_str = v.get("path")
+                    if isinstance(p_str, str):
+                        resolved = (base_dir / p_str).resolve()
+                        pkg_actual = str(v.get("package") or k)
+                        _inspect_crate_dir(resolved, pkg_actual, "patch_or_path_override")
+                    elif sec_name == "dependencies" or "version" in v or "workspace" in v or "package" in v:
+                        direct_dep_pkgs.add(str(v.get("package") or k))
+                    else:
+                        stack.append((k, v))
+                elif sec_name == "dependencies" and isinstance(v, str):
+                    direct_dep_pkgs.add(str(k))
+
+        # Also inspect `[workspace.dependencies]` directly.
+        ws_deps = (data.get("workspace") or {}).get("dependencies")
+        if isinstance(ws_deps, dict):
+            for k, v in ws_deps.items():
+                if isinstance(v, dict):
+                    if isinstance(v.get("path"), str):
+                        _inspect_crate_dir((base_dir / v["path"]).resolve(), str(v.get("package") or k), "workspace_path")
+                    else:
+                        direct_dep_pkgs.add(str(v.get("package") or k))
+                elif isinstance(v, str):
+                    direct_dep_pkgs.add(str(k))
+
+    # 2. Active direct dependencies resolved in configured Cargo vendor directory (`[source.crates-io] replace-with`).
+    # Validate candidate Cargo.toml `[package]` name AND version against `Cargo.lock`!
+    for vdir in vendor_dirs:
+        for pkg in sorted(direct_dep_pkgs):
+            if pkg in _GENERIC_UTILITY_CRATES or pkg.replace("_", "-") in _GENERIC_UTILITY_CRATES:
+                continue
+            expected_vers = lock_versions.get(pkg, [])
+            # Prefer version-qualified `<vendor>/<pkg>-<lock_version>` first, then unversioned `<vendor>/<pkg>`
+            # (both verified strictly against `Cargo.toml` `[package].name` and `[package].version`).
+            cands: list[Path] = [vdir / f"{pkg}-{ver}" for ver in expected_vers]
+            cands.append(vdir / pkg)
+            for cdir in cands:
+                if cdir.is_dir():
+                    if _inspect_crate_dir(
+                        cdir.resolve(),
+                        pkg,
+                        "active_vendored_direct_dep",
+                        require_lock_version_match=bool(expected_vers),
+                    ):
+                        break
+
+    return allowed_prefixes, ledger
+
+
 class FrozenRepoIndex:
-    """Deterministic whole-checkout lexical/symbol/caller/field index pinned to one repo root."""
+    """Deterministic whole-checkout lexical/symbol/caller/field/type/reachability index pinned to one repo root."""
 
     def __init__(self, repo_root: Path) -> None:
         self.repo_root = repo_root.resolve()
@@ -135,52 +399,23 @@ class FrozenRepoIndex:
         self.impl_methods: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
         self.file_functions: dict[str, list[dict[str, Any]]] = defaultdict(list)
         self.traits: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        self.extern_trait_aliases: dict[str, str] = {}
         self.callers: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        self.address_taken_refs: dict[str, list[dict[str, Any]]] = defaultdict(list)
         self.field_refs: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        self.struct_field_types: dict[tuple[str, str], str] = {}
+        self.field_name_to_types: dict[str, set[str]] = defaultdict(set)
         self.cfg_wires: dict[str, list[dict[str, Any]]] = defaultdict(list)
         self.token_doc_freq: Counter[str] = Counter()
         self.file_tokens: dict[str, set[str]] = {}
+        self.crate_resolution_ledger: dict[str, dict[str, Any]] = {}
         self.tree_sha256: str = ""
         self._build()
 
     def _discover_patched_local_crate_dirs(self) -> set[str]:
-        """Discover first-party patched crate dirs declared via `path = '...'` in root Cargo.toml (<=12k LOC)."""
-        allowed_prefixes: set[str] = set()
-        for cpath in (self.repo_root / "Cargo.toml", self.repo_root / "kernel" / "Cargo.toml"):
-            if not cpath.is_file():
-                continue
-            try:
-                data = tomllib.loads(cpath.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            base_dir = cpath.parent
-            stack: list[Any] = [data.get(k) for k in ("dependencies", "workspace", "patch") if isinstance(data.get(k), dict)]
-            while stack:
-                cur = stack.pop()
-                if not isinstance(cur, dict):
-                    continue
-                for v in cur.values():
-                    if isinstance(v, dict):
-                        p_str = v.get("path")
-                        if isinstance(p_str, str):
-                            try:
-                                resolved = (base_dir / p_str).resolve()
-                                rel_dir = resolved.relative_to(self.repo_root).as_posix()
-                            except ValueError:
-                                continue
-                            if resolved.is_dir() and any(seg in {"vendor", "third_party"} for seg in rel_dir.split("/")):
-                                rs_files = list(resolved.rglob("*.rs"))
-                                if len(rs_files) <= 45:
-                                    loc = 0
-                                    for rf in rs_files:
-                                        try:
-                                            loc += rf.read_bytes().count(b"\n") + 1
-                                        except OSError:
-                                            pass
-                                    if 0 < loc <= 12_000:
-                                        allowed_prefixes.add(rel_dir)
-                        else:
-                            stack.append(v)
+        """Discover active patched & vendored direct-dependency OS crates via Cargo.toml + Cargo.lock."""
+        allowed_prefixes, ledger = discover_active_local_cargo_crates(self.repo_root)
+        self.crate_resolution_ledger = ledger
         return allowed_prefixes
 
     def _build(self) -> None:
@@ -217,7 +452,7 @@ class FrozenRepoIndex:
 
         self.tree_sha256 = _sha256_bytes("\n".join(manifest_parts).encode("utf-8"))
 
-        # Pass 1: Extract definitions, impl blocks, traits, cfg/mod wires, and token DF
+        # Pass 1: Extract definitions, impl blocks, traits, struct field types, cfg/mod wires, and token DF
         for rel, lines in self.files.items():
             is_rust = rel.endswith(".rs")
             toks = set(_extract_identifiers("\n".join(lines)))
@@ -230,10 +465,15 @@ class FrozenRepoIndex:
             else:
                 self._index_c_file(rel, lines)
 
-        # Pass 2: Build caller & struct-field cross-file reference indices
+        # Build fast definition-header lookup to avoid counting a function's own signature/prototype as a reference.
+        fn_def_names = {
+            nm for nm, defs in self.definitions.items()
+            if any(d.get("kind") == "fn" for d in defs)
+        }
+
+        # Pass 2: Build caller, address-taken/non-call reference, & struct-field cross-file reference indices
         for rel, lines in self.files.items():
             funcs = self.file_functions.get(rel, [])
-            # Build quick line->enclosing_fn lookup
             def _enclosing(ln: int) -> dict[str, Any] | None:
                 for fn in funcs:
                     if fn["start_line"] <= ln <= fn["end_line"]:
@@ -245,19 +485,26 @@ class FrozenRepoIndex:
                 stripped = line.strip()
                 if not stripped or stripped.startswith(("//", "/*", "*")):
                     continue
+                code_part = re.sub(r"//.*$", "", line)
+                code_part = re.sub(r'"(?:\\.|[^"\\])*"', '""', code_part)
                 enc = _enclosing(ln)
                 enc_name = enc["name"] if enc else ""
                 enc_s = enc["start_line"] if enc else max(1, ln - 10)
                 enc_e = enc["end_line"] if enc else min(len(lines), ln + 15)
 
                 # Function / method calls
-                for m in _CALL_TOKEN_RE.finditer(line):
+                called_on_line: set[str] = set()
+                for m in _CALL_TOKEN_RE.finditer(code_part):
                     callee = m.group(1)
                     if callee in _C_KEYWORDS or callee in _IDENT_STOPWORDS:
                         continue
                     if enc and callee == enc_name and ln <= enc["start_line"] + 2:
                         continue
+                    # Skip C header prototypes (`int foo(...);` outside function bodies).
+                    if enc is None and rel.endswith(".h") and ";" in code_part:
+                        continue
                     if callee in self.definitions:
+                        called_on_line.add(callee)
                         self.callers[callee].append({
                             "file": rel,
                             "line": ln,
@@ -266,12 +513,28 @@ class FrozenRepoIndex:
                             "end_line": enc_e,
                         })
 
+                # Address-taken / vtable / callback / macro references to defined functions (non-call token hits).
+                if not stripped.startswith(("extern ", "#include")):
+                    for wm in _IDENT_WORD_RE.finditer(code_part):
+                        tok = wm.group(1)
+                        if tok not in fn_def_names or tok in called_on_line:
+                            continue
+                        if enc and tok == enc_name and ln <= enc["start_line"] + 2:
+                            continue
+                        if rel.endswith(".h") and ";" in code_part and "(" in code_part and "=" not in code_part:
+                            continue
+                        if len(self.address_taken_refs[tok]) < 60:
+                            self.address_taken_refs[tok].append({
+                                "file": rel,
+                                "line": ln,
+                                "enclosing_fn": enc_name,
+                            })
+
                 # Struct / member field references
-                for fm in _FIELD_ACCESS_RE.finditer(line):
+                for fm in _FIELD_ACCESS_RE.finditer(code_part):
                     fld = fm.group(1)
                     if fld in _IDENT_STOPWORDS or fld in _COMMON_METHOD_NAMES:
                         continue
-                    # Only track non-trivial fields (length >= 5 or contains underscore)
                     if len(fld) >= 5 and ("_" in fld or any(ch.isupper() for ch in fld)):
                         if len(self.field_refs[fld]) < 120:
                             self.field_refs[fld].append({
@@ -285,10 +548,33 @@ class FrozenRepoIndex:
     def _index_rust_file(self, rel: str, lines: list[str]) -> None:
         n = len(lines)
         active_impls: list[tuple[str, str, int]] = []  # (type_name, trait_name, end_line)
+        active_structs: list[tuple[str, int]] = []  # (struct_name, end_line)
         for i, line in enumerate(lines):
             ln = i + 1
             active_impls = [x for x in active_impls if x[2] >= ln]
+            active_structs = [x for x in active_structs if x[1] >= ln]
             s = line.strip()
+
+            # Track Rust struct declarations & member field types (`field: axfs::File`)
+            sm = _RUST_STRUCT_RE.match(line)
+            if sm:
+                sname = sm.group(1)
+                if "{" in line or (i + 1 < n and "{" in lines[i + 1]):
+                    end_ln = _find_brace_block_end(lines, i, max_span=120)
+                    active_structs.append((sname, end_ln))
+                continue
+            if active_structs and not s.startswith(("//", "/*", "*", "#[", "}")):
+                fm_ty = _RUST_FIELD_DECL_RE.match(line)
+                if fm_ty:
+                    fld_name = fm_ty.group(1)
+                    base_ty = _extract_rust_base_type(fm_ty.group(2))
+                    if base_ty and fld_name not in _IDENT_STOPWORDS:
+                        cur_struct = active_structs[-1][0]
+                        self.struct_field_types[(cur_struct, fld_name)] = base_ty
+                        self.field_name_to_types[fld_name].add(base_ty)
+                        short_ty = base_ty.split("::")[-1]
+                        if short_ty != base_ty:
+                            self.field_name_to_types[fld_name].add(short_ty)
 
             # Track #[cfg] / #[path] + mod <stem>;
             mm = _CFG_MOD_RE.match(line)
@@ -316,10 +602,14 @@ class FrozenRepoIndex:
                             "path_attr": path_m.group(1),
                         })
 
-            # Track trait definitions
+            # Track trait definitions & `#[extern_trait(AliasName)]` proxy aliases
             tm = _RUST_TRAIT_RE.match(line)
             if tm:
                 tname = tm.group(1)
+                for attr_ln in lines[max(0, i - 4) : i]:
+                    am = _EXTERN_TRAIT_ALIAS_RE.search(attr_ln)
+                    if am:
+                        self.extern_trait_aliases[am.group(1)] = tname
                 end_ln = _find_brace_block_end(lines, i, max_span=140)
                 rec = {"file": rel, "name": tname, "kind": "trait", "start_line": ln, "end_line": end_ln}
                 self.traits[tname].append(rec)
@@ -483,14 +773,23 @@ class FrozenRepoIndex:
         }
 
 
-def _slice_covers(sbundle: dict[str, Any], rel: str, start_line: int, end_line: int) -> bool:
+def _slice_covers(
+    sbundle: dict[str, Any],
+    rel: str,
+    start_line: int,
+    end_line: int,
+    *,
+    protected_line: int | None = None,
+) -> bool:
     for sl in sbundle.get("slices") or []:
         if sl.get("path") == rel:
             s_lo, s_hi = int(sl.get("start_line", 0)), int(sl.get("end_line", 0))
             if s_lo <= start_line and end_line <= s_hi:
                 return True
+            if protected_line is not None and not (s_lo <= protected_line <= s_hi):
+                continue
             ov = min(s_hi, end_line) - max(s_lo, start_line) + 1
-            if ov >= max(1, int(0.65 * (end_line - start_line + 1))):
+            if ov >= max(1, int(0.80 * (end_line - start_line + 1))):
                 return True
     return False
 
@@ -505,15 +804,30 @@ def _append_bounded_slice(
     obligation_tag: str,
     remaining_lines: int,
     max_chunk_lines: int = 55,
+    protected_line: int | None = None,
 ) -> tuple[int, dict[str, Any] | None]:
     if remaining_lines <= 4 or rel not in index.files:
         return remaining_lines, None
     total_f = len(index.files[rel])
-    lo = max(1, start_line)
-    hi = min(total_f, end_line)
-    if hi - lo + 1 > min(max_chunk_lines, remaining_lines):
-        hi = lo + min(max_chunk_lines, remaining_lines) - 1
-    if _slice_covers(sbundle, rel, lo, hi):
+    req_lo = max(1, start_line)
+    req_hi = min(total_f, end_line)
+    if req_hi < req_lo:
+        return remaining_lines, None
+
+    cap = min(max_chunk_lines, remaining_lines)
+    was_truncated = False
+    lo, hi = req_lo, req_hi
+    if hi - lo + 1 > cap:
+        was_truncated = True
+        if protected_line is not None and req_lo <= protected_line <= req_hi:
+            # Center clamped window around decisive protected_line so it is NEVER prefix-truncated away!
+            half = cap // 2
+            lo = max(req_lo, min(protected_line - half, req_hi - cap + 1))
+            hi = min(req_hi, lo + cap - 1)
+        else:
+            hi = lo + cap - 1
+
+    if _slice_covers(sbundle, rel, lo, hi, protected_line=protected_line):
         return remaining_lines, None
 
     content = "\n".join(index.files[rel][lo - 1 : hi])
@@ -525,7 +839,8 @@ def _append_bounded_slice(
         "end_line": hi,
         "roles": [role],
         "symbols": [obligation_tag],
-        "truncated": False,
+        "truncated": was_truncated,
+        "requested_span": f"{rel}:{req_lo}-{req_hi}" if was_truncated else None,
         "line_count": hi - lo + 1,
         "byte_count": len(content_bytes),
         "slice_sha256": _sha256_bytes(content_bytes),
@@ -534,6 +849,10 @@ def _append_bounded_slice(
     sbundle["slices"].append(entry)
     sbundle["total_supplied_lines"] = int(sbundle.get("total_supplied_lines", 0)) + (hi - lo + 1)
     sbundle["total_supplied_bytes"] = int(sbundle.get("total_supplied_bytes", 0)) + len(content_bytes)
+    if was_truncated:
+        sbundle.setdefault("context_truncation_notes", []).append(
+            f"{rel}:{lo}-{hi} 仅截取自请求区间 {req_lo}-{req_hi}（预算裁剪至 {hi - lo + 1} 行）"
+        )
     return remaining_lines - (hi - lo + 1), entry
 
 
@@ -674,38 +993,52 @@ def build_obligation_gap_slice(
     remaining = int(extra_budget_lines)
     obligations: list[dict[str, Any]] = []
     acquired_spans: list[str] = []
+    global_knapsack_requests: list[dict[str, Any]] = []
 
-    # Obligation 0 (GapVerify v2.1): Preserve Multi-View Stage-1 Corroborating Evidence Spans!
+    # Obligation 0 (GapVerify v4): Preserve ALL Multi-View Stage-1 Corroborating Witness Spans
+    # without premature hard truncation, and explicitly track witness survival through rendering!
     s1_ev_list = [str(x).strip() for x in (candidate.get("stage1_evidence_spans") or []) if isinstance(x, str)]
-    if s1_ev_list and remaining > 15:
-        ob_s1ev: dict[str, Any] = {
+    ob_s1ev: dict[str, Any] | None = None
+    witness_spans_already_covered: list[str] = []
+    witness_spans_valid: list[str] = []
+    if s1_ev_list:
+        ob_s1ev = {
             "obligation": "stage1_corroborating_spans",
-            "requested": s1_ev_list[:5],
+            "requested_total": len(s1_ev_list),
+            "requested": list(s1_ev_list),
             "acquired": [],
             "status": "already_covered",
         }
-        for sp_raw in s1_ev_list[:5]:
+        for sp_raw in s1_ev_list:
             psp = parse_span(sp_raw)
             if psp is None or psp[0] not in repo_index.files:
                 continue
             sp_rel, sp_lo, sp_hi = psp
+            witness_spans_valid.append(sp_raw)
+            if _slice_covers(sbundle, sp_rel, sp_lo, sp_hi, protected_line=sp_lo):
+                witness_spans_already_covered.append(sp_raw)
+                continue
             pad_lo = max(1, sp_lo - 6)
             pad_hi = min(len(repo_index.files[sp_rel]), sp_hi + 8)
-            rem_after, ent0 = _append_bounded_slice(
-                sbundle, repo_index, sp_rel, pad_lo, pad_hi,
-                role="obligation_stage1_corroborating",
-                obligation_tag="stage1_evidence_span",
-                remaining_lines=remaining,
-                max_chunk_lines=55,
-            )
-            if ent0 is not None:
-                remaining = rem_after
-                sp_str = f"{ent0['path']}:{ent0['start_line']}-{ent0['end_line']}"
-                ob_s1ev["acquired"].append(sp_str)
-                acquired_spans.append(sp_str)
-        if ob_s1ev["acquired"]:
-            ob_s1ev["status"] = "preserved_from_stage1_multiview"
-            obligations.append(ob_s1ev)
+            global_knapsack_requests.append({
+                "group": "s1_witness",
+                "utility": 11.0,
+                "rel": sp_rel,
+                "lo": pad_lo,
+                "hi": pad_hi,
+                "role": "obligation_stage1_corroborating",
+                "tag": "stage1_evidence_span",
+                "max_chunk": 55,
+                "protected_line": sp_lo,
+                "ob_rec": ob_s1ev,
+                "witness_raw": sp_raw,
+            })
+
+    ob_caller: dict[str, Any] | None = None
+    ob_sibling: dict[str, Any] | None = None
+    ob_typed: dict[str, Any] | None = None
+    ob_cal: dict[str, Any] | None = None
+    called_names: list[str] = []
 
     if cls in ("S1", "S2", "S3"):
         # Obligation 1: Caller-Precondition Gap (whole-repo callers of enclosing_fn)
@@ -715,11 +1048,10 @@ def build_obligation_gap_slice(
         ):
             fn_name = enclosing_fn["name"]
             all_callers = repo_index.callers.get(fn_name, [])
-            # Prioritize cross-file callers (outside current file), then same-file callers
             cross_callers = [c for c in all_callers if c["file"] != rel]
             same_callers = [c for c in all_callers if c["file"] == rel]
             ordered_callers = cross_callers + same_callers
-            ob_rec: dict[str, Any] = {
+            ob_caller = {
                 "obligation": "s1_caller_precondition",
                 "target_symbol": fn_name,
                 "candidate_callers_found": len(ordered_callers),
@@ -727,33 +1059,26 @@ def build_obligation_gap_slice(
                 "acquired": [],
                 "status": "no_caller_found" if not ordered_callers else "satisfied_in_static",
             }
-            added_any = False
-            for clr in ordered_callers[:3]:
-                # Window around the actual call site inside the caller function (look back 40 lines for pre-call validation)
+            for idx_clr, clr in enumerate(ordered_callers[:3]):
                 c_lo = max(clr["start_line"], clr["line"] - 40)
                 c_hi = min(clr["end_line"], clr["line"] + 22)
-                rem_after, ent = _append_bounded_slice(
-                    sbundle, repo_index, clr["file"], c_lo, c_hi,
-                    role="obligation_caller_precondition",
-                    obligation_tag=f"caller_of:{fn_name}",
-                    remaining_lines=remaining,
-                    max_chunk_lines=64,
-                )
-                if ent is not None:
-                    remaining = rem_after
-                    added_any = True
-                    sp = f"{ent['path']}:{ent['start_line']}-{ent['end_line']}"
-                    ob_rec["acquired"].append(sp)
-                    acquired_spans.append(sp)
-                    if len(ob_rec["acquired"]) >= 2:
-                        break
-            if added_any:
-                ob_rec["status"] = "resolved_cross_scope"
-            obligations.append(ob_rec)
+                is_cross = clr["file"] != rel
+                global_knapsack_requests.append({
+                    "group": "caller_precond",
+                    "utility": (9.4 if is_cross else 7.8) - 0.3 * idx_clr,
+                    "rel": clr["file"],
+                    "lo": c_lo,
+                    "hi": c_hi,
+                    "role": "obligation_caller_precondition",
+                    "tag": f"caller_of:{fn_name}",
+                    "max_chunk": 64,
+                    "protected_line": clr["line"],
+                    "ob_rec": ob_caller,
+                })
 
         # Obligation 2: Sibling Trait/Impl Contract Gap (for stub / no-op / FIXME / partial-unsupported claims)
         if rel and any(cue in claim_low for cue in _STUB_CONTRACT_CUES):
-            ob_rec = {
+            ob_sibling = {
                 "obligation": "s1_sibling_contract",
                 "target_file": rel,
                 "acquired": [],
@@ -761,14 +1086,13 @@ def build_obligation_gap_slice(
             }
             impl_type = enclosing_fn.get("impl_type", "") if enclosing_fn else ""
             impl_trait = enclosing_fn.get("impl_trait", "") if enclosing_fn else ""
-            # If location is outside a fn (e.g., struct/FIXME comment like shared.rs:67), find dominant impl type in same file
             if not impl_type and rel.endswith(".rs"):
                 file_impl_types = [fn.get("impl_type", "") for fn in repo_index.file_functions.get(rel, []) if fn.get("impl_type")]
                 if file_impl_types:
                     impl_type = Counter(file_impl_types).most_common(1)[0][0]
             claim_toks = set(_extract_identifiers(claim_text))
             sib_candidates = list(repo_index.impl_methods.get((rel, impl_type), [])) if impl_type else list(repo_index.file_functions.get(rel, []))
-            # Rank sibling methods by relevance to claim tokens + core lifecycle/ops methods (unmap/populate/fault/read/write/poll)
+
             def _sib_score(fn: dict[str, Any]) -> tuple[int, int]:
                 nm = fn["name"].lower()
                 if enclosing_fn and nm == enclosing_fn["name"].lower() and fn["start_line"] == enclosing_fn["start_line"]:
@@ -781,48 +1105,39 @@ def build_obligation_gap_slice(
                 return (score, -abs(fn["start_line"] - lo))
 
             sib_candidates.sort(key=_sib_score, reverse=True)
-            added_sib = False
-            for sib in sib_candidates[:4]:
+            for idx_s, sib in enumerate(sib_candidates[:4]):
                 if _sib_score(sib)[0] < 0:
                     continue
-                rem_after, ent = _append_bounded_slice(
-                    sbundle, repo_index, rel, sib["start_line"], sib["end_line"],
-                    role="obligation_sibling_impl",
-                    obligation_tag=f"sibling_method:{sib['name']}",
-                    remaining_lines=remaining,
-                    max_chunk_lines=45,
-                )
-                if ent is not None:
-                    remaining = rem_after
-                    added_sib = True
-                    sp = f"{ent['path']}:{ent['start_line']}-{ent['end_line']}"
-                    ob_rec["acquired"].append(sp)
-                    acquired_spans.append(sp)
-                    if len(ob_rec["acquired"]) >= 2:
-                        break
+                global_knapsack_requests.append({
+                    "group": "sibling_impl",
+                    "utility": 8.4 - 0.3 * idx_s,
+                    "rel": rel,
+                    "lo": sib["start_line"],
+                    "hi": sib["end_line"],
+                    "role": "obligation_sibling_impl",
+                    "tag": f"sibling_method:{sib['name']}",
+                    "max_chunk": 45,
+                    "protected_line": sib["start_line"],
+                    "ob_rec": ob_sibling,
+                })
             if impl_trait and impl_trait in repo_index.traits:
                 tr = repo_index.traits[impl_trait][0]
-                rem_after, ent = _append_bounded_slice(
-                    sbundle, repo_index, tr["file"], tr["start_line"], tr["end_line"],
-                    role="obligation_trait_contract",
-                    obligation_tag=f"trait:{impl_trait}",
-                    remaining_lines=remaining,
-                    max_chunk_lines=40,
-                )
-                if ent is not None:
-                    remaining = rem_after
-                    added_sib = True
-                    sp = f"{ent['path']}:{ent['start_line']}-{ent['end_line']}"
-                    ob_rec["acquired"].append(sp)
-                    acquired_spans.append(sp)
-            if added_sib:
-                ob_rec["status"] = "resolved_sibling_or_trait"
-            obligations.append(ob_rec)
+                global_knapsack_requests.append({
+                    "group": "trait_contract",
+                    "utility": 8.6,
+                    "rel": tr["file"],
+                    "lo": tr["start_line"],
+                    "hi": tr["end_line"],
+                    "role": "obligation_trait_contract",
+                    "tag": f"trait:{impl_trait}",
+                    "max_chunk": 40,
+                    "protected_line": tr["start_line"],
+                    "ob_rec": ob_sibling,
+                })
 
-        # Obligation 3: Callee-Delegation Gap (whole-repo callees called in primary span or named in claim)
+        # Obligation 3 + 3b (v4): Typed-Receiver Resolution, General Thin-Wrapper Trait Unfolding & Sibling State Mutators
         span_lines = repo_index.files.get(rel, [])[max(0, lo - 1) : hi] if rel in repo_index.files else []
         span_text = "\n".join(span_lines)
-        called_names: list[str] = []
         for m in _CALL_TOKEN_RE.finditer(span_text + "\n" + claim_text):
             nm = m.group(1)
             if nm in _C_KEYWORDS or nm in _IDENT_STOPWORDS or nm in _COMMON_METHOD_NAMES:
@@ -831,7 +1146,6 @@ def build_obligation_gap_slice(
                 continue
             if nm not in called_names and nm in repo_index.definitions:
                 called_names.append(nm)
-        # Prioritize callees explicitly mentioned in claim_text or defined in OTHER files
         called_names.sort(
             key=lambda nm: (
                 1 if nm in claim_text else 0,
@@ -840,40 +1154,306 @@ def build_obligation_gap_slice(
             ),
             reverse=True,
         )
+
+        enc_impl_type = enclosing_fn.get("impl_type", "") if enclosing_fn else ""
+        claim_idents = set(_extract_identifiers(claim_text))
+        ob_typed = {
+            "obligation": "s123_typed_receiver_and_mutator",
+            "resolved_targets": [],
+            "ambiguous_candidates": [],
+            "acquired": [],
+            "status": "none_needed",
+        }
+        seen_typed_defs: set[tuple[str, int]] = set()
+
+        def _is_vendor_path(fp: str) -> bool:
+            return any(seg in {"vendor", "third_party"} for seg in fp.split("/"))
+
+        def _enqueue_thin_wrapper_hops(
+            base_def: dict[str, Any],
+            hop_depth: int = 0,
+            *,
+            root_in_claim: bool = False,
+        ) -> None:
+            """General bounded (<=2-hop) thin-wrapper & extern_trait proxy unfolding (zero repo-specific hardcoding)."""
+            if hop_depth >= 2:
+                return
+            span_len = int(base_def["end_line"]) - int(base_def["start_line"]) + 1
+            if span_len > 14:
+                return
+            bf = base_def["file"]
+            flines = repo_index.files.get(bf, [])
+            body = "\n".join(flines[max(0, int(base_def["start_line"]) - 1) : min(len(flines), int(base_def["end_line"]))])
+            if not body:
+                return
+
+            # (1) Follow `ProxyType::new().method(...)` or `Trait::method(...)` via `extern_trait_aliases` / `qual_definitions`.
+            for pm in _TRAIT_PROXY_CALL_RE.finditer(body):
+                proxy_ty, pmeth = pm.group(1), pm.group(2)
+                resolved_trait = repo_index.extern_trait_aliases.get(proxy_ty, proxy_ty)
+                qdefs = [
+                    qd for qd in repo_index.qual_definitions.get(f"{resolved_trait}::{pmeth}", [])
+                    if qd["kind"] == "fn" and not (qd["file"] == bf and qd["start_line"] == base_def["start_line"])
+                ]
+                # Prefer concrete non-vendor kernel workspace implementations over generic crate stubs.
+                qdefs.sort(key=lambda d: (1 if _is_vendor_path(d["file"]) else 0, 0 if d["file"] != rel else 1, d["file"], d["start_line"]))
+                for qd in qdefs[:1]:
+                    kq = (qd["file"], qd["start_line"])
+                    if kq not in seen_typed_defs:
+                        seen_typed_defs.add(kq)
+                        assert ob_typed is not None
+                        ob_typed["resolved_targets"].append(f"{resolved_trait}::{pmeth}@{qd['file']}:{qd['start_line']}")
+                        global_knapsack_requests.append({
+                            "group": "typed_deleg",
+                            "utility": (18.0 if root_in_claim else 6.4) - 0.3 * hop_depth,
+                            "rel": qd["file"],
+                            "lo": qd["start_line"],
+                            "hi": qd["end_line"],
+                            "role": "obligation_typed_receiver_delegation",
+                            "tag": f"trait_backend:{resolved_trait}::{pmeth}",
+                            "max_chunk": 44,
+                            "protected_line": qd["start_line"],
+                            "ob_rec": ob_typed,
+                        })
+                        _enqueue_thin_wrapper_hops(qd, hop_depth + 1, root_in_claim=root_in_claim)
+
+            # (2) Follow direct non-common delegated function calls inside the thin wrapper (e.g., wrapper -> slice helper).
+            for cm in _CALL_TOKEN_RE.finditer(body):
+                cnm = cm.group(1)
+                if cnm in _C_KEYWORDS or cnm in _IDENT_STOPWORDS or cnm in _COMMON_METHOD_NAMES or cnm == base_def["name"]:
+                    continue
+                cdefs = [
+                    cd for cd in repo_index.definitions.get(cnm, [])
+                    if cd["kind"] == "fn" and not (cd["file"] == bf and cd["start_line"] == base_def["start_line"])
+                ]
+                if not cdefs:
+                    continue
+                cdefs.sort(key=lambda d: (0 if d["file"] == bf else 1, 0 if any(d["file"].startswith(p + "/") for p in repo_index.patched_local_crate_dirs) else 1, d["file"], d["start_line"]))
+                cd = cdefs[0]
+                kc = (cd["file"], cd["start_line"])
+                if kc not in seen_typed_defs:
+                    seen_typed_defs.add(kc)
+                    assert ob_typed is not None
+                    ob_typed["resolved_targets"].append(f"{base_def['name']}->{cnm}@{cd['file']}:{cd['start_line']}")
+                    global_knapsack_requests.append({
+                        "group": "typed_deleg",
+                        "utility": (17.0 if root_in_claim else 6.0) - 0.3 * hop_depth,
+                        "rel": cd["file"],
+                        "lo": cd["start_line"],
+                        "hi": cd["end_line"],
+                        "role": "obligation_typed_receiver_delegation",
+                        "tag": f"wrapper_hop:{cnm}",
+                        "max_chunk": 40,
+                        "protected_line": cd["start_line"],
+                        "ob_rec": ob_typed,
+                    })
+                    _enqueue_thin_wrapper_hops(cd, hop_depth + 1, root_in_claim=root_in_claim)
+
+        # (a) Qualified `Type::method(...)` & `crate::Type::method` references across ALL classes (S1/S2/S3!)
+        for qm in _RUST_QUAL_CALL_RE.finditer(span_text + "\n" + claim_text):
+            qtype, qmeth = qm.group(1), qm.group(2)
+            resolved_qtype = repo_index.extern_trait_aliases.get(qtype, qtype)
+            qkey = f"{resolved_qtype}::{qmeth}"
+            qdefs = [d for d in repo_index.qual_definitions.get(qkey, []) if d["file"] != rel and d["kind"] == "fn"]
+            if not qdefs and qmeth in _TYPED_DELEGATION_VERBS:
+                qdefs = [
+                    d for d in repo_index.definitions.get(qmeth, [])
+                    if d["kind"] == "fn" and d["file"] != rel
+                    and (d.get("impl_type") == resolved_qtype or resolved_qtype.lower() in d["file"].lower())
+                ]
+            in_claim = (qtype in claim_idents) or (qmeth in claim_idents) or (f"{qtype}::{qmeth}" in claim_text)
+            for d in qdefs[:2]:
+                k_d = (d["file"], d["start_line"])
+                if k_d not in seen_typed_defs:
+                    seen_typed_defs.add(k_d)
+                    ob_typed["resolved_targets"].append(f"{qkey}@{d['file']}:{d['start_line']}")
+                    global_knapsack_requests.append({
+                        "group": "typed_deleg",
+                        "utility": 17.5 if in_claim else 6.8,
+                        "rel": d["file"],
+                        "lo": d["start_line"],
+                        "hi": d["end_line"],
+                        "role": "obligation_typed_receiver_delegation",
+                        "tag": f"typed_callee:{qkey}",
+                        "max_chunk": 48,
+                        "protected_line": d["start_line"],
+                        "ob_rec": ob_typed,
+                    })
+                    _enqueue_thin_wrapper_hops(d, 0, root_in_claim=in_claim)
+
+        # (b) Struct-field & extension-method receiver calls (`self.inner.write(...)`, `ptr.ext_method(...)`)
+        for fm_call in _RUST_FIELD_CALL_RE.finditer(span_text + "\n" + claim_text):
+            recv_fld, meth = fm_call.group(1), fm_call.group(2)
+            if meth not in _TYPED_DELEGATION_VERBS and meth in _COMMON_METHOD_NAMES:
+                continue
+            cand_types: list[str] = []
+            if enc_impl_type and (enc_impl_type, recv_fld) in repo_index.struct_field_types:
+                cand_types.append(repo_index.struct_field_types[(enc_impl_type, recv_fld)])
+            for ft in sorted(repo_index.field_name_to_types.get(recv_fld, set())):
+                if ft not in cand_types:
+                    cand_types.append(ft)
+            matched_defs: list[dict[str, Any]] = []
+            for ty in cand_types:
+                short_ty = ty.split("::")[-1]
+                crate_hint = ty.split("::")[0].replace("_", "-") if "::" in ty else ""
+                for d in repo_index.qual_definitions.get(f"{short_ty}::{meth}", []):
+                    if d["file"] != rel and d["kind"] == "fn":
+                        if not crate_hint or crate_hint in d["file"].replace("_", "-"):
+                            matched_defs.append(d)
+                if not matched_defs and crate_hint:
+                    for d in repo_index.definitions.get(meth, []):
+                        if d["file"] != rel and d["kind"] == "fn" and crate_hint in d["file"].replace("_", "-"):
+                            matched_defs.append(d)
+            has_typed_match = bool(matched_defs)
+            # General fallback for non-common extension trait methods defined in active crates / cross-file workspace.
+            # Restrict untyped fallback on `self.<meth>` unless `<meth>` is explicitly cited in the claim!
+            if not matched_defs and meth not in _COMMON_METHOD_NAMES and (recv_fld != "self" or meth in claim_idents):
+                matched_defs = [d for d in repo_index.definitions.get(meth, []) if d["file"] != rel and d["kind"] == "fn"]
+            if len(matched_defs) > 3:
+                ob_typed["ambiguous_candidates"].append({
+                    "call": f"{recv_fld}.{meth}",
+                    "candidate_count": len(matched_defs),
+                    "top": [f"{d['file']}:{d['start_line']}" for d in matched_defs[:4]],
+                })
+            matched_defs.sort(key=lambda d: (0 if any(d["file"].startswith(p + "/") for p in repo_index.patched_local_crate_dirs) else 1, d["file"], d["start_line"]))
+            in_claim = (
+                (f"{recv_fld}.{meth}" in claim_text)
+                or (meth in claim_idents and (recv_fld in claim_idents or meth not in _COMMON_METHOD_NAMES))
+            )
+            for d in matched_defs[:2]:
+                k_d = (d["file"], d["start_line"])
+                if k_d not in seen_typed_defs:
+                    seen_typed_defs.add(k_d)
+                    ob_typed["resolved_targets"].append(f"{recv_fld}.{meth}@{d['file']}:{d['start_line']}")
+                    global_knapsack_requests.append({
+                        "group": "typed_deleg",
+                        "utility": 19.0 if in_claim else (9.2 if has_typed_match else 6.0),
+                        "rel": d["file"],
+                        "lo": d["start_line"],
+                        "hi": d["end_line"],
+                        "role": "obligation_typed_receiver_delegation",
+                        "tag": f"field_callee:{recv_fld}.{meth}",
+                        "max_chunk": 50,
+                        "protected_line": d["start_line"],
+                        "ob_rec": ob_typed,
+                    })
+                    _enqueue_thin_wrapper_hops(d, 0, root_in_claim=in_claim)
+
+        # (c) Paired sibling state mutators on the same `impl_type` (e.g., `File::write` <-> `File::set_status_flags`)
+        if enc_impl_type and rel and any(k in claim_low for k in ("flag", "append", "nonblock", "mode", "status", "标志", "追加", "非阻塞", "状态")):
+            for sib in repo_index.impl_methods.get((rel, enc_impl_type), []):
+                if enclosing_fn and sib["start_line"] == enclosing_fn["start_line"]:
+                    continue
+                if any(k in sib["name"].lower() for k in ("flag", "status", "set_", "mode", "append", "nonblock")):
+                    k_s = (rel, sib["start_line"])
+                    if k_s not in seen_typed_defs:
+                        seen_typed_defs.add(k_s)
+                        global_knapsack_requests.append({
+                            "group": "sibling_mutator",
+                            "utility": 16.0,
+                            "rel": rel,
+                            "lo": sib["start_line"],
+                            "hi": sib["end_line"],
+                            "role": "obligation_sibling_state_mutator",
+                            "tag": f"sibling_mutator:{enc_impl_type}::{sib['name']}",
+                            "max_chunk": 36,
+                            "protected_line": sib["start_line"],
+                            "ob_rec": ob_typed,
+                        })
+
+        # (d) Standard non-common callees (also participating in thin-wrapper 2-hop unfolding!)
+        ob_cal = {
+            "obligation": "s1_callee_delegation",
+            "target_callees": called_names[:5],
+            "acquired": [],
+            "status": "satisfied_in_static",
+        }
         if called_names and (any(cue in claim_low for cue in _CALLEE_DELEG_CUES) or remaining > 50):
-            ob_rec = {
-                "obligation": "s1_callee_delegation",
-                "target_callees": called_names[:5],
-                "acquired": [],
-                "status": "satisfied_in_static",
-            }
-            added_cal = False
-            for nm in called_names[:4]:
+            for idx_c, nm in enumerate(called_names[:4]):
                 defs = [d for d in repo_index.definitions[nm] if d["kind"] == "fn"]
                 if not defs:
                     continue
-                # Prefer cross-file definition first
-                defs.sort(key=lambda d: (0 if d["file"] != rel else 1, d["file"]))
+                defs.sort(key=lambda d: (0 if d["file"] != rel else 1, 0 if any(d["file"].startswith(p + "/") for p in repo_index.patched_local_crate_dirs) else 1, d["file"], d["start_line"]))
                 d = defs[0]
-                rem_after, ent = _append_bounded_slice(
-                    sbundle, repo_index, d["file"], d["start_line"], d["end_line"],
-                    role="obligation_callee_def",
-                    obligation_tag=f"callee_def:{nm}",
-                    remaining_lines=remaining,
-                    max_chunk_lines=50,
-                )
-                if ent is not None:
-                    remaining = rem_after
-                    added_cal = True
-                    sp = f"{ent['path']}:{ent['start_line']}-{ent['end_line']}"
-                    ob_rec["acquired"].append(sp)
-                    acquired_spans.append(sp)
-                    if len(ob_rec["acquired"]) >= 2:
-                        break
-            if added_cal:
-                ob_rec["status"] = "resolved_cross_scope"
-            obligations.append(ob_rec)
+                if (d["file"], d["start_line"]) in seen_typed_defs:
+                    continue
+                seen_typed_defs.add((d["file"], d["start_line"]))
+                in_claim = nm in claim_idents
+                global_knapsack_requests.append({
+                    "group": "callee_def",
+                    "utility": (16.5 if in_claim else 6.5) - 0.4 * idx_c,
+                    "rel": d["file"],
+                    "lo": d["start_line"],
+                    "hi": d["end_line"],
+                    "role": "obligation_callee_def",
+                    "tag": f"callee_def:{nm}",
+                    "max_chunk": 50,
+                    "protected_line": d["start_line"],
+                    "ob_rec": ob_cal,
+                })
+                _enqueue_thin_wrapper_hops(d, 0, root_in_claim=in_claim)
 
+    # Global Utility-Density Knapsack Packing across ALL Obligation Groups (0, 1, 2, 3)!
+    _GROUP_CAPS = {
+        "s1_witness": 8,
+        "caller_precond": 2,
+        "sibling_impl": 2,
+        "trait_contract": 1,
+        "typed_deleg": 5,
+        "sibling_mutator": 2,
+        "callee_def": 2,
+    }
+    group_counts: Counter[str] = Counter()
+    global_knapsack_requests.sort(
+        key=lambda r: (
+            -(r["utility"] / max(20, min(r["max_chunk"], max(1, r["hi"] - r["lo"] + 1)))),
+            -r["utility"],
+            r["rel"],
+            r["lo"],
+        )
+    )
+    for req in global_knapsack_requests:
+        if remaining <= 12:
+            break
+        grp = str(req["group"])
+        if group_counts[grp] >= _GROUP_CAPS.get(grp, 4):
+            continue
+        rem_after, ent = _append_bounded_slice(
+            sbundle, repo_index, req["rel"], req["lo"], req["hi"],
+            role=req["role"],
+            obligation_tag=req["tag"],
+            remaining_lines=remaining,
+            max_chunk_lines=req["max_chunk"],
+            protected_line=req.get("protected_line"),
+        )
+        if ent is not None:
+            remaining = rem_after
+            sp = f"{ent['path']}:{ent['start_line']}-{ent['end_line']}"
+            req["ob_rec"]["acquired"].append(sp)
+            acquired_spans.append(sp)
+            group_counts[grp] += 1
+
+    if ob_s1ev is not None:
+        if ob_s1ev["acquired"]:
+            ob_s1ev["status"] = "preserved_from_stage1_multiview"
+        obligations.append(ob_s1ev)
+    if ob_caller is not None:
+        if ob_caller["acquired"]:
+            ob_caller["status"] = "resolved_cross_scope"
+        obligations.append(ob_caller)
+    if ob_sibling is not None:
+        if ob_sibling["acquired"]:
+            ob_sibling["status"] = "resolved_sibling_or_trait"
+        obligations.append(ob_sibling)
+    if ob_typed is not None and (ob_typed["acquired"] or ob_typed["ambiguous_candidates"]):
+        ob_typed["status"] = "resolved_typed_delegation" if ob_typed["acquired"] else "ambiguous_candidate_set"
+        obligations.append(ob_typed)
+    if ob_cal is not None and called_names:
+        if ob_cal["acquired"]:
+            ob_cal["status"] = "resolved_cross_scope"
+        obligations.append(ob_cal)
+
+    if cls in ("S1", "S2", "S3"):
         # Obligation 4 (GapVerify v2): 2-Hop Paired-Lifecycle Sibling -> Cross-File Callee Resolution
         # Solves cases like `slab_alloc` (citing alloc site) claiming mismatch with release path (`slab_free` -> `pmem_free_pages`)!
         if rel:
@@ -958,10 +1538,11 @@ def build_obligation_gap_slice(
                 "status": "none_needed",
             }
             added_g5 = False
-            # (a) Global ALL_CAPS static tables referenced in span/claim (2..18 repo occurrences)
+            # (a) Global ALL_CAPS static tables referenced in span, claim, OR already-acquired compact cross-file callee slices
             _COMMON_CONST_PREFIXES = ("O_", "AT_", "S_I", "MAP_", "PROT_", "EINVAL", "ENOENT", "EPERM", "EBADF", "ENOSYS", "TIOC", "TC", "F_", "SEEK_", "CLOCK_")
+            callee_slice_text = _collect_cross_file_callee_slice_text(sbundle, repo_index, rel)
             cand_globals: list[str] = []
-            for gm in re.finditer(r"\b([A-Z][A-Z0-9_]{4,})\b", span_text + "\n" + claim_text):
+            for gm in re.finditer(r"\b([A-Z][A-Z0-9_]{4,})\b", span_text + "\n" + claim_text + "\n" + callee_slice_text):
                 gnm = gm.group(1)
                 if gnm.startswith(_COMMON_CONST_PREFIXES) or gnm in cand_globals:
                     continue
@@ -973,8 +1554,15 @@ def build_obligation_gap_slice(
                 ghits = repo_index.search_text(rf"\b{re.escape(gnm)}\b", limit=20).get("hits") or []
                 if not (2 <= len(ghits) <= 18):
                     continue
-                # Prefer hits in OTHER files first, then hits outside `[lo-10, hi+10]` in same file
-                ghits.sort(key=lambda h: (0 if h["path"] != rel else 1, h["path"], h["line"]))
+                # Prioritize function-body consumers (not bare static decls) and cross-file consumers first!
+                ghits.sort(
+                    key=lambda h: (
+                        0 if repo_index.find_enclosing_function(h["path"], h["line"], h["line"]) is not None else 1,
+                        0 if h["path"] != rel else 1,
+                        h["path"],
+                        h["line"],
+                    )
+                )
                 for gh in ghits:
                     if gh["path"] == rel and (lo - 10) <= gh["line"] <= (hi + 10):
                         continue
@@ -1254,14 +1842,168 @@ def build_obligation_gap_slice(
     sbundle["whole_repo_census_certificate"] = census_notes
 
     _rerender_slice_bundle(repo_root, sbundle)
+    # Audit exact FULL-CONTAINMENT survival of Stage-1 witness spans in final rendered bundle slices.
+    survived_witnesses: list[str] = []
+    dropped_witnesses: list[str] = []
+    for sp_raw in witness_spans_valid:
+        psp = parse_span(sp_raw)
+        if psp and any(
+            sl.get("path") == psp[0] and int(sl["start_line"]) <= psp[1] and psp[2] <= int(sl["end_line"])
+            for sl in (sbundle.get("slices") or [])
+        ):
+            survived_witnesses.append(sp_raw)
+        else:
+            dropped_witnesses.append(sp_raw)
+
     sbundle["obligation_trace"] = {
         "obligations": obligations,
         "acquired_cross_scope_spans": acquired_spans,
         "census_notes_count": len(census_notes),
         "extra_lines_budget": extra_budget_lines,
         "extra_lines_used": extra_budget_lines - remaining,
+        "witness_spans_survival": {
+            "total_valid": len(witness_spans_valid),
+            "already_covered": len(witness_spans_already_covered),
+            "survived_in_bundle": survived_witnesses,
+            "dropped_unfit": dropped_witnesses,
+        },
     }
     return sbundle
+
+
+def _classify_container_ref_role(
+    win_lines: list[str],
+    line_txt: str,
+    container_tok: str = "",
+) -> str:
+    """Classify a global container/table reference into def-use roles: write/remove/read/rmw/decl/other.
+
+    Restricts operator attribution strictly to lines referencing `container_tok` directly (or
+    chained method continuations / a local lock-guard variable bound from `container_tok`),
+    preventing nearby operations on an unrelated container from triggering a spurious `rmw`.
+    """
+    stripped = line_txt.strip()
+    if stripped.startswith(("static ", "pub static ", "pub(crate) static ", "lazy_static!", "use ", "pub use ")):
+        return "decl_or_import"
+
+    # Extract any local guard/ref variable bound from `container_tok` on `line_txt` (e.g. `let mut tbl = TOK.lock();`)
+    bound_vars: set[str] = set()
+    if container_tok:
+        bm = re.search(rf"\blet\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]+)?=\s*.*\b{re.escape(container_tok)}\b", line_txt)
+        if bm:
+            bound_vars.add(bm.group(1))
+        tok_pat = re.compile(
+            r"\b(" + "|".join(re.escape(t) for t in ([container_tok] + sorted(bound_vars))) + r")\b"
+        )
+        scoped_lines: list[str] = []
+        in_chain = False
+        for wl in win_lines:
+            ws = wl.strip()
+            if tok_pat.search(wl):
+                scoped_lines.append(wl)
+                in_chain = not ws.endswith(";")
+            elif in_chain and (ws.startswith(".") or ws.startswith(")") or ws.startswith("?")):
+                scoped_lines.append(wl)
+                if ws.endswith(";"):
+                    in_chain = False
+            else:
+                in_chain = False
+        scoped_blob = "\n".join(scoped_lines) if scoped_lines else line_txt
+    else:
+        scoped_blob = "\n".join(win_lines)
+
+    has_rem = any(k in scoped_blob for k in (".remove(", ".free(", ".dealloc(", ".pop(", ".clear(", ".take(", "unregister_", "remove_"))
+    has_wrt = any(k in scoped_blob for k in (".insert(", ".push(", ".push_back(", ".add(", ".alloc(", "register_"))
+    has_rd = any(k in scoped_blob for k in (".get(", ".get_mut(", ".contains_key(", ".contains(", ".iter(", ".values(", ".find(", "lookup"))
+    if ".entry(" in scoped_blob or (has_rd and (has_wrt or has_rem)):
+        return "rmw"
+    if has_rem:
+        return "remove"
+    if has_wrt:
+        return "write"
+    if has_rd:
+        return "read"
+    return "unclassified"
+
+
+_KNOWN_ENTRY_PREFIXES = ("sys_", "handle_", "trap", "irq", "interrupt", "exception", "kernel_main", "rust_main", "main", "start", "init_", "_start", "tx_", "_tx_", "xQueue", "vQueue", "xTask", "vTask")
+
+
+def _compute_scoped_reachability_census(
+    repo_index: FrozenRepoIndex,
+    rel: str,
+    enclosing_fn: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Compute scoped call-graph & address-taken reference status for `enclosing_fn`.
+
+    Strictly distinguishes:
+      - `observed_reference`: >=1 direct caller or address-taken/vtable symbol reference observed
+        in indexed sources (note: a static reference alone does not prove dynamic reachability
+        from a live entry point).
+      - `entry_or_trait_root`: Trait method, `extern`/`#[no_mangle]`, or known kernel entry prefix.
+      - `no_observed_reference_in_indexed_sources`: 0 observed direct callers and 0 observed non-call
+        symbol references across indexed C/Rust files (explicitly excluding assembly/linker scripts).
+    """
+    if not enclosing_fn or not rel:
+        return None
+    fn_name = str(enclosing_fn.get("name") or "")
+    if not fn_name or len(fn_name) < 3:
+        return None
+    if enclosing_fn.get("impl_trait"):
+        return {"symbol": fn_name, "status": "entry_or_trait_root", "reason": f"impl_trait:{enclosing_fn['impl_trait']}"}
+    low = fn_name.lower()
+    if low.startswith(_KNOWN_ENTRY_PREFIXES):
+        return {"symbol": fn_name, "status": "entry_or_trait_root", "reason": "known_entry_prefix"}
+
+    flines = repo_index.files.get(rel, [])
+    hdr_lo = max(0, int(enclosing_fn["start_line"]) - 3)
+    hdr_hi = min(len(flines), int(enclosing_fn["start_line"]) + 1)
+    hdr_blob = "\n".join(flines[hdr_lo:hdr_hi])
+    if any(k in hdr_blob for k in ("#[no_mangle]", 'extern "C"', "#[export_name", "__attribute__((used))", "__section__")):
+        return {"symbol": fn_name, "status": "entry_or_trait_root", "reason": "exported_or_linker_attribute"}
+
+    direct_callers = [
+        c for c in repo_index.callers.get(fn_name, [])
+        if not (c["file"] == rel and int(enclosing_fn["start_line"]) <= c["line"] <= int(enclosing_fn["end_line"]))
+    ]
+    indirect_refs = [
+        r for r in repo_index.address_taken_refs.get(fn_name, [])
+        if not (r["file"] == rel and int(enclosing_fn["start_line"]) <= r["line"] <= int(enclosing_fn["end_line"]))
+    ]
+    if direct_callers or indirect_refs:
+        return {
+            "symbol": fn_name,
+            "status": "observed_reference",
+            "direct_caller_count": len(direct_callers),
+            "indirect_ref_count": len(indirect_refs),
+            "sample_callers": [f"{c['file']}:{c['line']}({c['caller_fn'] or 'top'})" for c in direct_callers[:4]],
+            "sample_indirect_refs": [f"{r['file']}:{r['line']}({r['enclosing_fn'] or 'top'})" for r in indirect_refs[:4]],
+        }
+    return {
+        "symbol": fn_name,
+        "status": "no_observed_reference_in_indexed_sources",
+        "direct_caller_count": 0,
+        "indirect_ref_count": 0,
+        "scope_note": "已索引 C/Rust 源码范围内 0 次直接调用与 0 次函数指针/符号引用（不含未索引汇编/链接脚本入口）",
+    }
+
+
+def _collect_cross_file_callee_slice_text(
+    sbundle: dict[str, Any],
+    repo_index: FrozenRepoIndex,
+    primary_rel: str,
+) -> str:
+    """Collect source text of compact cross-file callee slices already present in `sbundle`."""
+    chunks: list[str] = []
+    for sl in sbundle.get("slices") or []:
+        fpath = str(sl.get("path") or "")
+        if not fpath or fpath == primary_rel or fpath not in repo_index.files:
+            continue
+        slo, shi = int(sl["start_line"]), int(sl["end_line"])
+        if shi - slo + 1 > 35:
+            continue
+        chunks.append("\n".join(repo_index.files[fpath][max(0, slo - 1) : shi]))
+    return "\n".join(chunks)
 
 
 def _build_whole_repo_census_and_registration_slices(
@@ -1274,40 +2016,73 @@ def _build_whole_repo_census_and_registration_slices(
     span_text: str,
     remaining: int,
 ) -> tuple[list[str], int, list[str]]:
-    """Compute exact whole-repo occurrence/Drop/absence certificates so universal-absence claims are verifiable."""
+    """Compute exact scoped def-use typestate, Drop, and reachability census certificates."""
     notes: list[str] = []
     acquired: list[str] = []
     claim_blob = " ".join(str(candidate.get(k) or "") for k in ("title", "description", "doubt_note"))
-    combined = span_text + "\n" + claim_blob
+    callee_slice_blob = _collect_cross_file_callee_slice_text(sbundle, repo_index, rel)
+    combined = span_text + "\n" + claim_blob + ("\n" + callee_slice_blob if callee_slice_blob else "")
 
-    # 1. ALL_CAPS globals, signals, and permission constants mentioned in span or claim
+    # 0. Scoped Call-Graph & Address-Taken Reachability Census for enclosing_fn (prevents dead-code FPs like l2b-029!)
+    enclosing_fn = repo_index.find_enclosing_function(rel, lo, hi) if rel else None
+    reach = _compute_scoped_reachability_census(repo_index, rel, enclosing_fn)
+    if reach is not None:
+        sbundle["enclosing_reachability_census"] = reach
+        if reach["status"] == "no_observed_reference_in_indexed_sources":
+            notes.append(
+                f"全仓可达性普查 `{reach['symbol']}`（范围=已索引 C/Rust 源码，不含汇编/链接脚本）："
+                f"直接调用 = `0` 次，函数指针/符号引用 = `0` 次（status=no_observed_reference_in_indexed_sources；"
+                f"若主张该未接线函数会触发运行时崩溃/越权，请优先核实其是否属不可达死代码）。"
+            )
+
+    # 1. ALL_CAPS globals, signals, and permission constants with Def-Use Read/Write/Remove/RMW partitioning!
     _SKIP_CAPS = {"NULL", "TRUE", "FALSE", "NONE", "SOME", "UTF8", "POSIX", "LINUX", "TODO", "FIXME", "EINVAL", "ENOENT", "EPERM", "EBADF", "ENOSYS", "EIO"}
     caps_seen: list[str] = []
     for m in re.finditer(r"\b([A-Z][A-Z0-9_]{3,})\b", combined):
         tok = m.group(1)
         if tok in _SKIP_CAPS or tok in caps_seen:
             continue
-        # Prioritize tokens mentioned in claim_blob or static tables
         if tok in claim_blob or "TABLE" in tok or "STATE" in tok or "NODES" in tok or "FLAGS" in tok or tok.startswith("SIG"):
             caps_seen.append(tok)
     for tok in caps_seen[:5]:
-        res = repo_index.search_text(rf"\b{re.escape(tok)}\b", limit=22)
+        res = repo_index.search_text(rf"\b{re.escape(tok)}\b", limit=24)
         tot = int(res.get("total_hits") or 0)
         hits = res.get("hits") or []
+        is_container_like = any(k in tok for k in ("TABLE", "STATE", "NODES", "FLAGS", "REGISTRY", "MAP", "CACHE", "LIST", "POOL"))
         if tot == 0:
-            notes.append(f"全仓符号普查 `{tok}`：全仓出现 `0` 次（不存在任何定义或发送/检查路径）。")
-        elif tot <= 16:
-            locs = ", ".join(f"{h['path']}:{h['line']}" for h in hits[:8])
-            win_blobs = [
-                "\n".join(repo_index.files[h["path"]][max(0, h["line"] - 2) : min(len(repo_index.files[h["path"]]), h["line"] + 12)])
-                for h in hits if h["path"] in repo_index.files
-            ]
-            has_remove = any(
-                any(rm in wb for rm in (".remove(", ".free(", ".dealloc(", ".pop(", ".clear(", ".take(", "remove_"))
-                for wb in win_blobs
-            )
-            rm_note = f"；含移除/释放调用={'是' if has_remove else '否(0次)'}" if ("TABLE" in tok or "STATE" in tok or "NODES" in tok or "FLAGS" in tok) else ""
-            notes.append(f"全仓符号普查 `{tok}`：全仓共出现 `{tot}` 次（位置：{locs}{'...' if tot > 8 else ''}{rm_note}）。")
+            notes.append(f"全仓符号普查 `{tok}`（范围=已索引源码）：出现 `0` 次（不存在任何定义或发送/检查路径）。")
+        elif tot <= 20:
+            if is_container_like:
+                by_role: dict[str, list[str]] = defaultdict(list)
+                for h in hits:
+                    fpath = h["path"]
+                    if fpath not in repo_index.files:
+                        continue
+                    flines = repo_index.files[fpath]
+                    ln0 = h["line"]
+                    fn_h = repo_index.find_enclosing_function(fpath, ln0, ln0)
+                    fn_lbl = fn_h["name"] if fn_h else "top"
+                    win_lo = max(fn_h["start_line"] - 1 if fn_h else 0, ln0 - 1)
+                    win_hi = min(len(flines), fn_h["end_line"] if fn_h else ln0 + 5, ln0 + 5)
+                    role = _classify_container_ref_role(flines[win_lo:win_hi], flines[ln0 - 1], tok)
+                    by_role[role].append(f"{fpath}:{ln0}({fn_lbl})")
+                w_list = by_role["write"] + by_role["rmw"]
+                r_list = by_role["read"] + by_role["rmw"]
+                d_list = by_role["remove"]
+                u_list = by_role["unclassified"]
+                role_parts = [
+                    f"写入/插入={len(w_list)}处({', '.join(w_list[:4]) or '无'})",
+                    f"读取/查询={len(r_list)}处({', '.join(r_list[:4]) or '无'})",
+                    f"移除/释放={len(d_list)}处({', '.join(d_list[:4]) or '0次'})",
+                ]
+                if u_list:
+                    role_parts.append(f"未归类引用={len(u_list)}处({', '.join(u_list[:3])})")
+                notes.append(
+                    f"全仓容器读写与释放普查 `{tok}`（共 `{tot}` 次命中）：" + "；".join(role_parts) + "。"
+                )
+            else:
+                locs = ", ".join(f"{h['path']}:{h['line']}" for h in hits[:8])
+                notes.append(f"全仓符号普查 `{tok}`：全仓共出现 `{tot}` 次（位置：{locs}{'...' if tot > 8 else ''}）。")
 
     # 2. CamelCase Rust types (struct Drop impl census + VFS/device registration sites!)
     types_seen: list[str] = []
@@ -1319,7 +2094,6 @@ def _build_whole_repo_census_and_registration_slices(
             types_seen.append(tnm)
 
     for tnm in types_seen[:4]:
-        # Check if `impl Drop for <tnm>` exists anywhere in repo
         drop_hits = repo_index.search_text(rf"impl\b[^{{]*\bDrop\s+for\s+{re.escape(tnm)}\b", limit=5).get("hits") or []
         reg_hits = [
             h for h in (repo_index.search_text(rf"\b{re.escape(tnm)}\b", limit=15).get("hits") or [])
@@ -1328,7 +2102,6 @@ def _build_whole_repo_census_and_registration_slices(
         drop_str = f"Drop实现={len(drop_hits)}处({', '.join(h['path']+':'+str(h['line']) for h in drop_hits)})" if drop_hits else "全仓 `impl Drop` 数 = `0`"
         reg_str = f"跨文件引用={len(reg_hits)}处({', '.join(h['path']+':'+str(h['line']) for h in reg_hits[:5])})" if reg_hits else "无跨文件引用"
         notes.append(f"类型生命周期与注册普查 `{tnm}`：{drop_str}；{reg_str}。")
-        # Pull struct definition or cross-file registration/open site if rare (1..5 hits) and budget remains!
         if 1 <= len(reg_hits) <= 5 and remaining > 22:
             rh = reg_hits[0]
             rfn = repo_index.find_enclosing_function(rh["path"], rh["line"], rh["line"])
@@ -1340,6 +2113,7 @@ def _build_whole_repo_census_and_registration_slices(
                 obligation_tag=f"type_ref:{tnm}",
                 remaining_lines=remaining,
                 max_chunk_lines=38,
+                protected_line=rh["line"],
             )
             if ent_r is not None:
                 remaining = rem_after
@@ -1352,12 +2126,13 @@ def _build_whole_repo_census_and_registration_slices(
                 obligation_tag=f"drop_for:{tnm}",
                 remaining_lines=remaining,
                 max_chunk_lines=28,
+                protected_line=dh["line"],
             )
             if ent_d is not None:
                 remaining = rem_after
                 acquired.append(f"{ent_d['path']}:{ent_d['start_line']}-{ent_d['end_line']}")
 
-    return notes[:10], remaining, acquired
+    return notes[:12], remaining, acquired
 
 
 def augment_slice_for_missing_symbol(

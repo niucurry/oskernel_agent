@@ -565,7 +565,7 @@ def cmd_exp6b(args: argparse.Namespace) -> None:
                     max_completion_tokens=2000, extra_body=DEFAULT_EXTRA_BODY,
                     guides=guides, dollar_budget=db,
                 )
-                merged = canonical_merge_candidates(s1["candidates"], total_stage1_passes=3)
+                merged = canonical_merge_candidates(s1["candidates"], total_stage1_passes=3, clustering_mode="greedy_legacy")
                 emitted = [c for c in merged if int(c.get("stage1_pass_hits", 0) or 0) >= 2]
                 _write_json(arm_dir / "merged_candidates.json", merged)
                 _write_json(arm_dir / "emitted_findings.json", emitted)
@@ -599,7 +599,7 @@ def cmd_exp6b(args: argparse.Namespace) -> None:
                     guides=guides, dollar_budget=db,
                 )
                 plug_cands, _ = plugin_reg.run_all(ms_repo, scope_graph, scope_files=EXP6B_MANIFEST)
-                merged = canonical_merge_candidates(list(s1["candidates"]) + list(plug_cands), total_stage1_passes=3)
+                merged = canonical_merge_candidates(list(s1["candidates"]) + list(plug_cands), total_stage1_passes=3, clustering_mode="greedy_legacy")
                 sym_pool = [
                     c for c in merged
                     if c.get("source_kind") != "llm_stage1" or int(c.get("stage1_pass_hits", 0) or 0) >= 2

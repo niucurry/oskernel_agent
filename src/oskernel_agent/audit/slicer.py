@@ -161,6 +161,19 @@ def _get_cached_cargo_crate_names(repo: Path) -> set[str]:
             name = (data.get("lib") or {}).get("name") or (data.get("package") or {}).get("name")
             if isinstance(name, str) and name.strip():
                 names.add(name.strip().replace("-", "_"))
+    # Include active patched / vendored direct-dependency OS crates resolved by FrozenRepoIndex!
+    try:
+        from .repo_index import discover_active_local_cargo_crates
+        _, ledger = discover_active_local_cargo_crates(repo)
+        for info in ledger.values():
+            lib_n = str(info.get("lib_name") or "").strip()
+            pkg_n = str(info.get("package") or "").strip().replace("-", "_")
+            if lib_n:
+                names.add(lib_n)
+            if pkg_n:
+                names.add(pkg_n)
+    except Exception:
+        pass
     _CARGO_NAME_CACHE[key] = names
     return names
 
@@ -972,6 +985,55 @@ def _find_enclosing_impl_header(flines: list[str], target_lo: int) -> str:
     return active_hdr
 
 
+_NEUTRAL_SLICE_ROLE_MAP: dict[str, str] = {
+    "obligation_stage1_corroborating": "cross_file_context",
+    "obligation_caller_precondition": "caller_context",
+    "obligation_sibling_impl": "sibling_context",
+    "obligation_trait_contract": "interface_context",
+    "obligation_callee_def": "callee_context",
+    "obligation_paired_fn": "paired_context",
+    "obligation_2hop_callee_def": "callee_context",
+    "obligation_global_state_consumer": "state_reference_context",
+    "obligation_trait_dispatch_caller": "caller_context",
+    "obligation_m1_entrypoint": "caller_context",
+    "obligation_m1_entry_validator": "validator_context",
+    "obligation_m1_realization": "callee_context",
+    "obligation_field_consumer": "field_reference_context",
+    "obligation_cfg_wiring": "module_wiring_context",
+    "obligation_type_registration_or_consumer": "type_reference_context",
+    "obligation_drop_impl": "lifecycle_context",
+    "obligation_typed_receiver_delegation": "callee_context",
+    "obligation_sibling_state_mutator": "sibling_context",
+    "rescue_missing_symbol_def": "symbol_context",
+    "rescue_missing_symbol_ref": "symbol_context",
+    "generic_whole_repo_lexical": "cross_file_context",
+}
+
+
+def _neutralize_slice_roles(roles: list[str] | None) -> str:
+    """Render firewall-safe neutral slice role labels without leaking Stage-1 provenance."""
+    seen: list[str] = []
+    for raw in roles or []:
+        mapped = _NEUTRAL_SLICE_ROLE_MAP.get(str(raw), str(raw))
+        if mapped and mapped not in seen:
+            seen.append(mapped)
+    return ",".join(seen)
+
+
+def _neutralize_slice_symbols(symbols: list[str] | None) -> str:
+    """Render firewall-safe symbol labels without exposing Stage-1 view/corroboration tags."""
+    out: list[str] = []
+    for raw in symbols or []:
+        s = str(raw or "").strip()
+        if not s:
+            continue
+        if s == "stage1_evidence_span":
+            s = "related_span"
+        if s not in out:
+            out.append(s)
+    return ",".join(out)
+
+
 def render_slice_bundle(repo: Path, slice_bundle: dict[str, Any]) -> str:
     """Render host-supplied slices with exact 1-based line numbers and SHA-256 verification."""
     root = repo.resolve()
@@ -982,17 +1044,18 @@ def render_slice_bundle(repo: Path, slice_bundle: dict[str, Any]) -> str:
         flines, fsha = _read_file_lines(root, rel)
         if fsha != sl["file_sha256"]:
             raise ValueError(f"Frozen source drift on {rel}: expected {sl['file_sha256']}, got {fsha}")
-        roles = ",".join(sl.get("roles") or [])
-        syms = ",".join(sl.get("symbols") or [])
+        roles = _neutralize_slice_roles(sl.get("roles"))
+        syms = _neutralize_slice_symbols(sl.get("symbols"))
         enc_hdr = _find_enclosing_impl_header(flines, lo) if rel.endswith(".rs") else ""
         enc_note = f"; enclosing=`{enc_hdr}`" if enc_hdr else ""
-        header = f"--- {rel}:{lo}-{hi} [roles={roles}; symbols={syms}{enc_note}] ---"
+        trunc_note = "; truncated=true" if sl.get("truncated") else ""
+        header = f"--- {rel}:{lo}-{hi} [roles={roles}; symbols={syms}{enc_note}{trunc_note}] ---"
         numbered = "\n".join(f"{ln:4d}: {flines[ln - 1]}" for ln in range(lo, hi + 1))
         parts.append(header + "\n" + numbered)
     census = slice_bundle.get("whole_repo_census_certificate") or []
     if census:
         parts.append(
-            "【宿主全仓完备普查证明（基于 100% 仓库源码静态精确统计，可直接作为全仓存在性/零出现判据）】\n"
+            "【宿主已索引源码静态普查记录（范围=当前冻结索引内 C/Rust 源码；不含宏展开、内联汇编、链接脚本与未挂载外部 crate 的动态完备性证明）】\n"
             + "\n".join(f"- {c}" for c in census)
         )
     ext = slice_bundle.get("missing_or_external_symbols") or []

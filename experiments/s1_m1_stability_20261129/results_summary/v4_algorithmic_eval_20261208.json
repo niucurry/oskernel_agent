@@ -1,0 +1,1080 @@
+{
+  "evaluation": "v4.0_top_journal_algorithmic_suite_r2_hardened",
+  "date": "2026-12-08",
+  "api_cost_usd": 0.0,
+  "v4_1_submodular_and_peer_deviance": {
+    "mossos_18files": {
+      "manifest_files": 18,
+      "manifest_lines": 5792,
+      "indexed_local_crates": 49,
+      "unique_vertical_chains": 105,
+      "manifest_order_invariant": true,
+      "manifest_chain_id_order_invariant": true,
+      "manifest_full_units_order_invariant": true,
+      "pipeline_repo_index_build_count": 1,
+      "pipeline_rendered_prompt_sha256_parity_exact": true,
+      "pipeline_rendered_prompt_hash_hex_len": 64,
+      "greedy_v3_corrected": {
+        "total_units": 22,
+        "redundancy_factor": 1.771,
+        "line_coverage_ratio": 1.0,
+        "relation_codelivery": {
+          "vertical_chains_total": 105,
+          "vertical_chains_codelivered": 64,
+          "vertical_codelivery_rate": 0.6095,
+          "vertical_full_witness_codelivered": 42,
+          "vertical_full_witness_rate": 0.4,
+          "cross_file_peer_groups_total": 22,
+          "cross_file_peer_groups_codelivered": 22,
+          "peer_codelivery_rate": 1.0,
+          "peer_full_witness_codelivered": 22,
+          "peer_full_witness_rate": 1.0,
+          "cross_file_lifecycle_total": 6,
+          "cross_file_lifecycle_codelivered": 6,
+          "lifecycle_codelivery_rate": 1.0
+        },
+        "rendered_prompt_witness_verification": {
+          "vertical_chains_total": 105,
+          "rendered_vertical_codelivered": 64,
+          "rendered_vertical_codelivery_rate": 0.6095,
+          "rendered_vertical_full_witness": 42,
+          "rendered_vertical_full_witness_rate": 0.4
+        }
+      },
+      "submodular_v4_default": {
+        "total_units": 24,
+        "redundancy_factor": 1.943,
+        "line_coverage_ratio": 1.0,
+        "relation_codelivery": {
+          "vertical_chains_total": 105,
+          "vertical_chains_codelivered": 105,
+          "vertical_codelivery_rate": 1.0,
+          "vertical_full_witness_codelivered": 105,
+          "vertical_full_witness_rate": 1.0,
+          "cross_file_peer_groups_total": 22,
+          "cross_file_peer_groups_codelivered": 22,
+          "peer_codelivery_rate": 1.0,
+          "peer_full_witness_codelivered": 22,
+          "peer_full_witness_rate": 1.0,
+          "cross_file_lifecycle_total": 6,
+          "cross_file_lifecycle_codelivered": 6,
+          "lifecycle_codelivery_rate": 1.0
+        },
+        "rendered_prompt_witness_verification": {
+          "vertical_chains_total": 105,
+          "rendered_vertical_codelivered": 105,
+          "rendered_vertical_codelivery_rate": 1.0,
+          "rendered_vertical_full_witness": 105,
+          "rendered_vertical_full_witness_rate": 1.0
+        },
+        "submodular_diagnostics": {
+          "algorithm": "khuller_moss_naor_budgeted_submodular",
+          "winner": "density_greedy",
+          "candidate_bundles": 11,
+          "feasible_bundles": 11,
+          "selected_bundles": 11,
+          "budget_lines": 7280,
+          "used_cost_lines": 5724,
+          "covered_relations_count": 154,
+          "achieved_weight": 357.3626,
+          "total_feasible_weight": 357.3626,
+          "weighted_coverage_ratio": 1.0,
+          "exact_opt_weight": 357.3626,
+          "optimality_ratio": 1.0,
+          "relation_universe_size": 154,
+          "total_candidate_cost_lines": 5724,
+          "budget_binding": false
+        }
+      },
+      "binding_budget_scarcity_sweep": [
+        {
+          "budget_fraction": 0.25,
+          "budget_lines": 1431,
+          "budget_binding": true,
+          "submodular_selected_bundles": 3,
+          "submodular_feasible_bundles": 11,
+          "submodular_used_cost_lines": 1399,
+          "submodular_achieved_weight": 172.05,
+          "exact_bnb_opt_weight": 172.05,
+          "submodular_vs_exact_opt_ratio": 1.0,
+          "submodular_vertical_codelivery": 0.581,
+          "submodular_vertical_full_witness": 0.4952,
+          "greedy_v3_equal_budget_used_lines": 1071,
+          "greedy_v3_equal_budget_vertical_codelivery": 0.3333,
+          "greedy_v3_equal_budget_vertical_full_witness": 0.219
+        },
+        {
+          "budget_fraction": 0.4,
+          "budget_lines": 2290,
+          "budget_binding": true,
+          "submodular_selected_bundles": 4,
+          "submodular_feasible_bundles": 11,
+          "submodular_used_cost_lines": 2219,
+          "submodular_achieved_weight": 249.1126,
+          "exact_bnb_opt_weight": 249.1126,
+          "submodular_vs_exact_opt_ratio": 1.0,
+          "submodular_vertical_codelivery": 0.6857,
+          "submodular_vertical_full_witness": 0.6476,
+          "greedy_v3_equal_budget_used_lines": 2167,
+          "greedy_v3_equal_budget_vertical_codelivery": 0.4381,
+          "greedy_v3_equal_budget_vertical_full_witness": 0.3048
+        },
+        {
+          "budget_fraction": 0.55,
+          "budget_lines": 3148,
+          "budget_binding": true,
+          "submodular_selected_bundles": 5,
+          "submodular_feasible_bundles": 11,
+          "submodular_used_cost_lines": 2786,
+          "submodular_achieved_weight": 284.4126,
+          "exact_bnb_opt_weight": 284.4126,
+          "submodular_vs_exact_opt_ratio": 1.0,
+          "submodular_vertical_codelivery": 0.781,
+          "submodular_vertical_full_witness": 0.7619,
+          "greedy_v3_equal_budget_used_lines": 3094,
+          "greedy_v3_equal_budget_vertical_codelivery": 0.5714,
+          "greedy_v3_equal_budget_vertical_full_witness": 0.4
+        },
+        {
+          "budget_fraction": 0.7,
+          "budget_lines": 4007,
+          "budget_binding": true,
+          "submodular_selected_bundles": 7,
+          "submodular_feasible_bundles": 11,
+          "submodular_used_cost_lines": 3868,
+          "submodular_achieved_weight": 322.2126,
+          "exact_bnb_opt_weight": 323.2626,
+          "submodular_vs_exact_opt_ratio": 0.996752,
+          "submodular_vertical_codelivery": 0.8952,
+          "submodular_vertical_full_witness": 0.8952,
+          "greedy_v3_equal_budget_used_lines": 3700,
+          "greedy_v3_equal_budget_vertical_codelivery": 0.5714,
+          "greedy_v3_equal_budget_vertical_full_witness": 0.4
+        },
+        {
+          "budget_fraction": 1.0,
+          "budget_lines": 5724,
+          "budget_binding": false,
+          "submodular_selected_bundles": 11,
+          "submodular_feasible_bundles": 11,
+          "submodular_used_cost_lines": 5724,
+          "submodular_achieved_weight": 357.3626,
+          "exact_bnb_opt_weight": 357.3626,
+          "submodular_vs_exact_opt_ratio": 1.0,
+          "submodular_vertical_codelivery": 1.0,
+          "submodular_vertical_full_witness": 1.0,
+          "greedy_v3_equal_budget_used_lines": 4691,
+          "greedy_v3_equal_budget_vertical_codelivery": 0.6095,
+          "greedy_v3_equal_budget_vertical_full_witness": 0.4
+        }
+      ],
+      "top_deviant_peer_groups": [
+        {
+          "group_id": "peer:domain::NodePermission:mutate",
+          "kind": "domain_object_peers",
+          "member_count": 6,
+          "max_deviance_score": 8.2168,
+          "top_outliers": [
+            {
+              "impl_type": "SimpleDir",
+              "name": "create",
+              "file": "kernel/src/pseudofs/dir.rs",
+              "deviance_score": 8.2168,
+              "missing_majority_checks": [
+                "has_guard",
+                "has_error_return"
+              ]
+            }
+          ]
+        },
+        {
+          "group_id": "peer:DeviceOps::read_at",
+          "kind": "trait_method_peers",
+          "member_count": 9,
+          "max_deviance_score": 5.4199,
+          "top_outliers": [
+            {
+              "impl_type": "Null",
+              "name": "read_at",
+              "file": "kernel/src/pseudofs/dev/mod.rs",
+              "deviance_score": 5.4199,
+              "missing_majority_checks": [
+                "is_non_stub"
+              ]
+            }
+          ]
+        },
+        {
+          "group_id": "peer:DeviceOps::write_at",
+          "kind": "trait_method_peers",
+          "member_count": 9,
+          "max_deviance_score": 5.4199,
+          "top_outliers": [
+            {
+              "impl_type": "CurrentTty",
+              "name": "write_at",
+              "file": "kernel/src/pseudofs/dev/tty/mod.rs",
+              "deviance_score": 5.4199,
+              "missing_majority_checks": [
+                "is_non_stub"
+              ]
+            }
+          ]
+        },
+        {
+          "group_id": "peer:DeviceOps::ioctl",
+          "kind": "trait_method_peers",
+          "member_count": 4,
+          "max_deviance_score": 4.4812,
+          "top_outliers": [
+            {
+              "impl_type": "CurrentTty",
+              "name": "ioctl",
+              "file": "kernel/src/pseudofs/dev/tty/mod.rs",
+              "deviance_score": 4.4812,
+              "missing_majority_checks": [
+                "has_guard",
+                "has_error_return",
+                "has_user_ptr_check"
+              ]
+            },
+            {
+              "impl_type": "Ptmx",
+              "name": "ioctl",
+              "file": "kernel/src/pseudofs/dev/tty/ptm.rs",
+              "deviance_score": 4.4812,
+              "missing_majority_checks": [
+                "has_guard",
+                "has_error_return",
+                "has_user_ptr_check"
+              ]
+            }
+          ]
+        },
+        {
+          "group_id": "peer:NodeOps::sync",
+          "kind": "trait_method_peers",
+          "member_count": 3,
+          "max_deviance_score": 3.835,
+          "top_outliers": [
+            {
+              "impl_type": "SimpleFsNode",
+              "name": "sync",
+              "file": "kernel/src/pseudofs/fs.rs",
+              "deviance_score": 3.835,
+              "missing_majority_checks": [
+                "is_non_stub"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "sc7_14files": {
+      "manifest_files": 14,
+      "manifest_lines": 7487,
+      "indexed_local_crates": 0,
+      "unique_vertical_chains": 22,
+      "manifest_order_invariant": true,
+      "manifest_chain_id_order_invariant": true,
+      "manifest_full_units_order_invariant": true,
+      "pipeline_repo_index_build_count": 1,
+      "pipeline_rendered_prompt_sha256_parity_exact": true,
+      "pipeline_rendered_prompt_hash_hex_len": 64,
+      "greedy_v3_corrected": {
+        "total_units": 29,
+        "redundancy_factor": 1.533,
+        "line_coverage_ratio": 1.0,
+        "relation_codelivery": {
+          "vertical_chains_total": 22,
+          "vertical_chains_codelivered": 14,
+          "vertical_codelivery_rate": 0.6364,
+          "vertical_full_witness_codelivered": 12,
+          "vertical_full_witness_rate": 0.5455,
+          "cross_file_peer_groups_total": 7,
+          "cross_file_peer_groups_codelivered": 7,
+          "peer_codelivery_rate": 1.0,
+          "peer_full_witness_codelivered": 7,
+          "peer_full_witness_rate": 1.0,
+          "cross_file_lifecycle_total": 4,
+          "cross_file_lifecycle_codelivered": 4,
+          "lifecycle_codelivery_rate": 1.0
+        },
+        "rendered_prompt_witness_verification": {
+          "vertical_chains_total": 22,
+          "rendered_vertical_codelivered": 14,
+          "rendered_vertical_codelivery_rate": 0.6364,
+          "rendered_vertical_full_witness": 12,
+          "rendered_vertical_full_witness_rate": 0.5455
+        }
+      },
+      "submodular_v4_default": {
+        "total_units": 30,
+        "redundancy_factor": 1.656,
+        "line_coverage_ratio": 1.0,
+        "relation_codelivery": {
+          "vertical_chains_total": 22,
+          "vertical_chains_codelivered": 22,
+          "vertical_codelivery_rate": 1.0,
+          "vertical_full_witness_codelivered": 22,
+          "vertical_full_witness_rate": 1.0,
+          "cross_file_peer_groups_total": 7,
+          "cross_file_peer_groups_codelivered": 7,
+          "peer_codelivery_rate": 1.0,
+          "peer_full_witness_codelivered": 7,
+          "peer_full_witness_rate": 1.0,
+          "cross_file_lifecycle_total": 4,
+          "cross_file_lifecycle_codelivered": 4,
+          "lifecycle_codelivery_rate": 1.0
+        },
+        "rendered_prompt_witness_verification": {
+          "vertical_chains_total": 22,
+          "rendered_vertical_codelivered": 22,
+          "rendered_vertical_codelivery_rate": 1.0,
+          "rendered_vertical_full_witness": 22,
+          "rendered_vertical_full_witness_rate": 1.0
+        },
+        "submodular_diagnostics": {
+          "algorithm": "khuller_moss_naor_budgeted_submodular",
+          "winner": "density_greedy",
+          "candidate_bundles": 11,
+          "feasible_bundles": 11,
+          "selected_bundles": 11,
+          "budget_lines": 8610,
+          "used_cost_lines": 5005,
+          "covered_relations_count": 39,
+          "achieved_weight": 73.4555,
+          "total_feasible_weight": 73.4555,
+          "weighted_coverage_ratio": 1.0,
+          "exact_opt_weight": 73.4555,
+          "optimality_ratio": 1.0,
+          "relation_universe_size": 39,
+          "total_candidate_cost_lines": 5005,
+          "budget_binding": false
+        }
+      },
+      "binding_budget_scarcity_sweep": [
+        {
+          "budget_fraction": 0.25,
+          "budget_lines": 1251,
+          "budget_binding": true,
+          "submodular_selected_bundles": 3,
+          "submodular_feasible_bundles": 11,
+          "submodular_used_cost_lines": 1248,
+          "submodular_achieved_weight": 34.2,
+          "exact_bnb_opt_weight": 34.2,
+          "submodular_vs_exact_opt_ratio": 1.0,
+          "submodular_vertical_codelivery": 0.5,
+          "submodular_vertical_full_witness": 0.4545,
+          "greedy_v3_equal_budget_used_lines": 1125,
+          "greedy_v3_equal_budget_vertical_codelivery": 0.2727,
+          "greedy_v3_equal_budget_vertical_full_witness": 0.2273
+        },
+        {
+          "budget_fraction": 0.4,
+          "budget_lines": 2002,
+          "budget_binding": true,
+          "submodular_selected_bundles": 4,
+          "submodular_feasible_bundles": 11,
+          "submodular_used_cost_lines": 1813,
+          "submodular_achieved_weight": 47.4454,
+          "exact_bnb_opt_weight": 47.5454,
+          "submodular_vs_exact_opt_ratio": 0.997897,
+          "submodular_vertical_codelivery": 0.5909,
+          "submodular_vertical_full_witness": 0.5455,
+          "greedy_v3_equal_budget_used_lines": 1879,
+          "greedy_v3_equal_budget_vertical_codelivery": 0.5,
+          "greedy_v3_equal_budget_vertical_full_witness": 0.4545
+        },
+        {
+          "budget_fraction": 0.55,
+          "budget_lines": 2753,
+          "budget_binding": true,
+          "submodular_selected_bundles": 6,
+          "submodular_feasible_bundles": 11,
+          "submodular_used_cost_lines": 2748,
+          "submodular_achieved_weight": 58.4454,
+          "exact_bnb_opt_weight": 58.4454,
+          "submodular_vs_exact_opt_ratio": 1.0,
+          "submodular_vertical_codelivery": 0.8636,
+          "submodular_vertical_full_witness": 0.8636,
+          "greedy_v3_equal_budget_used_lines": 2661,
+          "greedy_v3_equal_budget_vertical_codelivery": 0.5909,
+          "greedy_v3_equal_budget_vertical_full_witness": 0.5455
+        },
+        {
+          "budget_fraction": 0.7,
+          "budget_lines": 3504,
+          "budget_binding": true,
+          "submodular_selected_bundles": 7,
+          "submodular_feasible_bundles": 11,
+          "submodular_used_cost_lines": 3277,
+          "submodular_achieved_weight": 64.4454,
+          "exact_bnb_opt_weight": 64.4454,
+          "submodular_vs_exact_opt_ratio": 1.0,
+          "submodular_vertical_codelivery": 0.8636,
+          "submodular_vertical_full_witness": 0.8636,
+          "greedy_v3_equal_budget_used_lines": 3315,
+          "greedy_v3_equal_budget_vertical_codelivery": 0.5909,
+          "greedy_v3_equal_budget_vertical_full_witness": 0.5455
+        },
+        {
+          "budget_fraction": 1.0,
+          "budget_lines": 5005,
+          "budget_binding": false,
+          "submodular_selected_bundles": 11,
+          "submodular_feasible_bundles": 11,
+          "submodular_used_cost_lines": 5005,
+          "submodular_achieved_weight": 73.4555,
+          "exact_bnb_opt_weight": 73.4555,
+          "submodular_vs_exact_opt_ratio": 1.0,
+          "submodular_vertical_codelivery": 1.0,
+          "submodular_vertical_full_witness": 1.0,
+          "greedy_v3_equal_budget_used_lines": 4077,
+          "greedy_v3_equal_budget_vertical_codelivery": 0.6364,
+          "greedy_v3_equal_budget_vertical_full_witness": 0.5455
+        }
+      ],
+      "top_deviant_peer_groups": [
+        {
+          "group_id": "peer:c_ops::close",
+          "kind": "c_subsystem_op_peers",
+          "member_count": 4,
+          "max_deviance_score": 6.7377,
+          "top_outliers": [
+            {
+              "impl_type": "blockdev",
+              "name": "blockdev_close",
+              "file": "kernel/fs/blockdev.c",
+              "deviance_score": 6.7377,
+              "missing_majority_checks": [
+                "has_guard",
+                "has_lock"
+              ]
+            }
+          ]
+        },
+        {
+          "group_id": "peer:c_ops::write",
+          "kind": "c_subsystem_op_peers",
+          "member_count": 9,
+          "max_deviance_score": 4.1184,
+          "top_outliers": [
+            {
+              "impl_type": "console",
+              "name": "devnullwrite",
+              "file": "kernel/console.c",
+              "deviance_score": 4.1184,
+              "missing_majority_checks": [
+                "has_guard",
+                "has_error_return"
+              ]
+            },
+            {
+              "impl_type": "blockdev",
+              "name": "blockdev_write",
+              "file": "kernel/fs/blockdev.c",
+              "deviance_score": 2.2704,
+              "missing_majority_checks": [
+                "has_guard"
+              ]
+            }
+          ]
+        },
+        {
+          "group_id": "peer:c_ops::read",
+          "kind": "c_subsystem_op_peers",
+          "member_count": 12,
+          "max_deviance_score": 2.3202,
+          "top_outliers": [
+            {
+              "impl_type": "console",
+              "name": "devnullread",
+              "file": "kernel/console.c",
+              "deviance_score": 2.3202,
+              "missing_majority_checks": [
+                "has_guard"
+              ]
+            },
+            {
+              "impl_type": "console",
+              "name": "devurandomread",
+              "file": "kernel/console.c",
+              "deviance_score": 2.3202,
+              "missing_majority_checks": [
+                "has_guard"
+              ]
+            }
+          ]
+        },
+        {
+          "group_id": "peer:c_ops::stat",
+          "kind": "c_subsystem_op_peers",
+          "member_count": 5,
+          "max_deviance_score": 0.4908,
+          "top_outliers": []
+        }
+      ]
+    }
+  },
+  "v4_2_correlation_clustering_and_hungarian": {
+    "real_pools_50_permutations_full_json_hash": {
+      "l1_mossos_s1_raw": {
+        "raw_occurrences": 245,
+        "shuffles": 50,
+        "greedy_legacy_unique_full_outputs": 50,
+        "greedy_legacy_cluster_count_range": [
+          181,
+          182
+        ],
+        "correlation_v4_unique_full_outputs": 1,
+        "correlation_v4_cluster_count_range": [
+          184,
+          184
+        ],
+        "correlation_v4_strict_full_json_permutation_invariant": true,
+        "correlation_objective_diag": {
+          "clustering_mode": "correlation",
+          "input_count": 245,
+          "cluster_count": 184,
+          "positive_edge_weight_total": 70.6196,
+          "disagreement_objective": 2.0151
+        }
+      },
+      "l2_sc7_s1_raw": {
+        "raw_occurrences": 298,
+        "shuffles": 50,
+        "greedy_legacy_unique_full_outputs": 50,
+        "greedy_legacy_cluster_count_range": [
+          217,
+          219
+        ],
+        "correlation_v4_unique_full_outputs": 1,
+        "correlation_v4_cluster_count_range": [
+          228,
+          228
+        ],
+        "correlation_v4_strict_full_json_permutation_invariant": true,
+        "correlation_objective_diag": {
+          "clustering_mode": "correlation",
+          "input_count": 298,
+          "cluster_count": 228,
+          "positive_edge_weight_total": 86.3485,
+          "disagreement_objective": 11.7514
+        }
+      }
+    },
+    "tied_key_different_view_kind_full_json_invariant": true,
+    "chain_order_dependence_repro": {
+      "greedy_legacy_cluster_counts_across_orders": [
+        1,
+        2
+      ],
+      "correlation_v4_cluster_counts_across_orders": [
+        2
+      ]
+    },
+    "hungarian_adversarial_check": {
+      "greedy_sum": 21.0,
+      "hungarian_pairs": [
+        [
+          0,
+          1
+        ],
+        [
+          1,
+          0
+        ]
+      ],
+      "hungarian_sum": 21.7,
+      "strictly_optimal": true
+    }
+  },
+  "v4_3_gapverify_typestate_reachability_and_firewall": {
+    "mossos_active_cargo_crates": 49,
+    "mossos_lockfile_version_verified_crates": 49,
+    "mossos_lockfile_version_mismatches": 0,
+    "mossos_starry_vm_indexed": true,
+    "mossos_extern_trait_aliases": {
+      "ResourceProxy": "Resource",
+      "AtomicProxy": "Atomic",
+      "AnyProxy": "Any",
+      "TupleProxy": "Tuple",
+      "StaticImpl": "Static",
+      "VmImpl": "VmIo"
+    },
+    "archived_candidates_used": {
+      "rc07_original": {
+        "source": "L-1/multiview_v34/cand-019",
+        "location": "kernel/src/syscall/fs/ctl.rs:304-357",
+        "title": "mknodat 特殊设备以普通文件创建后仅登记映射"
+      },
+      "rc07b_table_cleanup": {
+        "source": "L-1/multiview_v34/cand-038",
+        "location": "kernel/src/file/fs.rs:36-55",
+        "title": "SPECIAL_NODES/INODE_FLAGS 全局表只插不删"
+      },
+      "rc11": {
+        "source": "L-1/multiview_v34/cand-046",
+        "location": "kernel/src/file/fs.rs:344-367",
+        "title": "write 未按 O_APPEND 原子追加，仅透传 inner.write"
+      },
+      "rc19": {
+        "source": "L-1/multiview_v34/cand-027",
+        "location": "kernel/src/pseudofs/dev/tty/mod.rs:102-193",
+        "title": "Tty::ioctl 持 termios 自旋锁期间执行用户态 vm_write/vm_read"
+      },
+      "l2b029": {
+        "source": "L-2/multiview_v34/cand-213",
+        "location": "kernel/signal.c:862-903",
+        "title": "setup_signal_frame 仅保存陷阱帧未改写用户栈与入口"
+      }
+    },
+    "rc07_original_mknodat_archived": {
+      "resolved": true,
+      "special_nodes_census_present": true,
+      "delivered_stat_read_line137_exact": true,
+      "honest_census_header": true,
+      "census": [
+        "全仓容器读写与释放普查 `SPECIAL_NODES`（共 `3` 次命中）：写入/插入=1处(kernel/src/file/fs.rs:43(register_special_node))；读取/查询=1处(kernel/src/file/fs.rs:137(stat))；移除/释放=0处(0次)。",
+        "全仓容器读写与释放普查 `INODE_FLAGS`（共 `16` 次命中）：写入/插入=3处(kernel/src/file/fs.rs:54(set_inode_flags), kernel/src/file/mod.rs:44(top), kernel/src/syscall/fs/ctl.rs:44(top))；读取/查询=2处(kernel/src/file/fs.rs:48(inode_flags), kernel/src/file/fs.rs:49(inode_flags))；移除/释放=0处(0次)；未归类引用=10处(kernel/src/file/fs.rs:144(stat), kernel/src/syscall/fs/ctl.rs:93(sys_ioctl), kernel/src/syscall/fs/ctl.rs:510(check_remove_target_access))。",
+        "全仓容器读写与释放普查 `FS_IMMUTABLE_FL`（共 `8` 次命中）：写入/插入=0处(无)；读取/查询=0处(无)；移除/释放=0处(0次)；未归类引用=7处(kernel/src/file/fs.rs:23(top), kernel/src/file/fs.rs:53(set_inode_flags), kernel/src/syscall/fs/ctl.rs:511(check_remove_target_access))。",
+        "类型生命周期与注册普查 `BlockDevice`：全仓 `impl Drop` 数 = `0`；跨文件引用=13处(kernel/src/pseudofs/dev/mod.rs:322, kernel/src/pseudofs/dev/mod.rs:344, kernel/src/syscall/fs/fd_ops.rs:264, kernel/src/syscall/fs/mount.rs:273, third_party/lwext4_rust/c/lwext4/fs_test/lwext4_mbr.c:60)。",
+        "类型生命周期与注册普查 `RegularFile`：全仓 `impl Drop` 数 = `0`；跨文件引用=13处(kernel/src/pseudofs/file.rs:110, kernel/src/pseudofs/proc.rs:266, kernel/src/pseudofs/proc.rs:572, kernel/src/pseudofs/proc.rs:590, kernel/src/pseudofs/tmp.rs:383)。",
+        "类型生命周期与注册普查 `File`：Drop实现=2处(kernel/src/file/fs.rs:314, vendor/axfs/src/highlevel/file.rs:3522)；跨文件引用=15处(kernel/src/entry.rs:18, kernel/src/entry.rs:175, kernel/src/entry.rs:193, kernel/src/entry.rs:196, kernel/src/file/epoll.rs:7)。",
+        "类型生命周期与注册普查 `FileLike`：全仓 `impl Drop` 数 = `0`；跨文件引用=15处(kernel/src/file/bpf.rs:9, kernel/src/file/bpf.rs:121, kernel/src/file/bpf.rs:190, kernel/src/file/epoll.rs:29, kernel/src/file/epoll.rs:109)。"
+      ],
+      "witness_spans_survival": {
+        "total_valid": 2,
+        "already_covered": 2,
+        "survived_in_bundle": [
+          "kernel/src/syscall/fs/ctl.rs:304-357",
+          "kernel/src/syscall/fs/ctl.rs:334-338"
+        ],
+        "dropped_unfit": []
+      }
+    },
+    "rc07b_special_nodes_table_cleanup_archived": {
+      "resolved": true,
+      "honest_census_header": true,
+      "census": [
+        "全仓容器读写与释放普查 `SPECIAL_NODES`（共 `3` 次命中）：写入/插入=1处(kernel/src/file/fs.rs:43(register_special_node))；读取/查询=1处(kernel/src/file/fs.rs:137(stat))；移除/释放=0处(0次)。",
+        "全仓容器读写与释放普查 `INODE_FLAGS`（共 `16` 次命中）：写入/插入=3处(kernel/src/file/fs.rs:54(set_inode_flags), kernel/src/file/mod.rs:44(top), kernel/src/syscall/fs/ctl.rs:44(top))；读取/查询=2处(kernel/src/file/fs.rs:48(inode_flags), kernel/src/file/fs.rs:49(inode_flags))；移除/释放=0处(0次)；未归类引用=10处(kernel/src/file/fs.rs:144(stat), kernel/src/syscall/fs/ctl.rs:93(sys_ioctl), kernel/src/syscall/fs/ctl.rs:510(check_remove_target_access))。",
+        "全仓容器读写与释放普查 `FS_IMMUTABLE_FL`（共 `8` 次命中）：写入/插入=0处(无)；读取/查询=0处(无)；移除/释放=0处(0次)；未归类引用=7处(kernel/src/file/fs.rs:23(top), kernel/src/file/fs.rs:53(set_inode_flags), kernel/src/syscall/fs/ctl.rs:511(check_remove_target_access))。"
+      ],
+      "witness_spans_survival": {
+        "total_valid": 1,
+        "already_covered": 0,
+        "survived_in_bundle": [
+          "kernel/src/file/fs.rs:36-55"
+        ],
+        "dropped_unfit": []
+      }
+    },
+    "rc11_append_delegation_archived": {
+      "resolved": true,
+      "delivered_axfs_line3443_append_exact": true,
+      "delivered_axfs_line3449_write_exact": true,
+      "delivered_kernel_set_status_flags_395_397_exact": true,
+      "acquired_cross_scope": [
+        "vendor/axallocator/src/slab.rs:27-29",
+        "vendor/axfs-ng-vfs/src/node/dir.rs:195-197",
+        "kernel/src/file/fs.rs:265-274",
+        "kernel/src/file/fs.rs:377-385",
+        "vendor/axfs/src/highlevel/file.rs:3440-3463",
+        "vendor/axfs-ng-vfs/src/mount.rs:267-269",
+        "vendor/axfs/src/highlevel/file.rs:3236-3238",
+        "kernel/src/file/epoll.rs:148-164",
+        "vendor/axtask/src/future/mod.rs:57-59",
+        "vendor/axplat/src/time.rs:102-104",
+        "kernel/src/entry.rs:134-196",
+        "kernel/src/file/fs.rs:132-153",
+        "kernel/src/file/mod.rs:190-192",
+        "vendor/axfs/src/highlevel/file.rs:3024-3026",
+        "kernel/src/mm/aspace/backend/cow.rs:1361-1364",
+        "vendor/axfs-ng-vfs/src/mount.rs:283-289"
+      ],
+      "witness_spans_survival": {
+        "total_valid": 2,
+        "already_covered": 2,
+        "survived_in_bundle": [
+          "kernel/src/file/fs.rs:344-367",
+          "kernel/src/file/fs.rs:280-285"
+        ],
+        "dropped_unfit": []
+      }
+    },
+    "rc19_vm_write_delegation_archived": {
+      "resolved": true,
+      "delivered_starry_vm_thin71_and_lib73_exact": true,
+      "delivered_kernel_mm_access_line323_exact": true,
+      "acquired_cross_scope": [
+        "kernel/src/mm/access.rs:322-332",
+        "kernel/src/mm/access.rs:390-392",
+        "kernel/src/mm/access.rs:353-355",
+        "vendor/starry-vm/src/lib.rs:73-81",
+        "vendor/starry-vm/src/thin.rs:13-13",
+        "vendor/starry-vm/src/thin.rs:71-73",
+        "vendor/starry-vm/src/thin.rs:34-41",
+        "kernel/src/pseudofs/dev/tty/mod.rs:238-240",
+        "vendor/starry-signal/src/types.rs:84-119",
+        "vendor/starry-signal/src/types.rs:1-31",
+        "kernel/src/syscall/signal.rs:114-122"
+      ],
+      "witness_spans_survival": {
+        "total_valid": 1,
+        "already_covered": 1,
+        "survived_in_bundle": [
+          "kernel/src/pseudofs/dev/tty/mod.rs:105-137"
+        ],
+        "dropped_unfit": []
+      }
+    },
+    "l2b029_dead_code_reachability_archived": {
+      "resolved": true,
+      "census_record": {
+        "symbol": "setup_signal_frame",
+        "status": "no_observed_reference_in_indexed_sources",
+        "direct_caller_count": 0,
+        "indirect_ref_count": 0,
+        "scope_note": "已索引 C/Rust 源码范围内 0 次直接调用与 0 次函数指针/符号引用（不含未索引汇编/链接脚本入口）"
+      },
+      "live_control_status": "observed_reference",
+      "live_control_not_false_flagged": true,
+      "live_control_record": {
+        "symbol": "check_pending_signals",
+        "status": "observed_reference",
+        "direct_caller_count": 4,
+        "indirect_ref_count": 0,
+        "sample_callers": [
+          "kernel/signal.c:533(check_and_handle_signals)",
+          "kernel/syscall.c:5159(top)",
+          "kernel/syscall.c:5300(top)",
+          "kernel/syscall.c:7542(sys_pselect6_time32)"
+        ],
+        "sample_indirect_refs": []
+      }
+    },
+    "firewall_byte_identical_under_prior_shift": true,
+    "prior_low_vs_high": [
+      0.45,
+      0.76
+    ]
+  },
+  "v4_4_sequential_and_calibration": {
+    "population_accounting": {
+      "complete_blocks": 14,
+      "total_3vote_items_in_stage2_json": 417,
+      "excluded_single_pass_llm_only_s1": 64,
+      "pinned_p0_occurrences": 353,
+      "distinct_blind_audit_ids_total": 97,
+      "heldout_occurrences_sharing_calibration_audit_id": 339,
+      "heldout_occurrences_unseen_audit_id": 14,
+      "truth_distribution": {
+        "valid": 180,
+        "invalid": 96,
+        "borderline": 77
+      },
+      "archived_candidates_with_v4_multiview_fields": 0,
+      "precision_metric_definitions": {
+        "standard_precision": "(valid_confirmed + borderline_confirmed) / confirmed_total (counts borderline as acceptable)",
+        "strict_precision": "valid_confirmed / confirmed_total (strict valid-only precision)"
+      },
+      "replay_scope_note": "Replayed vote counts over frozen unstopped 3-vote traces (does not measure live rescue calls, tokens, or dollars); sequential rule is a prior-weighted sequential LR rule without claimed formal finite-horizon Wald error bounds."
+    },
+    "policy_comparison_pinned_353": {
+      "majority": {
+        "total_p0_occurrences": 353,
+        "confirmed_total": 241,
+        "valid_confirmed": 161,
+        "borderline_confirmed": 57,
+        "invalid_false_confirmations": 23,
+        "valid_explicitly_refuted": 8,
+        "abstained_human_review": 50,
+        "invalid_fdr_among_confirmed": 0.0954,
+        "strict_precision": 0.668,
+        "standard_precision": 0.9046,
+        "replayed_votes_used": 1059,
+        "mean_replayed_votes_per_item": 3.0,
+        "replayed_vote_savings_vs_k3": 0.0
+      },
+      "strict_consensus": {
+        "total_p0_occurrences": 353,
+        "confirmed_total": 225,
+        "valid_confirmed": 155,
+        "borderline_confirmed": 50,
+        "invalid_false_confirmations": 20,
+        "valid_explicitly_refuted": 4,
+        "abstained_human_review": 79,
+        "invalid_fdr_among_confirmed": 0.0889,
+        "strict_precision": 0.6889,
+        "standard_precision": 0.9111,
+        "replayed_votes_used": 1059,
+        "mean_replayed_votes_per_item": 3.0,
+        "replayed_vote_savings_vs_k3": 0.0
+      },
+      "adaptive_k2_early_stop": {
+        "total_p0_occurrences": 353,
+        "confirmed_total": 241,
+        "valid_confirmed": 161,
+        "borderline_confirmed": 57,
+        "invalid_false_confirmations": 23,
+        "valid_explicitly_refuted": 8,
+        "abstained_human_review": 50,
+        "invalid_fdr_among_confirmed": 0.0954,
+        "strict_precision": 0.668,
+        "standard_precision": 0.9046,
+        "replayed_votes_used": 735,
+        "mean_replayed_votes_per_item": 2.082,
+        "replayed_vote_savings_vs_k3": 0.3059
+      },
+      "selective_k2": {
+        "total_p0_occurrences": 353,
+        "confirmed_total": 236,
+        "valid_confirmed": 159,
+        "borderline_confirmed": 55,
+        "invalid_false_confirmations": 22,
+        "valid_explicitly_refuted": 7,
+        "abstained_human_review": 53,
+        "invalid_fdr_among_confirmed": 0.0932,
+        "strict_precision": 0.6737,
+        "standard_precision": 0.9068,
+        "replayed_votes_used": 609,
+        "mean_replayed_votes_per_item": 1.725,
+        "replayed_vote_savings_vs_k3": 0.4249
+      },
+      "msprt": {
+        "total_p0_occurrences": 353,
+        "confirmed_total": 240,
+        "valid_confirmed": 161,
+        "borderline_confirmed": 56,
+        "invalid_false_confirmations": 23,
+        "valid_explicitly_refuted": 8,
+        "abstained_human_review": 49,
+        "invalid_fdr_among_confirmed": 0.0958,
+        "strict_precision": 0.6708,
+        "standard_precision": 0.9042,
+        "replayed_votes_used": 703,
+        "mean_replayed_votes_per_item": 1.992,
+        "replayed_vote_savings_vs_k3": 0.3362
+      }
+    },
+    "lobo_14fold_report_fdp_envelope_crc_frozen_grid": {
+      "grid_spec": "prespecified_uniform_0.00_to_1.00_step_0.01",
+      "scope_note": "Repeat-block sensitivity across 14 blocks spanning 3 kernel families using inherited blind labels (339/353 held-out occurrences share an underlying blind audit ID with another calibration block); unseen-root-cause or unseen-kernel generalization requires holdout at that level.",
+      "results": {
+        "alpha=0.1": {
+          "target_alpha": 0.1,
+          "n_folds": 14,
+          "train_reports_per_fold": 13,
+          "feasible_folds": 14,
+          "mean_heldout_report_fdp": 0.0,
+          "pooled_heldout_fdp": 0.0,
+          "heldout_confirmed_total": 0,
+          "heldout_valid_confirmed": 0,
+          "heldout_borderline_confirmed": 0,
+          "heldout_invalid_confirmed": 0,
+          "heldout_empty_reports": 14,
+          "heldout_nonempty_report_coverage": 0.0,
+          "heldout_valid_recall_of_180": 0.0,
+          "distinct_fold_thresholds": [
+            1.0
+          ]
+        },
+        "alpha=0.15": {
+          "target_alpha": 0.15,
+          "n_folds": 14,
+          "train_reports_per_fold": 13,
+          "feasible_folds": 14,
+          "mean_heldout_report_fdp": 0.0713,
+          "pooled_heldout_fdp": 0.096,
+          "heldout_confirmed_total": 250,
+          "heldout_valid_confirmed": 166,
+          "heldout_borderline_confirmed": 60,
+          "heldout_invalid_confirmed": 24,
+          "heldout_empty_reports": 0,
+          "heldout_nonempty_report_coverage": 1.0,
+          "heldout_valid_recall_of_180": 0.9222,
+          "distinct_fold_thresholds": [
+            0.08
+          ]
+        },
+        "alpha=0.2": {
+          "target_alpha": 0.2,
+          "n_folds": 14,
+          "train_reports_per_fold": 13,
+          "feasible_folds": 14,
+          "mean_heldout_report_fdp": 0.1236,
+          "pooled_heldout_fdp": 0.1541,
+          "heldout_confirmed_total": 279,
+          "heldout_valid_confirmed": 167,
+          "heldout_borderline_confirmed": 69,
+          "heldout_invalid_confirmed": 43,
+          "heldout_empty_reports": 0,
+          "heldout_nonempty_report_coverage": 1.0,
+          "heldout_valid_recall_of_180": 0.9278,
+          "distinct_fold_thresholds": [
+            0.04
+          ]
+        }
+      }
+    },
+    "within_corpus_item_fcr_sensitivity_200_splits": {
+      "exchangeability_caveat": "Random 50/50 splits pool occurrences across 3 kernel families and repeated runs, violating strict i.i.d. exchangeability; reported as within-corpus empirical sensitivity.",
+      "results": {
+        "alpha=0.05": {
+          "target_alpha": 0.05,
+          "risk_target": "marginal_item_false_confirmation_rate",
+          "denominator": "all_heldout_items",
+          "mean_heldout_item_fcr_loss": 0.0298,
+          "within_target_bound": true,
+          "mean_heldout_confirmed_rate": 0.2838,
+          "abstain_all_splits": 0
+        },
+        "alpha=0.08": {
+          "target_alpha": 0.08,
+          "risk_target": "marginal_item_false_confirmation_rate",
+          "denominator": "all_heldout_items",
+          "mean_heldout_item_fcr_loss": 0.0687,
+          "within_target_bound": true,
+          "mean_heldout_confirmed_rate": 0.69,
+          "abstain_all_splits": 0
+        },
+        "alpha=0.1": {
+          "target_alpha": 0.1,
+          "risk_target": "marginal_item_false_confirmation_rate",
+          "denominator": "all_heldout_items",
+          "mean_heldout_item_fcr_loss": 0.072,
+          "within_target_bound": true,
+          "mean_heldout_confirmed_rate": 0.7099,
+          "abstain_all_splits": 0
+        }
+      }
+    },
+    "learn_then_test_prespecified_grid": {
+      "alpha=0.10_delta=0.10": {
+        "bonferroni": {
+          "method": "learn_then_test_fdr",
+          "risk_target": "conditional_invalid_rate_given_selected",
+          "denominator": "selected_items_m",
+          "correction": "bonferroni",
+          "start_threshold": 1.0,
+          "alpha": 0.1,
+          "delta": 0.1,
+          "grid_size": 101,
+          "halted_at_threshold": null,
+          "feasible": false,
+          "abstain_all": true,
+          "threshold": null,
+          "valid_thresholds": []
+        },
+        "fixed_sequence_start_0_90": {
+          "method": "learn_then_test_fdr",
+          "risk_target": "conditional_invalid_rate_given_selected",
+          "denominator": "selected_items_m",
+          "correction": "fixed_sequence",
+          "start_threshold": 0.9,
+          "alpha": 0.1,
+          "delta": 0.1,
+          "grid_size": 91,
+          "halted_at_threshold": 0.9,
+          "feasible": false,
+          "abstain_all": true,
+          "threshold": null,
+          "valid_thresholds": []
+        }
+      },
+      "alpha=0.15_delta=0.10": {
+        "bonferroni": {
+          "method": "learn_then_test_fdr",
+          "risk_target": "conditional_invalid_rate_given_selected",
+          "denominator": "selected_items_m",
+          "correction": "bonferroni",
+          "start_threshold": 1.0,
+          "alpha": 0.15,
+          "delta": 0.1,
+          "grid_size": 101,
+          "halted_at_threshold": null,
+          "feasible": false,
+          "abstain_all": true,
+          "threshold": null,
+          "valid_thresholds": []
+        },
+        "fixed_sequence_start_0_90": {
+          "method": "learn_then_test_fdr",
+          "risk_target": "conditional_invalid_rate_given_selected",
+          "denominator": "selected_items_m",
+          "correction": "fixed_sequence",
+          "start_threshold": 0.9,
+          "alpha": 0.15,
+          "delta": 0.1,
+          "grid_size": 91,
+          "halted_at_threshold": 0.07,
+          "feasible": true,
+          "abstain_all": false,
+          "threshold": 0.08,
+          "selected_stats": {
+            "threshold": 0.08,
+            "confirmed": 250,
+            "invalid": 24,
+            "empirical_fdr": 0.096,
+            "pvalue": 0.007962
+          },
+          "valid_thresholds_count": 83
+        }
+      }
+    }
+  },
+  "v4_5_whole_system_comparison_algorithms": {
+    "monotonic_alignment_dp": {
+      "hits": 2,
+      "total_weight": 1.81,
+      "q_total": 3,
+      "c_total": 3,
+      "matched_segment_pairs": [
+        {
+          "q_index": 0,
+          "c_index": 1,
+          "q_lines": [
+            1,
+            10
+          ],
+          "c_lines": [
+            11,
+            20
+          ],
+          "sim": 0.91
+        },
+        {
+          "q_index": 1,
+          "c_index": 2,
+          "q_lines": [
+            11,
+            20
+          ],
+          "c_lines": [
+            21,
+            30
+          ],
+          "sim": 0.9
+        }
+      ]
+    },
+    "collinearity_monotonic": {
+      "lis_len": 2,
+      "lis_ratio": 1.0,
+      "kendall_tau": 1.0
+    },
+    "collinearity_scrambled_boilerplate": {
+      "lis_len": 1,
+      "lis_ratio": 0.25,
+      "kendall_tau": -1.0
+    },
+    "verify_segments_default_scoring_note": "Default verify_segments(order_preserving=False) scores via thresholded Hungarian while emitting monotonic DP & collinearity as structural diagnostics; order_preserving=True switches scoring to monotonic DP.",
+    "idf_collapse_fix": {
+      "raw_idf_ubiquitous_token": 0.0,
+      "bm25_idf_ubiquitous_token": 0.133531,
+      "bm25_unseen_default_weight": 2.079442
+    }
+  }
+}

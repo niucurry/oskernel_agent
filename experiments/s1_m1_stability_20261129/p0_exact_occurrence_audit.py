@@ -205,7 +205,12 @@ def main() -> None:
                         arm_raw_occs["dual_final_k1"][rn].append(occ)
 
             dm_raw = json.loads((rep / "direct_m3" / "stage1_result.json").read_text(encoding="utf-8"))
-            dm_merged = canonical_merge_candidates(dm_raw.get("candidates", []), total_stage1_passes=3)
+            # Pin historical Phase-2 greedy merge for exact frozen-ledger occurrence parity.
+            dm_merged = canonical_merge_candidates(
+                dm_raw.get("candidates", []),
+                total_stage1_passes=3,
+                clustering_mode="greedy_legacy",
+            )
             dm_cons = [c for c in dm_merged if int(c.get("stage1_pass_hits", 0) or 0) >= 2]
             for idx, c in enumerate(dm_cons):
                 cl = assign_cluster(fam, c)

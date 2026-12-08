@@ -10,6 +10,7 @@ from loguru import logger
 from scipy.optimize import linear_sum_assignment
 
 from oskernel_agent.comparison.normalize.segmenter import Segment, segment_function
+from .alignment import compute_segment_collinearity, thresholded_monotonic_segment_alignment
 
 DEFAULT_OUTPUT_DIR = "data/output"
 SIM_THRESHOLD = 0.85
@@ -26,29 +27,68 @@ def _normalize_rows(mat: np.ndarray) -> np.ndarray:
     return mat / norms
 
 
-def _match_segments(qv: np.ndarray, cv: np.ndarray, q_segs, c_segs, threshold: float) -> dict:
-    """匈牙利最优一对一匹配，统计命中段对。"""
+def _match_segments(
+    qv: np.ndarray,
+    cv: np.ndarray,
+    q_segs,
+    c_segs,
+    threshold: float,
+    *,
+    order_preserving: bool = False,
+) -> dict:
+    """Threshold-first segment matching: prevents below-threshold edges from stealing valid matches.
+
+    Computes both threshold-filtered optimal bipartite matching (when `order_preserving=False`)
+    and exact O(nq*nc) threshold-first weighted monotonic sequence alignment DP, reporting
+    structural collinearity diagnostics (`monotonic_hits`, `structural_collinearity`, `kendall_tau`).
+    """
     if len(q_segs) == 0 or len(c_segs) == 0:
-        return {"hits": 0, "q_total": len(q_segs), "c_total": len(c_segs), "matched_segment_pairs": []}
+        return {
+            "hits": 0,
+            "q_total": len(q_segs),
+            "c_total": len(c_segs),
+            "matched_segment_pairs": [],
+            "monotonic_hits": 0,
+            "structural_collinearity": 0.0,
+            "kendall_tau": 0.0,
+        }
 
     sim = _normalize_rows(qv) @ _normalize_rows(cv).T  # (nq, nc)
-    rows, cols = linear_sum_assignment(-sim)  # 最大化相似度
-    pairs = []
-    for r, c in zip(rows, cols):
-        s = float(sim[r, c])
-        if s > threshold:
-            pairs.append(
-                {
-                    "q_lines": [q_segs[r].start_line, q_segs[r].end_line],
-                    "c_lines": [c_segs[c].start_line, c_segs[c].end_line],
-                    "sim": round(s, 4),
-                }
-            )
+    q_spans = [(s.start_line, s.end_line) for s in q_segs]
+    c_spans = [(s.start_line, s.end_line) for s in c_segs]
+    mono = thresholded_monotonic_segment_alignment(sim.tolist(), q_spans, c_spans, threshold)
+
+    if order_preserving:
+        pairs = [
+            {"q_lines": p["q_lines"], "c_lines": p["c_lines"], "sim": p["sim"]}
+            for p in mono["matched_segment_pairs"]
+        ]
+    else:
+        # Zero out inadmissible below-threshold edges BEFORE Hungarian matching so sub-threshold
+        # pairs can never steal rows/columns from admissible matches!
+        filtered = np.where(sim > threshold, sim, 0.0)
+        rows, cols = linear_sum_assignment(-filtered)
+        pairs = []
+        for r, c in zip(rows, cols):
+            s = float(filtered[r, c])
+            if s > threshold:
+                pairs.append(
+                    {
+                        "q_lines": [q_segs[r].start_line, q_segs[r].end_line],
+                        "c_lines": [c_segs[c].start_line, c_segs[c].end_line],
+                        "sim": round(s, 4),
+                    }
+                )
+    col = compute_segment_collinearity(pairs)
     return {
         "hits": len(pairs),
         "q_total": len(q_segs),
         "c_total": len(c_segs),
         "matched_segment_pairs": pairs,
+        "monotonic_hits": mono["hits"],
+        "monotonic_total_weight": mono["total_weight"],
+        "structural_collinearity": col["lis_ratio"],
+        "kendall_tau": col["kendall_tau"],
     }
 
 
@@ -166,8 +206,19 @@ def _select_segment_targets(
     return selected, len(eligible), selected_contents
 
 
-def verify_segments(data: dict, embedder, *, sim_threshold: float = SIM_THRESHOLD) -> dict:
-    """对 data["suspects"] 中 review/weak 档原地做分段验证、重打分、升降级。"""
+def verify_segments(
+    data: dict,
+    embedder,
+    *,
+    sim_threshold: float = SIM_THRESHOLD,
+    order_preserving: bool = False,
+) -> dict:
+    """对 data["suspects"] 中 review/weak 档原地做分段验证、重打分、升降级。
+
+    默认 `order_preserving=False` 使用先阈值后最大权 Hungarian 匹配计分，并将单调保序对齐
+    （`monotonic_hits` / `structural_collinearity` / `kendall_tau`）作为结构诊断指标上报；
+    显式传入 `order_preserving=True` 时切换为单调保序序列对齐计分。
+    """
     suspects = data.get("suspects", [])
     targets, eligible_count, selected_content_count = _select_segment_targets(suspects)
     logger.info(
@@ -216,7 +267,7 @@ def verify_segments(data: dict, embedder, *, sim_threshold: float = SIM_THRESHOL
         cv = (np.stack([vectors_by_text[seg.normalized_text] for seg in cs])
               if cs else np.zeros((0, getattr(embedder, "dim", 256))))
 
-        sh = _match_segments(qv, cv, qs, cs, sim_threshold)
+        sh = _match_segments(qv, cv, qs, cs, sim_threshold, order_preserving=order_preserving)
         q_cov = sh["hits"] / sh["q_total"] if sh["q_total"] else 0.0
         c_cov = sh["hits"] / sh["c_total"] if sh["c_total"] else 0.0
 

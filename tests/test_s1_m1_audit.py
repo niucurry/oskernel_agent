@@ -672,7 +672,7 @@ class TestPhase5CensusPatchedCratesAndSelectiveK2(unittest.TestCase):
             sl = build_obligation_gap_slice(
                 repo, cand, scope_graph=gr, repo_index=idx, base_max_lines=60, extra_budget_lines=100
             )
-            self.assertIn("宿主全仓完备普查证明", sl["rendered_text"])
+            self.assertIn("宿主已索引源码静态普查记录", sl["rendered_text"])
             self.assertIn("SIGTTIN", sl["rendered_text"])
             self.assertIn("enclosing=`impl OrphanSlot`", sl["rendered_text"])
 

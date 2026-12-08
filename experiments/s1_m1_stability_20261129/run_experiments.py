@@ -563,7 +563,7 @@ def run_exp3(
                 extra_body=extra_body,
                 guides=guides,
             )
-            d_merged = canonical_merge_candidates(d_res["candidates"], graph=graph)
+            d_merged = canonical_merge_candidates(d_res["candidates"], graph=graph, clustering_mode="greedy_legacy")
             direct_runs_items.append(d_merged)
             direct_evals.append(evaluate_run_against_gold(d_merged, gold_pos, gold_hn))
             direct_usd += d_res["egress"]["usd"]
@@ -590,7 +590,7 @@ def run_exp3(
                 extra_body=extra_body,
                 guides=guides,
             )
-            merged = canonical_merge_candidates(s1_res["candidates"] + plugin_cands, graph=graph)
+            merged = canonical_merge_candidates(s1_res["candidates"] + plugin_cands, graph=graph, clustering_mode="greedy_legacy")
             _write_json(ts_dir / "merged_candidates.json", merged)
             stage1_pool_runs.append(merged)
             stage1_pool_evals.append(evaluate_run_against_gold(merged, gold_pos, gold_hn))
@@ -1215,8 +1215,8 @@ def run_exp4(
                 temperature=0.30, extra_body=extra_body, guides=guides,
             )
             # Paired M=1 (Pass #1 only + plugins) vs M=3 Union vs M=3 Consensus (>=2/3 or plugin)!
-            p1_merged = canonical_merge_candidates((s1_res["candidates_by_pass"].get("1") or []) + plugin_cands, graph=graph)
-            union_merged = canonical_merge_candidates(s1_res["candidates"] + plugin_cands, graph=graph)
+            p1_merged = canonical_merge_candidates((s1_res["candidates_by_pass"].get("1") or []) + plugin_cands, graph=graph, clustering_mode="greedy_legacy")
+            union_merged = canonical_merge_candidates(s1_res["candidates"] + plugin_cands, graph=graph, clustering_mode="greedy_legacy")
             cons_kept, cons_dropped = filter_stage1_consensus(
                 union_merged, total_passes=stage1_passes, min_s1_hits=2, min_m1_hits=2, always_keep_plugins=True
             )

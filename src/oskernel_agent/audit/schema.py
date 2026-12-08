@@ -200,83 +200,385 @@ def items_match_canonically(
     return False, 0.0
 
 
+def _canonicalize_json_value(val: Any) -> Any:
+    """Recursively canonicalize nested dicts/lists/primitives for deterministic occurrence hashing."""
+    if val is None or isinstance(val, (bool, int, float, str)):
+        return val
+    if isinstance(val, dict):
+        return {str(k): _canonicalize_json_value(val[k]) for k in sorted(val.keys(), key=lambda x: str(x))}
+    if isinstance(val, (list, tuple)):
+        return [_canonicalize_json_value(x) for x in val]
+    if isinstance(val, set):
+        items = [_canonicalize_json_value(x) for x in val]
+        return sorted(items, key=lambda x: json.dumps(x, ensure_ascii=False, sort_keys=True))
+    return str(val)
+
+
+def _canonical_occurrence_key(item: dict[str, Any]) -> tuple:
+    """Strict, input-order-independent canonical total-order sort key for a raw occurrence."""
+    p = parse_span(str(item.get("location") or "")) or ("", 0, 0)
+    cls = str(item.get("taxonomy_class") or "")
+    sub = str(item.get("subtype") or "")
+    pass_idx = item.get("stage1_pass_index")
+    pass_k = int(pass_idx) if pass_idx is not None else -1
+    ev_tuple = tuple(sorted(str(s).strip() for s in (item.get("stage1_evidence_spans") or []) if isinstance(s, str)))
+    raw_full_payload = _canonicalize_json_value(item)
+    raw_sha = hashlib.sha256(
+        json.dumps(raw_full_payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    ).hexdigest()
+    return (
+        cls,
+        p[0],
+        p[1],
+        p[2],
+        sub,
+        candidate_digest(item),
+        str(item.get("source_kind") or "llm_stage1"),
+        str(item.get("source_name") or ""),
+        str(item.get("view_kind") or "clean_base"),
+        str(item.get("shard_id") or ""),
+        pass_k,
+        str(item.get("harvester_confidence") or "confident"),
+        str(item.get("enclosing_symbol") or ""),
+        str(item.get("doubt_note") or ""),
+        ev_tuple,
+        raw_sha,
+    )
+
+
+def correlation_cluster_candidates(
+    candidates: list[dict[str, Any]],
+    *,
+    graph: dict[str, Any] | None = None,
+    max_cluster_span: int = 55,
+    soft_negative_penalty: float = 0.35,
+) -> tuple[list[list[dict[str, Any]]], dict[str, Any]]:
+    """Permutation-invariant Constrained Signed-Graph Correlation Clustering.
+
+    Freezes pairwise similarity scores on raw occurrences (never mutating spans mid-loop),
+    defines the signed-edge disagreement objective:
+        Phi(P) = sum_{(i,j) in E+, c(i)!=c(j)} w_ij^+  +  sum_{(i,j) in E-, c(i)==c(j)} w_ij^-
+    with hard cannot-link constraints E^-_hard (cross-class, cross-file, or distant
+    non-overlapping branches inside a dispatcher function) and bounded cluster span diameter,
+    and performs deterministic agglomerative objective descent with canonical key tie-breaking.
+    """
+    n = len(candidates)
+    if n == 0:
+        return [], {"clustering_mode": "correlation", "input_count": 0, "cluster_count": 0, "disagreement_objective": 0.0}
+
+    # Normalize & canonically order all occurrences so output is provably permutation-invariant.
+    items: list[dict[str, Any]] = []
+    for raw in candidates:
+        it = dict(raw)
+        cls, sub = normalize_taxonomy(it.get("taxonomy_class"), it.get("subtype"))
+        it["taxonomy_class"] = cls
+        it["subtype"] = sub
+        if not it.get("enclosing_symbol"):
+            it["enclosing_symbol"] = resolve_enclosing_symbol(str(it.get("location") or ""), graph)
+        items.append(it)
+
+    order = sorted(range(n), key=lambda idx: _canonical_occurrence_key(items[idx]))
+    ordered = [items[idx] for idx in order]
+
+    # Exact block decomposition by `(taxonomy_class, file)`: hard cannot-link edges separate
+    # distinct classes and files, so solving per-block is 100% mathematically identical while
+    # cutting O(N^3) agglomeration to O(sum_g n_g^3) (>100x faster on large repos).
+    blocks: dict[tuple[str, str], list[int]] = {}
+    for pos, it in enumerate(ordered):
+        sp = parse_span(str(it.get("location") or ""))
+        bkey = (it["taxonomy_class"], sp[0] if sp is not None else f"__invalid__:{pos}")
+        blocks.setdefault(bkey, []).append(pos)
+
+    grouped_items: list[list[dict[str, Any]]] = []
+    pos_edge_total = 0.0
+    disagreement = 0.0
+
+    for bkey in sorted(blocks.keys()):
+        b_indices = blocks[bkey]
+        bn = len(b_indices)
+        if bn == 1:
+            grouped_items.append([ordered[b_indices[0]]])
+            continue
+        b_items = [ordered[k] for k in b_indices]
+        b_keys = [_canonical_occurrence_key(it) for it in b_items]
+        b_spans = [parse_span(str(it.get("location") or "")) for it in b_items]
+
+        weights: list[list[float]] = [[0.0] * bn for _ in range(bn)]
+        cannot_link: list[list[bool]] = [[False] * bn for _ in range(bn)]
+        for i in range(bn):
+            for j in range(i + 1, bn):
+                ci, cj = b_items[i], b_items[j]
+                pi, pj = b_spans[i], b_spans[j]
+                cls_i = ci["taxonomy_class"]
+                if pi is None or pj is None or pi[0] != pj[0]:
+                    cannot_link[i][j] = cannot_link[j][i] = True
+                    continue
+                ok, sc = items_match_canonically(ci, cj, graph=graph, require_same_class=True)
+                if ok and sc > 0.0:
+                    weights[i][j] = weights[j][i] = float(sc)
+                    pos_edge_total += float(sc)
+                else:
+                    ov = span_overlap_ratio(str(ci.get("location") or ""), str(cj.get("location") or ""))
+                    gap = max(0, max(pi[1], pj[1]) - min(pi[2], pj[2]) - 1)
+                    diam = max(pi[2], pj[2]) - min(pi[1], pj[1]) + 1
+                    if cls_i != "M1" and ((ov == 0.0 and gap > 12) or (diam > max_cluster_span and ov < 0.35)):
+                        cannot_link[i][j] = cannot_link[j][i] = True
+                    else:
+                        weights[i][j] = weights[j][i] = -float(soft_negative_penalty)
+
+        clusters: list[list[int]] = [[i] for i in range(bn)]
+
+        def _cluster_span_ok(cl_a: list[int], cl_b: list[int]) -> bool:
+            combined = cl_a + cl_b
+            los = [b_spans[k][1] for k in combined if b_spans[k] is not None]
+            his = [b_spans[k][2] for k in combined if b_spans[k] is not None]
+            if not los:
+                return True
+            span_diam = max(his) - min(los) + 1
+            if b_items[cl_a[0]]["taxonomy_class"] == "M1":
+                syms = {str(b_items[k].get("enclosing_symbol") or "") for k in combined}
+                if len(syms) == 1 and next(iter(syms)):
+                    return True
+                return span_diam <= 220
+            # Strictly enforce bounded span diameter for non-M1 clusters (no unbounded overlap chaining).
+            return span_diam <= max_cluster_span
+
+        while len(clusters) > 1:
+            best_merge: tuple[float, float, tuple, tuple, int, int] | None = None
+            m = len(clusters)
+            for a_idx in range(m):
+                cl_a = clusters[a_idx]
+                for b_idx in range(a_idx + 1, m):
+                    cl_b = clusters[b_idx]
+                    blocked = False
+                    pair_sum = 0.0
+                    pos_pairs = 0
+                    total_pairs = len(cl_a) * len(cl_b)
+                    for i in cl_a:
+                        for j in cl_b:
+                            if cannot_link[i][j]:
+                                blocked = True
+                                break
+                            w_ij = weights[i][j]
+                            pair_sum += w_ij
+                            if w_ij > 0.0:
+                                pos_pairs += 1
+                        if blocked:
+                            break
+                    if blocked or pair_sum <= 0.0 or (pos_pairs * 2 < total_pairs):
+                        continue
+                    if not _cluster_span_ok(cl_a, cl_b):
+                        continue
+                    avg_gain = pair_sum / total_pairs
+                    key_a = min(b_keys[i] for i in cl_a)
+                    key_b = min(b_keys[j] for j in cl_b)
+                    cand_rank = (round(avg_gain, 6), round(pair_sum, 6), key_a, key_b)
+                    if best_merge is None:
+                        best_merge = (cand_rank[0], cand_rank[1], cand_rank[2], cand_rank[3], a_idx, b_idx)
+                    else:
+                        cur_best = (best_merge[0], best_merge[1], best_merge[2], best_merge[3])
+                        if (cand_rank[0], cand_rank[1]) > (cur_best[0], cur_best[1]) or (
+                            (cand_rank[0], cand_rank[1]) == (cur_best[0], cur_best[1])
+                            and (cand_rank[2], cand_rank[3]) < (cur_best[2], cur_best[3])
+                        ):
+                            best_merge = (cand_rank[0], cand_rank[1], cand_rank[2], cand_rank[3], a_idx, b_idx)
+            if best_merge is None:
+                break
+            _, _, _, _, a_i, b_i = best_merge
+            clusters[a_i] = sorted(clusters[a_i] + clusters[b_i])
+            clusters.pop(b_i)
+
+        cl_id = [0] * bn
+        for cid, cl in enumerate(clusters):
+            for i in cl:
+                cl_id[i] = cid
+        for i in range(bn):
+            for j in range(i + 1, bn):
+                w_ij = weights[i][j]
+                if w_ij > 0.0 and cl_id[i] != cl_id[j]:
+                    disagreement += w_ij
+                elif w_ij < 0.0 and cl_id[i] == cl_id[j]:
+                    disagreement += abs(w_ij)
+        for cl in clusters:
+            grouped_items.append([b_items[i] for i in cl])
+
+    return grouped_items, {
+        "clustering_mode": "correlation",
+        "input_count": n,
+        "cluster_count": len(grouped_items),
+        "positive_edge_weight_total": round(pos_edge_total, 4),
+        "disagreement_objective": round(disagreement, 4),
+    }
+
+
+def _collect_cluster_witness_spans(members: list[dict[str, Any]]) -> list[str]:
+    """Preserve the deduplicated union of Stage-1 witness spans across all cluster occurrences."""
+    seen: set[str] = set()
+    ordered_spans: list[str] = []
+    for m in members:
+        raw_list = list(m.get("stage1_evidence_spans") or [])
+        loc = str(m.get("location") or "").strip()
+        if loc and loc not in raw_list:
+            raw_list.append(loc)
+        for sp in raw_list:
+            s = str(sp or "").strip()
+            if s and parse_span(s) is not None and s not in seen:
+                seen.add(s)
+                ordered_spans.append(s)
+    ordered_spans.sort(key=lambda s: parse_span(s) or ("", 0, 0))
+    return ordered_spans
+
+
 def canonical_merge_candidates(
     candidates: list[dict[str, Any]],
     *,
     graph: dict[str, Any] | None = None,
     total_stage1_passes: int | None = None,
+    clustering_mode: str = "correlation",
 ) -> list[dict[str, Any]]:
     """Deduplicate & merge overlapping candidates across shards, Stage-1 passes, and plugins.
 
-    Tracks Stage-1 multi-pass discovery frequency (`stage1_passes_seen`, `stage1_pass_hits`)
-    and selects the **medoid** (centroid) LLM candidate phrasing when multiple Stage-1 passes
-    discover the same canonical issue/merit, suppressing single-pass idiosyncratic wording or
-    spurious `doubt_note` drift.
+    Supports:
+      - `clustering_mode="correlation"` (v4 default): Permutation-invariant constrained
+        signed-graph correlation clustering with bounded span diameter & full witness-span
+        preservation across all merged occurrences.
+      - `clustering_mode="greedy_legacy"`: Legacy v3.4 sequential greedy merge for exact
+        historical ledger replay parity.
     """
     merged: list[dict[str, Any]] = []
     llm_obs_by_idx: list[list[dict[str, Any]]] = []
+    all_members_by_idx: list[list[dict[str, Any]]] = []
 
-    for raw in candidates:
-        item = dict(raw)
-        cls, sub = normalize_taxonomy(item.get("taxonomy_class"), item.get("subtype"))
-        item["taxonomy_class"] = cls
-        item["subtype"] = sub
-        if not item.get("enclosing_symbol"):
-            item["enclosing_symbol"] = resolve_enclosing_symbol(str(item.get("location") or ""), graph)
-        pass_idx = item.get("stage1_pass_index")
-        src_kind = str(item.get("source_kind") or "llm_stage1")
-        src_entry = {
-            "source_kind": src_kind,
-            "source_name": str(item.get("source_name") or "stage1"),
-            "stage1_pass_index": int(pass_idx) if pass_idx is not None else None,
-            "harvester_confidence": str(item.get("harvester_confidence") or "confident"),
-            "location": str(item.get("location") or ""),
-            "title": str(item.get("title") or ""),
-        }
-        matched_idx: int | None = None
-        best_score = 0.0
-        for idx, existing in enumerate(merged):
-            ok, sc = items_match_canonically(existing, item, graph=graph, require_same_class=True)
-            if ok and sc > best_score:
-                best_score = sc
-                matched_idx = idx
+    if clustering_mode == "correlation":
+        clusters, _diag = correlation_cluster_candidates(candidates, graph=graph)
+        for cl_members in clusters:
+            # Canonically order cluster members for strict full-output permutation invariance.
+            cl_members = sorted(cl_members, key=_canonical_occurrence_key)
+            llm_members = [m for m in cl_members if str(m.get("source_kind") or "llm_stage1") == "llm_stage1"]
+            plugin_members = [m for m in cl_members if str(m.get("source_kind") or "").startswith("plugin_")]
+            seed = dict(llm_members[0] if llm_members else cl_members[0])
 
-        if matched_idx is None:
-            item["provenance_sources"] = [src_entry]
-            item["doubt_notes"] = [str(item["doubt_note"]).strip()] if str(item.get("doubt_note") or "").strip() else []
-            merged.append(item)
-            llm_obs_by_idx.append([dict(item)] if src_kind == "llm_stage1" else [])
-        else:
-            ex = merged[matched_idx]
-            ex.setdefault("provenance_sources", []).append(src_entry)
-            dn = str(item.get("doubt_note") or "").strip()
-            if dn and dn not in ex.setdefault("doubt_notes", []):
-                ex["doubt_notes"].append(dn)
-            if src_kind == "llm_stage1":
-                llm_obs_by_idx[matched_idx].append(dict(item))
-            # Prefer LLM-written rich description over terse static-scanner stub while preserving plugin provenance!
-            if ex.get("source_kind", "").startswith("plugin_") and src_kind == "llm_stage1":
-                ex["title"] = item.get("title") or ex["title"]
-                ex["description"] = item.get("description") or ex["description"]
-                ex["subtype"] = item.get("subtype") or ex["subtype"]
-                if item.get("capability"):
-                    ex["capability"] = item["capability"]
-                if item.get("baseline_exceeded"):
-                    ex["baseline_exceeded"] = item["baseline_exceeded"]
-                ex["source_kind"] = "hybrid_plugin_and_llm"
-            elif ex.get("source_kind") == "llm_stage1" and src_kind.startswith("plugin_"):
-                ex["source_kind"] = "hybrid_plugin_and_llm"
-            # Expand merged span slightly only when spans genuinely overlap and stay localized.
-            pa, pb = parse_span(str(ex.get("location") or "")), parse_span(str(item.get("location") or ""))
-            if pa and pb and pa[0] == pb[0] and span_overlap_ratio(ex.get("location", ""), item.get("location", "")) >= 0.25:
-                lo = min(pa[1], pb[1])
-                hi = max(pa[2], pb[2])
-                if hi - lo + 1 <= 45:
-                    ex["location"] = f"{pa[0]}:{lo}-{hi}"
-            if ex.get("harvester_confidence") == "uncertain" and item.get("harvester_confidence") == "confident":
-                ex["harvester_confidence"] = "confident"
+            prov_list: list[dict[str, Any]] = []
+            doubt_notes: list[str] = []
+            has_confident = False
+            for m in cl_members:
+                pass_idx = m.get("stage1_pass_index")
+                src_kind = str(m.get("source_kind") or "llm_stage1")
+                prov_list.append({
+                    "source_kind": src_kind,
+                    "source_name": str(m.get("source_name") or "stage1"),
+                    "stage1_pass_index": int(pass_idx) if pass_idx is not None else None,
+                    "view_kind": str(m.get("view_kind") or ("plugin" if src_kind.startswith("plugin_") else "clean_base")),
+                    "shard_id": str(m.get("shard_id") or ""),
+                    "harvester_confidence": str(m.get("harvester_confidence") or "confident"),
+                    "location": str(m.get("location") or ""),
+                    "title": str(m.get("title") or ""),
+                })
+                dn = str(m.get("doubt_note") or "").strip()
+                if dn and dn not in doubt_notes:
+                    doubt_notes.append(dn)
+                if str(m.get("harvester_confidence") or "confident") == "confident":
+                    has_confident = True
 
-    # Finalize multi-pass frequency metadata & medoid canonical phrasing per cluster.
+            prov_list.sort(
+                key=lambda s: (
+                    s["source_kind"],
+                    s["source_name"],
+                    -1 if s["stage1_pass_index"] is None else s["stage1_pass_index"],
+                    s["view_kind"],
+                    s["shard_id"],
+                    s["location"],
+                    s["title"],
+                    s["harvester_confidence"],
+                )
+            )
+            doubt_notes.sort()
+
+            if llm_members and plugin_members:
+                seed["source_kind"] = "hybrid_plugin_and_llm"
+            seed["provenance_sources"] = prov_list
+            seed["doubt_notes"] = doubt_notes
+            seed["harvester_confidence"] = "confident" if has_confident else "uncertain"
+
+            # Keep representative `location` and `enclosing_symbol` paired; store span union separately!
+            parsed_spans = [parse_span(str(m.get("location") or "")) for m in cl_members]
+            valid_spans = [p for p in parsed_spans if p is not None]
+            if valid_spans and len({p[0] for p in valid_spans}) == 1:
+                lo_u = min(p[1] for p in valid_spans)
+                hi_u = max(p[2] for p in valid_spans)
+                seed["cluster_span_union"] = f"{valid_spans[0][0]}:{lo_u}-{hi_u}"
+            else:
+                seed["cluster_span_union"] = str(seed.get("location") or "")
+
+            merged.append(seed)
+            llm_obs_by_idx.append([dict(m) for m in llm_members])
+            all_members_by_idx.append(cl_members)
+    elif clustering_mode == "greedy_legacy":
+        for raw in candidates:
+            item = dict(raw)
+            cls, sub = normalize_taxonomy(item.get("taxonomy_class"), item.get("subtype"))
+            item["taxonomy_class"] = cls
+            item["subtype"] = sub
+            if not item.get("enclosing_symbol"):
+                item["enclosing_symbol"] = resolve_enclosing_symbol(str(item.get("location") or ""), graph)
+            pass_idx = item.get("stage1_pass_index")
+            src_kind = str(item.get("source_kind") or "llm_stage1")
+            src_entry = {
+                "source_kind": src_kind,
+                "source_name": str(item.get("source_name") or "stage1"),
+                "stage1_pass_index": int(pass_idx) if pass_idx is not None else None,
+                "view_kind": str(item.get("view_kind") or ("plugin" if src_kind.startswith("plugin_") else "clean_base")),
+                "shard_id": str(item.get("shard_id") or ""),
+                "harvester_confidence": str(item.get("harvester_confidence") or "confident"),
+                "location": str(item.get("location") or ""),
+                "title": str(item.get("title") or ""),
+            }
+            matched_idx: int | None = None
+            best_score = 0.0
+            for idx, existing in enumerate(merged):
+                ok, sc = items_match_canonically(existing, item, graph=graph, require_same_class=True)
+                if ok and sc > best_score:
+                    best_score = sc
+                    matched_idx = idx
+
+            if matched_idx is None:
+                item["provenance_sources"] = [src_entry]
+                item["doubt_notes"] = [str(item["doubt_note"]).strip()] if str(item.get("doubt_note") or "").strip() else []
+                merged.append(item)
+                llm_obs_by_idx.append([dict(item)] if src_kind == "llm_stage1" else [])
+                all_members_by_idx.append([dict(item)])
+            else:
+                ex = merged[matched_idx]
+                ex.setdefault("provenance_sources", []).append(src_entry)
+                dn = str(item.get("doubt_note") or "").strip()
+                if dn and dn not in ex.setdefault("doubt_notes", []):
+                    ex["doubt_notes"].append(dn)
+                if src_kind == "llm_stage1":
+                    llm_obs_by_idx[matched_idx].append(dict(item))
+                all_members_by_idx[matched_idx].append(dict(item))
+                if ex.get("source_kind", "").startswith("plugin_") and src_kind == "llm_stage1":
+                    ex["title"] = item.get("title") or ex["title"]
+                    ex["description"] = item.get("description") or ex["description"]
+                    ex["subtype"] = item.get("subtype") or ex["subtype"]
+                    if item.get("capability"):
+                        ex["capability"] = item["capability"]
+                    if item.get("baseline_exceeded"):
+                        ex["baseline_exceeded"] = item["baseline_exceeded"]
+                    ex["source_kind"] = "hybrid_plugin_and_llm"
+                elif ex.get("source_kind") == "llm_stage1" and src_kind.startswith("plugin_"):
+                    ex["source_kind"] = "hybrid_plugin_and_llm"
+                pa, pb = parse_span(str(ex.get("location") or "")), parse_span(str(item.get("location") or ""))
+                if pa and pb and pa[0] == pb[0] and span_overlap_ratio(ex.get("location", ""), item.get("location", "")) >= 0.25:
+                    lo = min(pa[1], pb[1])
+                    hi = max(pa[2], pb[2])
+                    if hi - lo + 1 <= 45:
+                        ex["location"] = f"{pa[0]}:{lo}-{hi}"
+                if ex.get("harvester_confidence") == "uncertain" and item.get("harvester_confidence") == "confident":
+                    ex["harvester_confidence"] = "confident"
+    else:
+        raise ValueError(f"Unknown clustering_mode: {clustering_mode!r}")
+
+    # Finalize multi-pass frequency metadata, witness-span union & medoid canonical phrasing per cluster.
     for idx, it in enumerate(merged):
         prov = it.get("provenance_sources") or []
         passes_seen = sorted({
@@ -284,42 +586,64 @@ def canonical_merge_candidates(
             for s in prov
             if s.get("stage1_pass_index") is not None
         })
+        views_seen = sorted({
+            str(s.get("view_kind") or "clean_base")
+            for s in prov
+            if s.get("view_kind")
+        })
         has_plugin = any(str(s.get("source_kind") or "").startswith("plugin_") for s in prov)
         it["stage1_passes_seen"] = passes_seen
         it["stage1_pass_hits"] = len(passes_seen)
+        it["stage1_view_kinds_seen"] = views_seen
+        it["stage1_distinct_views_count"] = len(views_seen)
         it["has_plugin_corroboration"] = has_plugin
+        # Preserve EVERY occurrence's witness set through merge (never lose spans on medoid swap!).
+        it["stage1_evidence_spans"] = _collect_cluster_witness_spans(all_members_by_idx[idx])
 
         llm_obs_raw = llm_obs_by_idx[idx]
-        # Collapse to at most ONE representative per distinct `stage1_pass_index` so a single pass
-        # emitting multiple fragments cannot double-weight the medoid!
+        # Collapse to at most ONE representative per distinct `stage1_pass_index` when multi-pass
+        # (`len(passes_seen) >= 2` or `total_stage1_passes >= 2`), while keeping distinct shard/view
+        # observations when running single-pass multi-view discovery (`M == 1`).
+        is_multipass = (len(passes_seen) >= 2) or bool(total_stage1_passes and total_stage1_passes >= 2)
         per_pass_obs: list[dict[str, Any]] = []
         seen_pass_keys: set[Any] = set()
         for o in llm_obs_raw:
             pk = o.get("stage1_pass_index")
-            if pk is not None:
+            if pk is not None and (is_multipass or clustering_mode == "greedy_legacy"):
                 if pk in seen_pass_keys:
                     continue
                 seen_pass_keys.add(pk)
             per_pass_obs.append(o)
 
         if len(per_pass_obs) >= 2:
-            # Pick medoid LLM observation across distinct passes (deterministic tie-break via digest).
+            # Pick exact Fréchet medoid LLM observation (strict total-order deterministic tie-break).
             blobs = [
                 f"{o.get('title', '')} {o.get('capability', '')} {o.get('description', '')}"
                 for o in per_pass_obs
             ]
             best_pos = 0
-            best_key = (-1.0, "")
+            best_key: tuple | None = None
             for i in range(len(per_pass_obs)):
                 sim_sum = sum(text_similarity(blobs[i], blobs[j]) for j in range(len(per_pass_obs)) if j != i)
-                key = (round(sim_sum, 6), candidate_digest(per_pass_obs[i]))
-                if key > best_key:
+                if clustering_mode == "greedy_legacy":
+                    key: tuple = (round(sim_sum, 6), candidate_digest(per_pass_obs[i]))
+                else:
+                    key = (round(sim_sum, 6), candidate_digest(per_pass_obs[i]), _canonical_occurrence_key(per_pass_obs[i]))
+                if best_key is None or key > best_key:
                     best_key = key
                     best_pos = i
             med = per_pass_obs[best_pos]
-            it["merged_span"] = it["location"]
+            it["merged_span"] = it.get("cluster_span_union") or it["location"]
             it["medoid_pass_index"] = med.get("stage1_pass_index")
             it["location"] = med.get("location") or it["location"]
+            if clustering_mode != "greedy_legacy":
+                # Keep `location` and `enclosing_symbol` strictly paired from the chosen medoid
+                # (never falling back to a different seed occurrence's symbol when medoid has `""`!).
+                if "enclosing_symbol" in med and med["enclosing_symbol"] is not None:
+                    it["enclosing_symbol"] = str(med["enclosing_symbol"])
+                else:
+                    it["enclosing_symbol"] = resolve_enclosing_symbol(str(it.get("location") or ""), graph)
+                it["view_kind"] = str(med.get("view_kind") or it.get("view_kind") or "clean_base")
             it["title"] = med.get("title") or it["title"]
             it["description"] = med.get("description") or it["description"]
             it["subtype"] = med.get("subtype") or it["subtype"]
@@ -328,24 +652,26 @@ def canonical_merge_candidates(
             it["baseline_exceeded"] = str(med.get("baseline_exceeded") or "")
 
             # Strict doubt-presence threshold across distinct scheduled passes:
-            # require >= ceil(sched_passes / 2) AND >= 2 passes when multi-pass (`M >= 2`).
+            # require >= ceil(sched_passes / 2) AND >= 2 passes when multi-pass (`sched_m >= 2`).
             pass_has_doubt: dict[Any, str] = {}
             for o in llm_obs_raw:
-                pkey = o.get("stage1_pass_index") if o.get("stage1_pass_index") is not None else id(o)
+                pkey = o.get("stage1_pass_index") if (o.get("stage1_pass_index") is not None and is_multipass) else id(o)
                 dn_o = str(o.get("doubt_note") or "").strip()
                 if dn_o and pkey not in pass_has_doubt:
                     pass_has_doubt[pkey] = dn_o
             sched_m = max(int(total_stage1_passes or 0), len(passes_seen), len(per_pass_obs))
-            doubt_req = max(2, (sched_m + 1) // 2) if sched_m >= 2 else 1
+            doubt_req = max(2, (sched_m + 1) // 2) if (is_multipass or sched_m >= 2) else 1
             it["doubt_note_pass_count"] = len(pass_has_doubt)
             if len(pass_has_doubt) >= doubt_req:
                 med_doubt = str(med.get("doubt_note") or "").strip()
-                it["doubt_note"] = med_doubt or next(iter(pass_has_doubt.values()))
+                it["doubt_note"] = med_doubt or sorted(pass_has_doubt.values())[0]
             else:
                 it["doubt_note"] = ""
         else:
-            it["merged_span"] = it["location"]
+            it["merged_span"] = it.get("cluster_span_union") or it["location"]
             it["medoid_pass_index"] = per_pass_obs[0].get("stage1_pass_index") if per_pass_obs else None
+            if per_pass_obs:
+                it["view_kind"] = str(per_pass_obs[0].get("view_kind") or it.get("view_kind") or "clean_base")
             # For a singleton in multi-pass mode (`total_stage1_passes >= 2`), suppress lone doubt unless M==1.
             if total_stage1_passes and total_stage1_passes >= 2 and not has_plugin:
                 it["doubt_note_pass_count"] = 1 if (it.get("doubt_notes") or []) else 0
@@ -358,7 +684,7 @@ def canonical_merge_candidates(
     def _sort_key(it: dict[str, Any]) -> tuple:
         p = parse_span(str(it.get("location") or "")) or ("", 0, 0)
         cls_order = {"S1": 0, "M1": 1, "S2": 2, "S3": 3}.get(it["taxonomy_class"], 9)
-        return (cls_order, p[0], p[1], p[2], str(it.get("title") or ""))
+        return (cls_order, p[0], p[1], p[2], str(it.get("title") or ""), candidate_digest(it))
 
     merged.sort(key=_sort_key)
     for idx, it in enumerate(merged, 1):

@@ -153,12 +153,17 @@ class RecordingProxy:
                             raise BudgetRefused('recording_unavailable')
                         reservation = proxy.budget.reserve(payload, f'{proxy._budget_segment}:{seq}')
                         record.update(budget_request_id=reservation, forwarded=True)
-                    except (BudgetRefused, OSError, ValueError):
+                    except (BudgetRefused, OSError, ValueError) as exc:
                         # 402 is non-retryable in the client helper; never turn
                         # a budget denial into a 429/5xx retry loop.
-                        record.update(status=402, forwarded=False, error='request_budget_refused')
+                        record.update(
+                            status=402,
+                            forwarded=False,
+                            error='request_budget_refused',
+                            budget_reason=str(exc),
+                        )
                         record_log(proxy.responses, record)
-                        self.send_error(402, 'request budget unavailable or exhausted')
+                        self.send_error(402, f'request budget unavailable or exhausted ({exc})')
                         return
                 raw = b""
                 try:

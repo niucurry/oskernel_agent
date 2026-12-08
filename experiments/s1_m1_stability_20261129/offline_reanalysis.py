@@ -128,7 +128,8 @@ def analyze_family(folder: str, fam: str, rep_indices: list[int], *, label: str)
 
     for r in rep_indices:
         d_raw = json.loads((DATA_ROOT / folder / fam / f"direct_rep{r}/stage1_result.json").read_text())["candidates"]
-        direct_runs.append(canonical_merge_candidates(d_raw, graph=graph))
+        # Pin historical Phase-2 greedy merge for exact frozen-ledger occurrence parity.
+        direct_runs.append(canonical_merge_candidates(d_raw, graph=graph, clustering_mode="greedy_legacy"))
 
         s1_cands = json.loads((DATA_ROOT / folder / fam / f"twostage_rep{r}/merged_candidates.json").read_text())
         s1_runs.append(s1_cands)
@@ -196,7 +197,7 @@ def analyze_family(folder: str, fam: str, rep_indices: list[int], *, label: str)
         for pos, idx in enumerate(sub, 1):
             for c in direct_runs[idx]:
                 tagged.append({**c, "stage1_pass_index": pos})
-        m_all = canonical_merge_candidates(tagged, graph=graph)
+        m_all = canonical_merge_candidates(tagged, graph=graph, clustering_mode="greedy_legacy")
         kept, _ = filter_stage1_consensus(m_all, total_passes=2, min_s1_hits=min_hits, min_m1_hits=min_hits, always_keep_plugins=False)
         return kept
 
@@ -205,7 +206,7 @@ def analyze_family(folder: str, fam: str, rep_indices: list[int], *, label: str)
         for pos, idx in enumerate(sub, 1):
             for c in s1_runs[idx]:
                 tagged.append({**c, "stage1_pass_index": pos})
-        m_all = canonical_merge_candidates(tagged, graph=graph)
+        m_all = canonical_merge_candidates(tagged, graph=graph, clustering_mode="greedy_legacy")
         kept, _ = filter_stage1_consensus(m_all, total_passes=2, min_s1_hits=min_s1, min_m1_hits=min_m1, always_keep_plugins=True)
         acc = []
         for cl in kept:

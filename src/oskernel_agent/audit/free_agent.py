@@ -26,7 +26,12 @@ from typing import Any
 from oskernel_agent.engines.request_recorder import RecordingProxy
 
 from .guides_loader import load_guides, render_guides_for_prompt
-from .harvester import compute_usage_cost, extract_json_object, post_chat_completion
+from .harvester import (
+    compute_usage_cost,
+    dispatch_budgeted_chat_completion,
+    extract_json_object,
+    reconcile_egress_ledger,
+)
 from .repo_index import FrozenRepoIndex
 from .schema import parse_span
 
@@ -34,10 +39,21 @@ from .schema import parse_span
 # Used for conservative worst-case pre-dispatch atomic budget reservation.
 MODEL_PEAK_PRICING_USD_PER_M: dict[str, tuple[float, float]] = {
     "deepseek-flash": (0.30, 1.20),
+    "deepseek-v4.1-flash": (0.30, 1.20),
+    "deepseek-v4.1-flash-1017": (0.30, 1.20),
     "deepseek-v4-pro": (1.32, 3.96),
     "deepseek-chat": (0.30, 1.20),
     "deepseek-reasoner": (1.32, 3.96),
 }
+
+
+def _extract_cache_hit_tokens(usage: dict[str, Any] | None) -> int:
+    """Extract cached prompt tokens across DeepSeek and OpenAI/Bailian usage schemas."""
+    if not isinstance(usage, dict):
+        return 0
+    details = usage.get("prompt_tokens_details")
+    cached = details.get("cached_tokens") if isinstance(details, dict) else 0
+    return int(usage.get("prompt_cache_hit_tokens") or cached or 0)
 
 
 class DollarBudget:
@@ -96,7 +112,7 @@ class DollarBudget:
             # Conservative peak fallback from reported token counts (respecting cache hit tokens if provided)
             pt = int(usage.get("prompt_tokens") or 0)
             ct = int(usage.get("completion_tokens") or 0)
-            hit = int(usage.get("prompt_cache_hit_tokens") or 0)
+            hit = _extract_cache_hit_tokens(usage)
             miss = max(0, pt - hit)
             # Peak cache-hit is 0.1x of uncached input on DeepSeek; conservatively bill 0.15x hit + 1.0x miss
             actual_usd = ((miss * self.peak_in_per_m) + (hit * self.peak_in_per_m * 0.15) + (ct * self.peak_out_per_m)) / 1_000_000.0
@@ -332,12 +348,6 @@ def run_free_exploration_agent(
                         eff_max_out = cand_out
                         break
 
-            reserved = budget.reserve(prompt_chars, eff_max_out, tag=f"free_turn_{turn}")
-            if reserved is None:
-                stop_reason = budget.stop_reason or "budget_exhausted_before_turn"
-                break
-
-            proxy.label = f"free-turn-{turn:02d}"
             req_payload = {
                 "model": model,
                 "messages": messages,
@@ -347,29 +357,39 @@ def run_free_exploration_agent(
                 "thinking": {"type": "disabled"},
                 "response_format": {"type": "json_object"},
             }
-            comp = post_chat_completion(proxy.base_url, req_payload, timeout=timeout_s)
-            usages.append(comp.get("usage"))
+            comp = dispatch_budgeted_chat_completion(
+                proxy.base_url,
+                req_payload,
+                timeout=timeout_s,
+                max_transient_retries=2,
+                label=f"free-turn-{turn:02d}",
+                dollar_budget=budget,
+                budget_tag=f"free_turn_{turn}",
+                usages=usages,
+                max_completion_tokens=eff_max_out,
+            )
+            if comp.get("dollar_cap_refused"):
+                stop_reason = budget.stop_reason or "budget_exhausted_before_turn"
+                break
             if comp.get("error"):
                 err_s = str(comp["error"])
-                if "HTTP 402" in err_s or "insufficient_balance" in err_s.lower():
-                    budget.settle(reserved, actual_usd=0.0, tag=f"free_turn_{turn}_402")
+                if comp.get("provider_billing_402"):
                     stop_reason = f"billing_402_turn_{turn}"
                     break
-                budget.settle(reserved, actual_usd=None, tag=f"free_turn_{turn}_err")
+                if comp.get("local_request_budget_refused"):
+                    stop_reason = f"request_budget_turn_{turn}"
+                    break
                 turn_logs.append({"turn": turn, "error": err_s[:200]})
                 stop_reason = f"api_error_turn_{turn}"
                 break
 
             usage = comp.get("usage") or {}
             pt = int(usage.get("prompt_tokens") or 0)
-            hit = int(usage.get("prompt_cache_hit_tokens") or 0)
+            hit = _extract_cache_hit_tokens(usage)
             ct = int(usage.get("completion_tokens") or 0)
             total_prompt_tokens += pt
             total_cache_hit_tokens += hit
             total_completion_tokens += ct
-            # Use exact harvester pricing formula for actual settled USD!
-            actual_turn_usd = compute_usage_cost([usage])["usd"]
-            budget.settle(reserved, actual_usd=actual_turn_usd, usage=usage, tag=f"free_turn_{turn}")
 
             content = str(comp.get("content") or "")
             parsed = extract_json_object(content)
@@ -483,6 +503,8 @@ def run_free_exploration_agent(
             "external_verification_files_read": sorted(delivered_external_lines.keys()),
             "external_verification_lines_delivered": delivered_ext_total,
         },
+        "egress": compute_usage_cost(usages),
+        "egress_reconciliation": reconcile_egress_ledger(egress_dir, len(usages), None) if egress_dir else None,
         "tokens": {
             "prompt_tokens": total_prompt_tokens,
             "prompt_cache_hit_tokens": total_cache_hit_tokens,
@@ -638,14 +660,6 @@ def run_strong_single_agent(
                 messages[-1]["content"] += (
                     f"\n\n[TURN {turn}/{max_turns}] 这是最后一轮，请检查草稿箱并调用 `submit_report` 完成提交。"
                 )
-            prompt_chars = sum(len(m["content"]) for m in messages)
-            reserved = budget.reserve(prompt_chars, max_completion_tokens, tag=f"strong_turn_{turn}")
-            if reserved is None:
-                truncated_by_safety_fuse = True
-                stop_reason = f"safety_fuse_reached_turn_{turn}"
-                break
-
-            proxy.label = f"strong-turn-{turn:02d}"
             req_payload = {
                 "model": model,
                 "messages": messages,
@@ -655,29 +669,42 @@ def run_strong_single_agent(
                 "thinking": {"type": "disabled"},
                 "response_format": {"type": "json_object"},
             }
-            comp = post_chat_completion(proxy.base_url, req_payload, timeout=timeout_s)
-            usages.append(comp.get("usage"))
+            comp = dispatch_budgeted_chat_completion(
+                proxy.base_url,
+                req_payload,
+                timeout=timeout_s,
+                max_transient_retries=2,
+                label=f"strong-turn-{turn:02d}",
+                dollar_budget=budget,
+                budget_tag=f"strong_turn_{turn}",
+                usages=usages,
+                max_completion_tokens=max_completion_tokens,
+            )
+            if comp.get("dollar_cap_refused"):
+                truncated_by_safety_fuse = True
+                stop_reason = f"safety_fuse_reached_turn_{turn}"
+                break
             if comp.get("error"):
                 err_s = str(comp["error"])
-                if "HTTP 402" in err_s or "insufficient_balance" in err_s.lower():
-                    budget.settle(reserved, actual_usd=0.0, tag=f"strong_turn_{turn}_402")
+                if comp.get("provider_billing_402"):
                     truncated_by_safety_fuse = True
                     stop_reason = f"billing_402_turn_{turn}"
                     break
-                budget.settle(reserved, actual_usd=None, tag=f"strong_turn_{turn}_err")
+                if comp.get("local_request_budget_refused"):
+                    truncated_by_safety_fuse = True
+                    stop_reason = f"request_budget_turn_{turn}"
+                    break
                 turn_logs.append({"turn": turn, "error": err_s[:200]})
                 stop_reason = f"api_error_turn_{turn}"
                 break
 
             usage = comp.get("usage") or {}
             pt = int(usage.get("prompt_tokens") or 0)
-            hit = int(usage.get("prompt_cache_hit_tokens") or 0)
+            hit = _extract_cache_hit_tokens(usage)
             ct = int(usage.get("completion_tokens") or 0)
             total_prompt_tokens += pt
             total_cache_hit_tokens += hit
             total_completion_tokens += ct
-            actual_turn_usd = compute_usage_cost([usage])["usd"]
-            budget.settle(reserved, actual_usd=actual_turn_usd, usage=usage, tag=f"strong_turn_{turn}")
 
             content = str(comp.get("content") or "")
             parsed = extract_json_object(content)
@@ -848,6 +875,7 @@ def run_strong_single_agent(
             "external_verification_lines_delivered": delivered_ext_total,
         },
         "egress": compute_usage_cost(usages),
+        "egress_reconciliation": reconcile_egress_ledger(egress_dir, len(usages), None) if egress_dir else None,
         "tokens": {
             "prompt_tokens": total_prompt_tokens,
             "prompt_cache_hit_tokens": total_cache_hit_tokens,

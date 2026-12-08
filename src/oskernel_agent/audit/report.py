@@ -32,6 +32,8 @@ def build_delivery_report(
     confirmed_s2s3: list[dict[str, Any]] = []
     needs_human_review: list[dict[str, Any]] = []
     refuted: list[dict[str, Any]] = []
+    unavailable_early_stopped: list[dict[str, Any]] = []
+    eligible_scored_pool: list[dict[str, Any]] = []
 
     for row in stage2_result.get("items") or []:
         cand = row["candidate"]
@@ -45,6 +47,20 @@ def build_delivery_report(
             "verified_spans": row["verified_spans"],
             "verified_counterevidence_spans": row["verified_counterevidence_spans"],
         }
+        completed_k = int(agg.get("completed_k", row.get("completed_k", len(row.get("votes") or []))) or 0)
+        scheduled_k = int(agg.get("scheduled_k", row.get("scheduled_k", 0)) or 0)
+        effective_k = int(agg.get("effective_k", row.get("effective_k", completed_k)) or 0)
+        exec_inc = bool(agg.get("execution_incomplete", row.get("execution_incomplete", False)))
+        stopped_early = bool(agg.get("stopped_early", row.get("stopped_early", row.get("early_stopped_k2", False))))
+        raw_post = row.get("posterior_p_valid")
+        if raw_post is None and isinstance((row.get("policy_aggregations") or {}).get("msprt"), dict):
+            raw_post = row["policy_aggregations"]["msprt"].get("posterior_p_valid")
+        posterior_p_valid = 0.0 if completed_k == 0 else raw_post
+        score_eligible = bool(row.get("score_eligible", (completed_k > 0) and (not exec_inc)))
+        pol_status = str(
+            agg.get("status")
+            or ("unavailable_early_stopped" if agg.get("final_decision") is None else ("execution_incomplete" if exec_inc else "ok"))
+        )
         entry = {
             "item_id": row["item_id"],
             "taxonomy_class": cand.get("taxonomy_class", "S1"),
@@ -60,19 +76,45 @@ def build_delivery_report(
             "stage1_pass_hits": cand.get("stage1_pass_hits", 1),
             "stage1_total_passes": cand.get("stage1_total_passes", 1),
             "harvester_confidence_hidden_from_stage2": cand.get("harvester_confidence", ""),
+            "policy_status": pol_status,
             "decision": agg["final_decision"],
             "effective_verdict": agg["effective_verdict"],
             "majority_lean": agg.get("majority_lean", agg["effective_verdict"]),
             "vote_counts": agg["vote_counts"],
+            "scheduled_k": scheduled_k,
+            "completed_k": completed_k,
+            "effective_k": effective_k,
+            "execution_incomplete": exec_inc,
+            "stopped_early": stopped_early,
+            "posterior_p_valid": posterior_p_valid,
+            "score_eligible": score_eligible,
             "unanimous": agg["unanimous"],
             "adjudication_reason": agg["reason"],
             "verified_spans": agg["verified_spans"],
             "verified_counterevidence_spans": agg["verified_counterevidence_spans"],
             "evidence_source": "host_supplied_source_slices",
         }
+        eligible_scored_pool.append({
+            "item_id": entry["item_id"],
+            "taxonomy_class": entry["taxonomy_class"],
+            "subtype": entry["subtype"],
+            "location": entry["location"],
+            "policy_status": pol_status,
+            "decision": entry["decision"],
+            "effective_verdict": entry["effective_verdict"],
+            "scheduled_k": scheduled_k,
+            "completed_k": completed_k,
+            "effective_k": effective_k,
+            "execution_incomplete": exec_inc,
+            "stopped_early": stopped_early,
+            "posterior_p_valid": posterior_p_valid,
+            "score_eligible": score_eligible,
+        })
         dec = agg["final_decision"]
         cls = str(cand.get("taxonomy_class") or "S1").upper()
-        if dec == "confirmed":
+        if pol_status == "unavailable_early_stopped" or dec is None:
+            unavailable_early_stopped.append(entry)
+        elif dec == "confirmed":
             if cls == "S1":
                 confirmed_s1.append(entry)
             elif cls == "M1":
@@ -81,8 +123,10 @@ def build_delivery_report(
                 confirmed_s2s3.append(entry)
         elif dec == "needs_human_review":
             needs_human_review.append(entry)
-        else:
+        elif dec == "refuted":
             refuted.append(entry)
+        else:
+            needs_human_review.append(entry)
 
     return {
         "schema_version": 2,
@@ -100,12 +144,15 @@ def build_delivery_report(
             "confirmed_s2s3_auxiliary": len(confirmed_s2s3),
             "needs_human_review": len(needs_human_review),
             "refuted": len(refuted),
+            "unavailable_early_stopped": len(unavailable_early_stopped),
         },
         "confirmed_s1": confirmed_s1,
         "confirmed_m1": confirmed_m1,
         "confirmed_s2s3": confirmed_s2s3,
         "needs_human_review": needs_human_review,
         "refuted": refuted,
+        "unavailable_early_stopped": unavailable_early_stopped,
+        "eligible_scored_pool": eligible_scored_pool,
     }
 
 

@@ -117,7 +117,7 @@ def cmd_preflight(args: argparse.Namespace) -> None:
     manifest = _get_manifest(ms_repo)
     ms_idx = FrozenRepoIndex(ms_repo)
     cart = HostCartographer(ms_idx, manifest)
-    mv = cart.build_multi_view_units(max_lines_per_unit=560)
+    mv = cart.build_multi_view_units(max_lines_per_unit=560, packing_strategy="greedy_v3")
 
     old_sb = build_coverage_shards(ms_repo, scope_files=manifest, max_lines_per_shard=520)
     old_codeliv = cart.evaluate_relation_codelivery([{"file_ranges": sh["chunks"], "files": sh["files"]} for sh in old_sb["shards"]])
@@ -245,7 +245,7 @@ def _run_multiview_v2_once(
         harvest_bundle = flat_sb
         arm_label = "horizontal_flat_v2"
     else:
-        mv = cart.build_multi_view_units(max_lines_per_unit=560)
+        mv = cart.build_multi_view_units(max_lines_per_unit=560, packing_strategy="greedy_v3")
         for u in mv["shards"]:
             u["_repo_index"] = ms_idx
         harvest_bundle = {"shards": mv["shards"], "graph": scope_graph, "meta": {k: v for k, v in mv.items() if k != "shards"}}
@@ -279,7 +279,7 @@ def _run_multiview_v2_once(
         plug_cands, _ = plug_reg.run_all(ms_repo, scope_graph, scope_files=manifest)
 
         # Deduplicate cross-view candidates by canonical root-cause matching before Stage 2!
-        merged_pool = canonical_merge_candidates(list(s1["candidates"]) + list(plug_cands), total_stage1_passes=1)
+        merged_pool = canonical_merge_candidates(list(s1["candidates"]) + list(plug_cands), total_stage1_passes=1, clustering_mode="greedy_legacy")
         _write_json(pool_path, merged_pool)
 
     # Stage 2: GapVerify v2 (2-hop cross-scope resolution) + Live Adaptive-K2 on every merged candidate
