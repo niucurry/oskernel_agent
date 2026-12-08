@@ -1014,6 +1014,74 @@ class TestV4Round3CounterexampleGuards(unittest.TestCase):
         # Non-DeepSeek base_url must immediately return None without making any network call
         self.assertIsNone(_query_cny_balance("https://dashscope.aliyuncs.com/compatible-mode/v1", "sk-test-non-ds"))
 
+    def test_thin_wrapper_3hop_unfolding_preserves_doc_and_stops_at_depth3(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            (repo / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["kernel"]\n[patch.crates-io]\ndemo-vm = { path = "vendor/demo-vm" }\n',
+                encoding="utf-8",
+            )
+            (repo / "vendor/demo-vm").mkdir(parents=True)
+            (repo / "vendor/demo-vm/Cargo.toml").write_text(
+                '[package]\nname = "demo-vm"\nversion = "0.1.0"\n',
+                encoding="utf-8",
+            )
+            (repo / "vendor/demo-vm/src").mkdir(parents=True)
+            (repo / "vendor/demo-vm/src/lib.rs").write_text(
+                "#[extern_trait(VmProxy)]\npub trait VmOps { fn write(&mut self, dst: usize); }\n"
+                "pub fn vm_write_slice(dst: usize) {\n"
+                "    VmProxy::new().write(dst);\n"
+                "}\n"
+                "pub fn vm_write(dst: usize) {\n"
+                "    vm_write_slice(dst);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (repo / "kernel/src").mkdir(parents=True)
+            (repo / "kernel/src/hop4.rs").write_text(
+                "pub fn hop4_should_not_unfold() {\n"
+                "    let _x = 42;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (repo / "kernel/src/access.rs").write_text(
+                "/// Enables scoped user access allowing page faults in kernel.\n"
+                "pub fn scoped_user_access<R>(f: impl FnOnce() -> R) -> R {\n"
+                "    hop4_should_not_unfold();\n"
+                "    f()\n"
+                "}\n\n"
+                "struct Vm;\n"
+                "#[extern_trait]\n"
+                "unsafe impl VmOps for Vm {\n"
+                "    fn write(&mut self, dst: usize) {\n"
+                "        scoped_user_access(|| { let _ = dst; });\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (repo / "kernel/src/tty.rs").write_text(
+                "pub fn tty_ioctl(ptr: usize) {\n"
+                "    let _g = lock();\n"
+                "    vm_write(ptr);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            idx = FrozenRepoIndex(repo)
+            sh = build_coverage_shards(repo, scope_files=["kernel/src/tty.rs"])
+            cand = {
+                "candidate_id": "c-3hop",
+                "taxonomy_class": "S2",
+                "subtype": "S2",
+                "location": "kernel/src/tty.rs:1-4",
+                "title": "tty_ioctl holds spinlock across vm_write",
+                "description": "vm_write may trigger page fault while holding lock",
+            }
+            sb = build_obligation_gap_slice(repo, cand, scope_graph=sh["graph"], repo_index=idx)
+            txt = sb["rendered_text"]
+            self.assertIn("allowing page faults in kernel", txt)
+            self.assertIn("pub fn scoped_user_access", txt)
+            self.assertNotIn("pub fn hop4_should_not_unfold", txt)
+
 
 if __name__ == "__main__":
     unittest.main()

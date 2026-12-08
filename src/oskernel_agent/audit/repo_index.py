@@ -1175,8 +1175,8 @@ def build_obligation_gap_slice(
             *,
             root_in_claim: bool = False,
         ) -> None:
-            """General bounded (<=2-hop) thin-wrapper & extern_trait proxy unfolding (zero repo-specific hardcoding)."""
-            if hop_depth >= 2:
+            """General bounded (<=3-hop) thin-wrapper & extern_trait proxy unfolding (zero repo-specific hardcoding)."""
+            if hop_depth >= 3:
                 return
             span_len = int(base_def["end_line"]) - int(base_def["start_line"]) + 1
             if span_len > 14:
@@ -1217,18 +1217,22 @@ def build_obligation_gap_slice(
                         })
                         _enqueue_thin_wrapper_hops(qd, hop_depth + 1, root_in_claim=root_in_claim)
 
-            # (2) Follow direct non-common delegated function calls inside the thin wrapper (e.g., wrapper -> slice helper).
+            # (2) Follow direct non-common delegated function calls within the same file or same crate
+            # (prevents cross-crate homonym noise like `MaybeUninit::uninit()` -> unrelated `console::uninit()`).
+            bf_crate_prefix = Path(bf).parts[:2]
             for cm in _CALL_TOKEN_RE.finditer(body):
                 cnm = cm.group(1)
                 if cnm in _C_KEYWORDS or cnm in _IDENT_STOPWORDS or cnm in _COMMON_METHOD_NAMES or cnm == base_def["name"]:
                     continue
                 cdefs = [
                     cd for cd in repo_index.definitions.get(cnm, [])
-                    if cd["kind"] == "fn" and not (cd["file"] == bf and cd["start_line"] == base_def["start_line"])
+                    if cd["kind"] == "fn"
+                    and not (cd["file"] == bf and cd["start_line"] == base_def["start_line"])
+                    and (cd["file"] == bf or Path(cd["file"]).parts[:2] == bf_crate_prefix)
                 ]
                 if not cdefs:
                     continue
-                cdefs.sort(key=lambda d: (0 if d["file"] == bf else 1, 0 if any(d["file"].startswith(p + "/") for p in repo_index.patched_local_crate_dirs) else 1, d["file"], d["start_line"]))
+                cdefs.sort(key=lambda d: (0 if d["file"] == bf else 1, d["file"], d["start_line"]))
                 cd = cdefs[0]
                 kc = (cd["file"], cd["start_line"])
                 if kc not in seen_typed_defs:
@@ -1239,7 +1243,7 @@ def build_obligation_gap_slice(
                         "group": "typed_deleg",
                         "utility": (17.0 if root_in_claim else 6.0) - 0.3 * hop_depth,
                         "rel": cd["file"],
-                        "lo": cd["start_line"],
+                        "lo": max(1, int(cd["start_line"]) - 3),
                         "hi": cd["end_line"],
                         "role": "obligation_typed_receiver_delegation",
                         "tag": f"wrapper_hop:{cnm}",
@@ -1399,7 +1403,7 @@ def build_obligation_gap_slice(
         "caller_precond": 2,
         "sibling_impl": 2,
         "trait_contract": 1,
-        "typed_deleg": 5,
+        "typed_deleg": 9,
         "sibling_mutator": 2,
         "callee_def": 2,
     }

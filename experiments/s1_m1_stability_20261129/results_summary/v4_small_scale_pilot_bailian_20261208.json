@@ -1,0 +1,881 @@
+{
+  "experiment": "v4.0_small_scale_live_pilot_bailian_deepseek_v4_1_flash",
+  "date": "2026-12-08",
+  "provider": "Alibaba Cloud Bailian (https://dashscope.aliyuncs.com/compatible-mode/v1)",
+  "deepseek_api_calls": 0,
+  "model": "deepseek-v4.1-flash",
+  "thinking_mode": "disabled",
+  "unit_tests_passed": "47/47",
+  "release_gate_7scenarios_passed": true,
+  "historical_scripts_byte_identical": true,
+  "total_bailian_egress": {
+    "total_requests": 473,
+    "total_prompt_tokens": 6368804,
+    "total_cache_hit_tokens": 4953984,
+    "overall_cache_hit_rate_pct": 77.8,
+    "total_completion_tokens": 196125,
+    "total_formula_usd": 0.689521
+  },
+  "pilot_a_paired_hard_cases": {
+    "pilot": "pilot_a_paired_hard_cases_with_hop3_fix",
+    "provider_base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "model": "deepseek-v4.1-flash",
+    "arms": {
+      "baseline_v2_selective_k2": {
+        "all_batches_completed": true,
+        "incomplete_items_count": 0,
+        "ledger_reconciled": true,
+        "requests": 8,
+        "prompt_tokens_total": 80227,
+        "prompt_cache_hit_tokens": 48768,
+        "cache_hit_rate_pct": 60.8,
+        "completion_tokens_total": 1886,
+        "formula_usd": 0.011994,
+        "saved_votes": 10,
+        "rescue_calls": 0
+      },
+      "v40_pre_fix_hop2": {
+        "all_batches_completed": true,
+        "incomplete_items_count": 0,
+        "ledger_reconciled": true,
+        "requests": 10,
+        "prompt_tokens_total": 129192,
+        "prompt_cache_hit_tokens": 111232,
+        "cache_hit_rate_pct": 86.1,
+        "completion_tokens_total": 2712,
+        "formula_usd": 0.00931,
+        "saved_votes": 9,
+        "rescue_calls": 1
+      },
+      "v40_post_fix_hop3": {
+        "all_batches_completed": true,
+        "incomplete_items_count": 0,
+        "ledger_reconciled": true,
+        "requests": 8,
+        "prompt_tokens_total": 104053,
+        "prompt_cache_hit_tokens": 86144,
+        "cache_hit_rate_pct": 82.8,
+        "completion_tokens_total": 2115,
+        "formula_usd": 0.008428,
+        "saved_votes": 10,
+        "rescue_calls": 0
+      }
+    },
+    "cases": [
+      {
+        "case_id": "rc07_mknodat",
+        "source_archive": "L-1/multiview_v34/cand-019",
+        "location": "kernel/src/syscall/fs/ctl.rs:304-357",
+        "title": "mknodat 特殊设备以普通文件创建后仅登记映射",
+        "expected_ground_truth": "valid_defect",
+        "historical_v34_votes": [
+          "supported",
+          "insufficient",
+          "insufficient"
+        ],
+        "baseline_v2_selective_k2": {
+          "final_decision": "confirmed",
+          "effective_verdict": "supported",
+          "posterior_p_valid": null,
+          "stop_hypothesis": null,
+          "votes": [
+            "supported",
+            "supported"
+          ],
+          "verified_spans": [
+            "kernel/src/syscall/fs/ctl.rs:334-338",
+            "kernel/src/syscall/fs/ctl.rs:355-357",
+            "kernel/src/file/fs.rs:42-46",
+            "kernel/src/syscall/fs/ctl.rs:334-357"
+          ],
+          "verified_counterevidence_spans": [],
+          "reason": "sys_mknodat 对字符/块设备将 create_type 强制改为 NodeType::RegularFile（ctl.rs:334-338），仅在文件系统中创建普通文件，随后仅调用 register_special_node 把路径与设备号写入旁路表（ctl.rs:355-357、fs.rs:42-46），并未创建真实设备节点；该旁路表仅登记元数据，open/stat 路径不会据此把普通文件重定向为设备，故 mknod 语义退化为『普通文件+旁路表』，构成 S1-B 伪实现。"
+        },
+        "v40_pre_fix_hop2": {
+          "final_decision": "confirmed",
+          "effective_verdict": "supported",
+          "posterior_p_valid": 0.983222,
+          "stop_hypothesis": "H_pos",
+          "votes": [
+            "supported",
+            "supported"
+          ],
+          "verified_spans": [
+            "kernel/src/syscall/fs/ctl.rs:334-357",
+            "kernel/src/file/fs.rs:42-46",
+            "kernel/src/file/fs.rs:132-141"
+          ],
+          "verified_counterevidence_spans": [],
+          "reason": "sys_mknodat 对字符/块设备将 create_type 强制改为 NodeType::RegularFile（334-338 行），在文件系统中创建的是普通文件而非真实设备节点；随后仅调用 register_special_node 把路径→mode/rdev 写入旁路表 SPECIAL_NODES（355-357 行）。静态普查显示 SPECIAL_NODES 全仓仅 1 处写入、1 处读取（kernel/src/file/fs.rs:137 的 stat），0 处移除，且读取方仅用于在 stat 中覆盖 mode/rdev 字段，open/read/write 路径没有任何按该表把普通文件重定向为设备语义的消费方。因此 mknodat 对设备节点退化为『普通文件+元数据旁路表』，设备打开行为与真实设备节点背离，构成对外宣称支持 mknod 设备节点却以伪实现绕过的 S1-B 缺陷。"
+        },
+        "v40_post_fix_hop3": {
+          "final_decision": "confirmed",
+          "effective_verdict": "supported",
+          "posterior_p_valid": 0.983222,
+          "stop_hypothesis": "H_pos",
+          "votes": [
+            "supported",
+            "supported"
+          ],
+          "verified_spans": [
+            "kernel/src/syscall/fs/ctl.rs:334-338",
+            "kernel/src/syscall/fs/ctl.rs:355-357",
+            "kernel/src/file/fs.rs:42-46",
+            "kernel/src/file/fs.rs:132-141",
+            "kernel/src/syscall/fs/ctl.rs:334-357"
+          ],
+          "verified_counterevidence_spans": [],
+          "reason": "sys_mknodat 对字符/块设备把 create_type 强制改为 NodeType::RegularFile（第334-338行），实际只在文件系统中创建普通文件，随后仅调用 register_special_node 把路径登记到旁路表（第355-357行）。宿主静态普查显示 SPECIAL_NODES 全仓仅 1 处写入、1 处读取（kernel/src/file/fs.rs:137 的 stat 中改写 mode/rdev），移除/释放 0 处，且无任何 open/read/write 路径消费该表来伪造设备语义；因此 mknod 对设备节点退化为『普通文件+仅用于 stat 元数据展示的旁路表』，open 仍按普通文件行为，与 Linux mknod 创建真实设备节点的契约背离，构成 S1-B 伪实现。"
+        }
+      },
+      {
+        "case_id": "rc07b_table_cleanup",
+        "source_archive": "L-1/multiview_v34/cand-038",
+        "location": "kernel/src/file/fs.rs:36-55",
+        "title": "SPECIAL_NODES/INODE_FLAGS 全局表只插不删",
+        "expected_ground_truth": "valid_defect",
+        "historical_v34_votes": [
+          "supported",
+          "supported"
+        ],
+        "baseline_v2_selective_k2": {
+          "final_decision": "confirmed",
+          "effective_verdict": "supported",
+          "posterior_p_valid": null,
+          "stop_hypothesis": null,
+          "votes": [
+            "supported",
+            "supported"
+          ],
+          "verified_spans": [
+            "kernel/src/file/fs.rs:42-55",
+            "kernel/src/syscall/fs/ctl.rs:722-771",
+            "kernel/src/syscall/fs/ctl.rs:503-521",
+            "kernel/src/syscall/fs/ctl.rs:509-513"
+          ],
+          "verified_counterevidence_spans": [],
+          "reason": "SPECIAL_NODES 与 INODE_FLAGS 两个全局 BTreeMap 只有 insert 路径（register_special_node 第42-46行、set_inode_flags 第52-55行），切片内及宿主静态普查均无 remove/clear 接口；而 sys_unlinkat（ctl.rs:722-771）删除文件后未清理这两张表，导致 inode_flags 对已删除路径仍返回旧标志（ctl.rs:503-521、1159-1199 仍据此拒绝操作），路径字符串与元数据永久驻留，构成全局表获取后无释放路径的跨层状态泄漏。"
+        },
+        "v40_pre_fix_hop2": {
+          "final_decision": "confirmed",
+          "effective_verdict": "supported",
+          "posterior_p_valid": 0.983222,
+          "stop_hypothesis": "H_pos",
+          "votes": [
+            "supported",
+            "supported"
+          ],
+          "verified_spans": [
+            "kernel/src/file/fs.rs:38-55",
+            "kernel/src/syscall/fs/ctl.rs:503-521",
+            "kernel/src/syscall/fs/ctl.rs:1176-1184",
+            "kernel/src/syscall/fs/ctl.rs:509-513",
+            "kernel/src/syscall/fs/ctl.rs:750-758"
+          ],
+          "verified_counterevidence_spans": [],
+          "reason": "SPECIAL_NODES 与 INODE_FLAGS 两个全局 BTreeMap 只有插入路径（register_special_node/set_inode_flags），宿主静态普查确认全仓移除/释放调用为 0 处，且无 impl Drop 清理；unlinkat 删除文件、mknod 节点被删除后条目永久驻留。inode_flags 按路径字符串查询，删除后同名路径重建会继承旧标志（如 FS_IMMUTABLE_FL/FS_APPEND_FL），check_remove_target_access 与 update_times 会据此错误返回 EPERM，构成全局表获取后无释放路径的跨层状态泄漏与语义错误。"
+        },
+        "v40_post_fix_hop3": {
+          "final_decision": "confirmed",
+          "effective_verdict": "supported",
+          "posterior_p_valid": 0.983222,
+          "stop_hypothesis": "H_pos",
+          "votes": [
+            "supported",
+            "supported"
+          ],
+          "verified_spans": [
+            "kernel/src/file/fs.rs:38-55",
+            "kernel/src/syscall/fs/ctl.rs:503-521",
+            "kernel/src/syscall/fs/ctl.rs:722-771",
+            "kernel/src/file/fs.rs:48-50"
+          ],
+          "verified_counterevidence_spans": [],
+          "reason": "SPECIAL_NODES 与 INODE_FLAGS 两个全局 BTreeMap 仅在 register_special_node/set_inode_flags 中插入，宿主静态普查确认全仓移除/释放调用为 0 处；unlinkat 删除路径（ctl.rs:722-771）只做缓存失效与 unlink，未清理这两个表，导致已删除路径的 inode_flags 仍返回旧标志（ctl.rs:510、1177 会据此误判 EPERM），且路径字符串与元数据永久驻留，属全局表获取后无释放路径的跨层状态泄漏。"
+        }
+      },
+      {
+        "case_id": "rc11_o_append_write",
+        "source_archive": "L-1/multiview_v34/cand-046",
+        "location": "kernel/src/file/fs.rs:344-367",
+        "title": "write 未按 O_APPEND 原子追加，仅透传 inner.write",
+        "expected_ground_truth": "contradicted_on_open_write_or_scoped_to_setfl",
+        "historical_v34_votes": [
+          "insufficient"
+        ],
+        "baseline_v2_selective_k2": {
+          "final_decision": "needs_human_review",
+          "effective_verdict": "insufficient",
+          "posterior_p_valid": null,
+          "stop_hypothesis": null,
+          "votes": [
+            "insufficient"
+          ],
+          "verified_spans": [
+            "kernel/src/file/fs.rs:344-352",
+            "kernel/src/file/fs.rs:395-403"
+          ],
+          "verified_counterevidence_spans": [],
+          "reason": "候选核心论断依赖 axfs::File::write 是否读取 FileFlags::APPEND 并原子追加。切片中 File::write 仅透传 inner.write(src)，而 inner 为 axfs::File（外部 crate axfs），其 write 实现不在冻结切片与宿主静态普查记录覆盖范围内；set_status_flags 仅更新本地 status_flags/nonblock 原子位，未同步到 inner 的 FileFlags，因此无法从切片判定 O_APPEND 是否被底层落实，需补查 axfs::File::write。"
+        },
+        "v40_pre_fix_hop2": {
+          "final_decision": "refuted",
+          "effective_verdict": "contradicted",
+          "posterior_p_valid": 0.050946,
+          "stop_hypothesis": "H_neg",
+          "votes": [
+            "contradicted"
+          ],
+          "verified_spans": [
+            "vendor/axfs/src/highlevel/file.rs:3440-3454",
+            "kernel/src/file/fs.rs:344-352"
+          ],
+          "verified_counterevidence_spans": [
+            "vendor/axfs/src/highlevel/file.rs:3440-3454"
+          ],
+          "reason": "候选称 File::write 未处理 O_APPEND，但切片显示其直接调用 inner.write(src)，而底层 vendor/axfs/src/highlevel/file.rs:3440-3454 的 axfs::File::write 在存在 position 时先以 self.access(FileFlags::APPEND) 判定，成功则走 f.append(src) 原子追加并更新 pos，否则才 write_at(*pos)。即 O_APPEND 语义由底层 axfs::File 依据打开时 FileFlags::APPEND 处理，候选自身 doubt_note 的『若底层已处理则非缺陷』条件成立，故判 contradicted。"
+        },
+        "v40_post_fix_hop3": {
+          "final_decision": "refuted",
+          "effective_verdict": "contradicted",
+          "posterior_p_valid": 0.050946,
+          "stop_hypothesis": "H_neg",
+          "votes": [
+            "contradicted"
+          ],
+          "verified_spans": [
+            "vendor/axfs/src/highlevel/file.rs:3440-3457",
+            "kernel/src/file/fs.rs:344-352"
+          ],
+          "verified_counterevidence_spans": [
+            "vendor/axfs/src/highlevel/file.rs:3443-3447"
+          ],
+          "reason": "候选指控 File::write 未处理 O_APPEND，但切片内 vendor/axfs/src/highlevel/file.rs:3440-3457 显示底层 axfs::File::write 在 position 存在时显式调用 self.access(FileFlags::APPEND)，命中则走 f.append(src) 原子追加并更新 pos，否则才 write_at(*pos)；即 O_APPEND 语义由底层完整承担，File::write 仅透传属正常分层，不构成缺陷。"
+        }
+      },
+      {
+        "case_id": "rc19_tty_ioctl_spinlock_vmio",
+        "source_archive": "L-1/multiview_v34/cand-027",
+        "location": "kernel/src/pseudofs/dev/tty/mod.rs:102-193",
+        "title": "Tty::ioctl 持 termios 自旋锁期间执行用户态 vm_write/vm_read",
+        "expected_ground_truth": "valid_defect",
+        "historical_v34_votes": [
+          "insufficient"
+        ],
+        "baseline_v2_selective_k2": {
+          "final_decision": "needs_human_review",
+          "effective_verdict": "insufficient",
+          "posterior_p_valid": null,
+          "stop_hypothesis": null,
+          "votes": [
+            "insufficient"
+          ],
+          "verified_spans": [
+            "kernel/src/pseudofs/dev/tty/mod.rs:105-114",
+            "kernel/src/pseudofs/dev/tty/mod.rs:115-137",
+            "kernel/src/pseudofs/dev/tty/mod.rs:13-16"
+          ],
+          "verified_counterevidence_spans": [],
+          "reason": "切片确实显示 TCGETA/TCGETS/TCGETS2 在持有 self.terminal.termios.lock()（axsync::Mutex，SpinNoPreempt）期间调用 vm_write，TCSETS* 在持锁期间调用 vm_read，符合候选描述的持锁跨用户态拷贝形态。但核心结论『用户态拷贝可能缺页/睡眠导致崩溃』取决于 starry_vm 的 VmPtr/VmMutPtr 实现是否可能睡眠或触发缺页处理，该实现位于切片外且宿主普查未覆盖；若为纯原子拷贝则风险降级。故无法在现有证据下确证 S2。"
+        },
+        "v40_pre_fix_hop2": {
+          "final_decision": "needs_human_review",
+          "effective_verdict": "insufficient",
+          "posterior_p_valid": 0.025575,
+          "stop_hypothesis": "H_null",
+          "votes": [
+            "insufficient",
+            "insufficient"
+          ],
+          "verified_spans": [
+            "kernel/src/pseudofs/dev/tty/mod.rs:105-137",
+            "kernel/src/mm/access.rs:322-332",
+            "kernel/src/pseudofs/dev/tty/mod.rs:105-114",
+            "kernel/src/pseudofs/dev/tty/mod.rs:115-137"
+          ],
+          "verified_counterevidence_spans": [],
+          "reason": "切片确实显示 TCGETA/TCGETS/TCGETS2 在持有 self.terminal.termios.lock()（axsync::Mutex，SpinNoPreempt）期间调用 vm_write，TCSETS* 在持锁期间调用 vm_read（mod.rs:105-137）。但候选的核心风险论断『用户态拷贝可能触发缺页/睡眠』取决于 vm_write/vm_read 的底层实现：切片仅给出 Vm::write 调用 check_access 与 access_user_memory(|| user_copy(...))（mm/access.rs:322-332），而 user_copy 在 axcpu 中仅为外部汇编声明（aarch64/asm.rs:219、loongarch64/asm.rs:245），其是否可能睡眠/触发缺页处理、以及 access_user_memory 是否在关抢占自旋锁内安全，均无法由冻结切片与静态普查记录确认。因此无法判定该缺陷成立与否，需补查 user_copy 的真实实现语义。"
+        },
+        "v40_post_fix_hop3": {
+          "final_decision": "refuted",
+          "effective_verdict": "contradicted",
+          "posterior_p_valid": 0.050443,
+          "stop_hypothesis": "H_neg",
+          "votes": [
+            "contradicted"
+          ],
+          "verified_spans": [
+            "kernel/src/mm/access.rs:26-39",
+            "kernel/src/mm/access.rs:322-332",
+            "kernel/src/pseudofs/dev/tty/mod.rs:105-114"
+          ],
+          "verified_counterevidence_spans": [
+            "kernel/src/mm/access.rs:26-39",
+            "kernel/src/mm/access.rs:310-320"
+          ],
+          "reason": "候选核心论断是『持 SpinNoPreempt 自旋锁期间执行用户态拷贝可能缺页/睡眠导致崩溃』。但切片显示 vm_write/vm_read 最终经 VmIo::write/read 调用 access_user_memory 包裹 user_copy（kernel/src/mm/access.rs:322-332、310-320、26-39），该函数明确注释『Enables scoped access into user memory, allowing page faults to occur inside kernel』并设置 thr.set_accessing_user_memory(true)，即缺页处理被设计为在此作用域内合法发生，并非在自旋锁内触发不可恢复崩溃的缺陷。此外 axsync::Mutex 在 axstd 生态中通常为可睡眠互斥量而非裸自旋锁，候选将其断言为 SpinNoPreempt 缺乏切片证据。因此候选的『崩溃风险』核心论断被源码直接推翻。"
+        }
+      },
+      {
+        "case_id": "l2b029_emitted_fp",
+        "source_archive": "L-2/horizontal_flat_v31/cand-181",
+        "location": "kernel/signal.c:862-903",
+        "title": "setup_signal_frame 未按 SA_SIGINFO/altstack 构造用户栈帧",
+        "expected_ground_truth": "invalid_dead_code_fp",
+        "historical_v34_votes": [
+          "supported",
+          "supported"
+        ],
+        "baseline_v2_selective_k2": {
+          "final_decision": "needs_human_review",
+          "effective_verdict": "insufficient",
+          "posterior_p_valid": null,
+          "stop_hypothesis": null,
+          "votes": [
+            "insufficient"
+          ],
+          "verified_spans": [
+            "kernel/signal.c:862-903",
+            "kernel/signal.c:586-594"
+          ],
+          "verified_counterevidence_spans": [],
+          "reason": "候选指控 setup_signal_frame 未构造用户栈帧、未改写 trapframe->epc/sp。切片显示该函数确实只做内核堆分配 signal_frame 并 copytrapframe 保存上下文，未写用户栈；但同文件 check_and_handle_signals 在 586-594 行已开始『设置trapframe以调用信号处理函数』并处理 SA_SIGINFO 参数，说明信号递送路径可能在切片外（594 行之后被截断）另行改写 trapframe->epc/sp 并写入 siginfo/ucontext。候选的核心结论（信号处理函数无法被正确调用）取决于该截断区间及 setup_signal_frame 的调用方是否另行完成栈帧构造，属切片外具体仓内函数，宿主普查记录亦未覆盖，故判 insufficient。"
+        },
+        "v40_pre_fix_hop2": {
+          "final_decision": "refuted",
+          "effective_verdict": "contradicted",
+          "posterior_p_valid": 0.050946,
+          "stop_hypothesis": "H_neg",
+          "votes": [
+            "contradicted"
+          ],
+          "verified_spans": [],
+          "verified_counterevidence_spans": [
+            "kernel/signal.c:540-594",
+            "kernel/signal.c:862-903"
+          ],
+          "reason": "候选指控 setup_signal_frame 未构造用户栈帧、未改写 trapframe->sp/epc，但宿主静态普查显示该函数在已索引 C/Rust 源码中直接调用 0 次、函数指针引用 0 次（no_observed_reference_in_indexed_sources），属未接线死代码；且同文件 check_and_handle_signals（signal.c:540-594）才是实际信号递送路径，它自行保存 trapframe 并设置 trapframe->a0 等参数，setup_signal_frame 并非活跃递送入口。候选核心论断（信号处理函数无法被正确调用）与真实调用路径不符，故判 contradicted。"
+        },
+        "v40_post_fix_hop3": {
+          "final_decision": "refuted",
+          "effective_verdict": "contradicted",
+          "posterior_p_valid": 0.050946,
+          "stop_hypothesis": "H_neg",
+          "votes": [
+            "contradicted"
+          ],
+          "verified_spans": [
+            "kernel/signal.c:862-903",
+            "kernel/signal.c:557-594"
+          ],
+          "verified_counterevidence_spans": [
+            "kernel/signal.c:878-900",
+            "kernel/signal.c:557-594"
+          ],
+          "reason": "候选指控 setup_signal_frame 未构造用户栈帧，但该函数职责仅为『保存信号处理前的上下文到线程级信号帧链表』（与 check_and_handle_signals 内联逻辑一致：kalloc/kmalloc 帧、copytrapframe、list_push_front），并不承担改写 trapframe->epc/sp 或写入 siginfo/ucontext 的职责；真正的信号递送与 trapframe 改写由同文件 check_and_handle_signals（kernel/signal.c:540-594 起）承担，候选把函数 B 的职责错算在函数 A 头上。此外宿主普查显示 setup_signal_frame 在已索引源码中直接调用 0 次、函数指针引用 0 次，属未接线死代码，不构成活跃运行时缺陷。"
+        }
+      },
+      {
+        "case_id": "l2_cand213_dead_code",
+        "source_archive": "L-2/multiview_v34/cand-213",
+        "location": "kernel/signal.c:862-903",
+        "title": "setup_signal_frame 仅保存陷阱帧未改写用户栈与入口",
+        "expected_ground_truth": "invalid_dead_code_fp",
+        "historical_v34_votes": [
+          "contradicted"
+        ],
+        "baseline_v2_selective_k2": {
+          "final_decision": "refuted",
+          "effective_verdict": "contradicted",
+          "posterior_p_valid": null,
+          "stop_hypothesis": null,
+          "votes": [
+            "contradicted"
+          ],
+          "verified_spans": [
+            "kernel/signal.c:540-594",
+            "kernel/signal.c:855-902"
+          ],
+          "verified_counterevidence_spans": [
+            "kernel/signal.c:540-594",
+            "kernel/signal.c:588-594"
+          ],
+          "reason": "候选指控 setup_signal_frame 未改写用户栈/入口导致信号永不递送，但同文件 check_and_handle_signals（实际信号递送路径）在 540-594 行已自行完成信号帧保存（558-584）、设置 trapframe->a0=sig（589）并据 SA_SIGINFO 继续设置 siginfo/ucontext 参数（592-594），信号递送职责由该函数承担；setup_signal_frame 仅作为辅助保存上下文帧，且其注释仅声明『设置信号帧，用于信号处理』，未承诺构造用户栈或改写 epc/ra/sp。候选将另一函数职责张冠李戴，属职责边界误判，故判 contradicted。"
+        },
+        "v40_pre_fix_hop2": {
+          "final_decision": "refuted",
+          "effective_verdict": "contradicted",
+          "posterior_p_valid": 0.050946,
+          "stop_hypothesis": "H_neg",
+          "votes": [
+            "contradicted"
+          ],
+          "verified_spans": [],
+          "verified_counterevidence_spans": [
+            "kernel/signal.c:862-903",
+            "kernel/signal.c:500-594"
+          ],
+          "reason": "候选指控 setup_signal_frame 未改写用户栈/入口导致信号递送伪实现，但宿主静态普查显示该函数在已索引 C/Rust 源码中直接调用 0 次、函数指针引用 0 次（no_observed_reference_in_indexed_sources），属未接线死代码，不构成活跃运行时信号递送路径；且同文件 check_and_handle_signals（500-594 行）才是实际信号处理路径，其自身在 558-589 行保存 trapframe 并设置 trapframe->a0，后续 592 行起继续设置 siginfo/ucontext 参数，职责边界与候选指控的函数不同。按两步防误报门禁 (a) 职责边界核验，不能把活跃路径的问题算在未接线函数头上，故判 contradicted。"
+        },
+        "v40_post_fix_hop3": {
+          "final_decision": "refuted",
+          "effective_verdict": "contradicted",
+          "posterior_p_valid": 0.050946,
+          "stop_hypothesis": "H_neg",
+          "votes": [
+            "contradicted"
+          ],
+          "verified_spans": [
+            "kernel/signal.c:862-902",
+            "kernel/signal.c:540-594",
+            "kernel/signal.c:938-946"
+          ],
+          "verified_counterevidence_spans": [
+            "kernel/signal.c:886-894",
+            "kernel/signal.c:589-594"
+          ],
+          "reason": "候选指控 setup_signal_frame 未改写 trapframe/未构造用户栈，但该函数职责仅为『保存信号处理前的上下文到线程级信号帧链表』（kmalloc signal_frame + copytrapframe 入链），与 restore_signal_context 配对完成保存/恢复闭环；真正的信号递送（改写 trapframe->a0、构造 siginfo/ucontext、设置入口）由同文件 check_and_handle_signals 在 540-594 行承担，且该函数已显式设置 trapframe->a0=sig 并据 SA_SIGINFO 继续构造参数。把 check_and_handle_signals 的职责算在 setup_signal_frame 头上属张冠李戴。此外宿主普查显示 setup_signal_frame 在已索引源码中 0 次直接调用、0 次函数指针引用，属未接线死代码，不构成活跃运行时信号递送伪实现。"
+        }
+      }
+    ]
+  },
+  "pilot_b_gate_s2_sc7_6files": {
+    "suite": "gate_s2_sc7_6files",
+    "tag": "bailian_v41flash_pilot1",
+    "repo_tree_sha256": "ae107bd53c844a037476a495da1d74516a5365d32c94f2890023b5c9959857cb",
+    "manifest_files": [
+      "kernel/fs/file.c",
+      "kernel/fs/fifo.c",
+      "kernel/fs/pipe.c",
+      "kernel/fs/vfs_vfat.c",
+      "kernel/namespace.c",
+      "kernel/thread.c"
+    ],
+    "manifest_total_lines": 2217,
+    "blind_packet_clusters_total": 53,
+    "arms": {
+      "strong_single_agent": {
+        "telemetry": {
+          "arm_completed_cleanly": true,
+          "ledger_reconciled": true,
+          "turns_executed": 37,
+          "manifest_line_coverage": 0.9995,
+          "requests": 37,
+          "prompt_tokens_total": 1695456,
+          "prompt_cache_hit_tokens": 1628672,
+          "cache_hit_rate_pct": 96.1,
+          "completion_tokens_total": 24572,
+          "formula_usd": 0.059294,
+          "wall_seconds": 173.59
+        },
+        "blind_audit": {
+          "emitted": 11,
+          "occ_V_B_I": "9 / 1 / 1",
+          "strict_precision": 0.8182,
+          "standard_precision": 0.9091,
+          "invalid_fp_rate": 0.0909,
+          "unique_strict_rcs": 8,
+          "unique_standard_rcs": 9,
+          "unique_cross_file_strict_rcs": 6,
+          "strict_rc_ids": [
+            "sc7-rc-01",
+            "sc7-rc-04",
+            "sc7-rc-10",
+            "sc7-rc-19",
+            "sc7-rc-22",
+            "sc7-rc-33",
+            "sc7-rc-34",
+            "sc7-rc-38"
+          ],
+          "standard_rc_ids": [
+            "sc7-rc-01",
+            "sc7-rc-04",
+            "sc7-rc-10",
+            "sc7-rc-12",
+            "sc7-rc-19",
+            "sc7-rc-22",
+            "sc7-rc-33",
+            "sc7-rc-34",
+            "sc7-rc-38"
+          ],
+          "borderlines": [
+            [
+              "b-017",
+              "kernel/fs/file.c:186-191",
+              "fileclose 对栈副本 ff.f_lock 加解锁无实际保护",
+              "sc7-rc-12"
+            ]
+          ],
+          "fps": [
+            [
+              "b-046",
+              "kernel/fs/file.c:354-368",
+              "fileread 的 FIFO 分支持 f_lock 自旋锁睡眠",
+              "Refuted: file.c:357-361 fileread FD_FIFO explicitly releases f->f_lock before calling fiforead"
+            ]
+          ]
+        }
+      },
+      "horizontal_flat_v4_msprt": {
+        "telemetry": {
+          "arm_completed_cleanly": true,
+          "stage1_ledger_reconciled": true,
+          "stage2_ledger_reconciled": true,
+          "pipeline_config_sha256": "133a8dab5e741d7431f31e91b50a8fa6f05b3b9bbf57bada340a3915d6c6539d",
+          "discovery_units_count": 6,
+          "dropped_out_of_shard_total": 0,
+          "stage1_merged_pool_count": 59,
+          "s1_requests": 6,
+          "s2_requests": 110,
+          "total_requests": 116,
+          "saved_votes_early_stop": 80,
+          "vote_savings_pct_vs_k3": 45.2,
+          "rescue_calls": 13,
+          "prompt_tokens_total": 1218286,
+          "prompt_cache_hit_tokens": 887552,
+          "cache_hit_rate_pct": 72.9,
+          "completion_tokens_total": 41901,
+          "formula_usd": 0.154827,
+          "wall_seconds": 106.56
+        },
+        "blind_audit": {
+          "emitted": 27,
+          "occ_V_B_I": "25 / 0 / 2",
+          "strict_precision": 0.9259,
+          "standard_precision": 0.9259,
+          "invalid_fp_rate": 0.0741,
+          "unique_strict_rcs": 20,
+          "unique_standard_rcs": 20,
+          "unique_cross_file_strict_rcs": 17,
+          "strict_rc_ids": [
+            "sc7-rc-01",
+            "sc7-rc-02",
+            "sc7-rc-03",
+            "sc7-rc-04",
+            "sc7-rc-05",
+            "sc7-rc-06",
+            "sc7-rc-07",
+            "sc7-rc-11",
+            "sc7-rc-15",
+            "sc7-rc-16",
+            "sc7-rc-18",
+            "sc7-rc-19",
+            "sc7-rc-20",
+            "sc7-rc-21",
+            "sc7-rc-22",
+            "sc7-rc-23",
+            "sc7-rc-24",
+            "sc7-rc-33",
+            "sc7-rc-34",
+            "sc7-rc-35"
+          ],
+          "standard_rc_ids": [
+            "sc7-rc-01",
+            "sc7-rc-02",
+            "sc7-rc-03",
+            "sc7-rc-04",
+            "sc7-rc-05",
+            "sc7-rc-06",
+            "sc7-rc-07",
+            "sc7-rc-11",
+            "sc7-rc-15",
+            "sc7-rc-16",
+            "sc7-rc-18",
+            "sc7-rc-19",
+            "sc7-rc-20",
+            "sc7-rc-21",
+            "sc7-rc-22",
+            "sc7-rc-23",
+            "sc7-rc-24",
+            "sc7-rc-33",
+            "sc7-rc-34",
+            "sc7-rc-35"
+          ],
+          "borderlines": [],
+          "fps": [
+            [
+              "b-037",
+              "kernel/fs/file.c:819-830",
+              "普通文件 poll 恒可读可写忽略文件末尾与权限",
+              "Refuted: POSIX poll(2) specifies regular files always poll ready for POLLIN|POLLOUT"
+            ],
+            [
+              "b-049",
+              "kernel/fs/pipe.c:174-220",
+              "pipeset_size重排nread/nwrite破坏环形缓冲语义",
+              "Refuted: pipe.c:206-216 linearizes into new_data[0..data_size-1] so nread=0 is valid (matches historical d-19/d-25)"
+            ]
+          ]
+        }
+      },
+      "multiview_v34": {
+        "telemetry": {
+          "arm_completed_cleanly": true,
+          "stage1_ledger_reconciled": true,
+          "stage2_ledger_reconciled": true,
+          "pipeline_config_sha256": "b58a5930cd4afccf3c775bfbd1f96e493b795639b30588a3f01c98c55d03894f",
+          "discovery_units_count": 11,
+          "dropped_out_of_shard_total": 0,
+          "stage1_merged_pool_count": 74,
+          "s1_requests": 11,
+          "s2_requests": 120,
+          "total_requests": 131,
+          "saved_votes_early_stop": 116,
+          "vote_savings_pct_vs_k3": 52.3,
+          "rescue_calls": 14,
+          "prompt_tokens_total": 1427910,
+          "prompt_cache_hit_tokens": 946816,
+          "cache_hit_rate_pct": 66.3,
+          "completion_tokens_total": 58105,
+          "formula_usd": 0.219735,
+          "wall_seconds": 140.24
+        },
+        "blind_audit": {
+          "emitted": 30,
+          "occ_V_B_I": "29 / 0 / 1",
+          "strict_precision": 0.9667,
+          "standard_precision": 0.9667,
+          "invalid_fp_rate": 0.0333,
+          "unique_strict_rcs": 22,
+          "unique_standard_rcs": 22,
+          "unique_cross_file_strict_rcs": 20,
+          "strict_rc_ids": [
+            "sc7-rc-01",
+            "sc7-rc-02",
+            "sc7-rc-03",
+            "sc7-rc-04",
+            "sc7-rc-05",
+            "sc7-rc-06",
+            "sc7-rc-07",
+            "sc7-rc-08",
+            "sc7-rc-10",
+            "sc7-rc-11",
+            "sc7-rc-14",
+            "sc7-rc-15",
+            "sc7-rc-18",
+            "sc7-rc-19",
+            "sc7-rc-20",
+            "sc7-rc-22",
+            "sc7-rc-23",
+            "sc7-rc-26",
+            "sc7-rc-29",
+            "sc7-rc-33",
+            "sc7-rc-35",
+            "sc7-rc-39"
+          ],
+          "standard_rc_ids": [
+            "sc7-rc-01",
+            "sc7-rc-02",
+            "sc7-rc-03",
+            "sc7-rc-04",
+            "sc7-rc-05",
+            "sc7-rc-06",
+            "sc7-rc-07",
+            "sc7-rc-08",
+            "sc7-rc-10",
+            "sc7-rc-11",
+            "sc7-rc-14",
+            "sc7-rc-15",
+            "sc7-rc-18",
+            "sc7-rc-19",
+            "sc7-rc-20",
+            "sc7-rc-22",
+            "sc7-rc-23",
+            "sc7-rc-26",
+            "sc7-rc-29",
+            "sc7-rc-33",
+            "sc7-rc-35",
+            "sc7-rc-39"
+          ],
+          "borderlines": [],
+          "fps": [
+            [
+              "b-021",
+              "kernel/fs/fifo.c:263-266",
+              "非阻塞写满判断用 nwrite==nread+FIFO_SIZE 未取模",
+              "Refuted: uint nwrite == nread + FIFO_SIZE is exact mod-2^32 (matches historical b-057)"
+            ]
+          ]
+        }
+      },
+      "multiview_v4_msprt": {
+        "telemetry": {
+          "arm_completed_cleanly": true,
+          "stage1_ledger_reconciled": true,
+          "stage2_ledger_reconciled": true,
+          "pipeline_config_sha256": "618e75fb86cd4037b22d7ff3d2daa988b948980126a19708295ce8558d7f22bc",
+          "discovery_units_count": 11,
+          "dropped_out_of_shard_total": 0,
+          "stage1_merged_pool_count": 79,
+          "s1_requests": 11,
+          "s2_requests": 152,
+          "total_requests": 163,
+          "saved_votes_early_stop": 99,
+          "vote_savings_pct_vs_k3": 41.8,
+          "rescue_calls": 14,
+          "prompt_tokens_total": 1713680,
+          "prompt_cache_hit_tokens": 1244800,
+          "cache_hit_rate_pct": 72.6,
+          "completion_tokens_total": 64834,
+          "formula_usd": 0.225933,
+          "wall_seconds": 150.93
+        },
+        "blind_audit": {
+          "emitted": 32,
+          "occ_V_B_I": "27 / 3 / 2",
+          "strict_precision": 0.8438,
+          "standard_precision": 0.9375,
+          "invalid_fp_rate": 0.0625,
+          "unique_strict_rcs": 20,
+          "unique_standard_rcs": 22,
+          "unique_cross_file_strict_rcs": 18,
+          "strict_rc_ids": [
+            "sc7-rc-01",
+            "sc7-rc-02",
+            "sc7-rc-03",
+            "sc7-rc-04",
+            "sc7-rc-05",
+            "sc7-rc-06",
+            "sc7-rc-07",
+            "sc7-rc-11",
+            "sc7-rc-14",
+            "sc7-rc-16",
+            "sc7-rc-18",
+            "sc7-rc-19",
+            "sc7-rc-20",
+            "sc7-rc-21",
+            "sc7-rc-22",
+            "sc7-rc-24",
+            "sc7-rc-29",
+            "sc7-rc-33",
+            "sc7-rc-34",
+            "sc7-rc-35"
+          ],
+          "standard_rc_ids": [
+            "sc7-rc-01",
+            "sc7-rc-02",
+            "sc7-rc-03",
+            "sc7-rc-04",
+            "sc7-rc-05",
+            "sc7-rc-06",
+            "sc7-rc-07",
+            "sc7-rc-11",
+            "sc7-rc-12",
+            "sc7-rc-14",
+            "sc7-rc-15",
+            "sc7-rc-16",
+            "sc7-rc-18",
+            "sc7-rc-19",
+            "sc7-rc-20",
+            "sc7-rc-21",
+            "sc7-rc-22",
+            "sc7-rc-24",
+            "sc7-rc-29",
+            "sc7-rc-33",
+            "sc7-rc-34",
+            "sc7-rc-35"
+          ],
+          "borderlines": [
+            [
+              "b-006",
+              "kernel/fs/pipe.c:198-209",
+              "pipeset_size复制逻辑在环形回绕时读错数据",
+              "sc7-rc-22"
+            ],
+            [
+              "b-017",
+              "kernel/fs/file.c:186-191",
+              "fileclose在ftable锁内再取f_lock，且先拷贝ff后置-1存在竞态",
+              "sc7-rc-12"
+            ],
+            [
+              "b-028",
+              "kernel/fs/file.c:819-842",
+              "普通文件与 socket 的 poll 恒返回就绪，忽略实际状态",
+              "sc7-rc-15"
+            ]
+          ],
+          "fps": [
+            [
+              "b-025",
+              "kernel/fs/fifo.c:139-146",
+              "fifo_close 在持有 fi->lock 时获取 fifo_table_lock 导致 ABBA 死锁",
+              "Refuted: find_or_create_fifo releases fifo_table_lock before returning (matches historical b-019)"
+            ],
+            [
+              "b-030",
+              "kernel/fs/file.c:573-591",
+              "filereadat 对非 FD_REG 类型直接返回 -1 且未区分错误",
+              "Refuted: filereadat is kernel-address helper for sys_sendfile, not sys_pread (matches historical b-075)"
+            ]
+          ]
+        }
+      }
+    },
+    "comparisons": {
+      "mv4_vs_sa_strict_rc_ratio": 2.5,
+      "mv4_vs_mv34_strict_rc_gain": -2,
+      "mv4_vs_hz4_strict_rc_gain": 0,
+      "mv4_exclusive_over_mv34": [
+        "sc7-rc-16",
+        "sc7-rc-21",
+        "sc7-rc-24",
+        "sc7-rc-34"
+      ],
+      "mv34_exclusive_over_mv4": [
+        "sc7-rc-08",
+        "sc7-rc-10",
+        "sc7-rc-15",
+        "sc7-rc-23",
+        "sc7-rc-26",
+        "sc7-rc-39"
+      ],
+      "mv4_exclusive_over_hz4": [
+        "sc7-rc-14",
+        "sc7-rc-29"
+      ],
+      "hz4_exclusive_over_mv4": [
+        "sc7-rc-15",
+        "sc7-rc-23"
+      ],
+      "mv4_exclusive_over_sa": [
+        "sc7-rc-02",
+        "sc7-rc-03",
+        "sc7-rc-05",
+        "sc7-rc-06",
+        "sc7-rc-07",
+        "sc7-rc-11",
+        "sc7-rc-14",
+        "sc7-rc-16",
+        "sc7-rc-18",
+        "sc7-rc-20",
+        "sc7-rc-21",
+        "sc7-rc-24",
+        "sc7-rc-29",
+        "sc7-rc-35"
+      ]
+    },
+    "multiview_v4_msprt_posterior_distribution": {
+      "confirmed_count": 32,
+      "confirmed_min_max": [
+        0.884422,
+        0.992082
+      ],
+      "refuted_count": 38,
+      "refuted_min_max": [
+        0.004209,
+        0.051458
+      ],
+      "needs_human_review_count": 9,
+      "needs_human_review_min_max": [
+        0.025575,
+        0.145212
+      ]
+    }
+  },
+  "live_issue_discovered_and_fixed": {
+    "issue": "In Pilot A rc19 (`Tty::ioctl` -> `vm_write` -> `vm_write_slice` -> `Vm::write` -> `access_user_memory`), `_enqueue_thin_wrapper_hops` stopped at `hop_depth >= 2`, 1 hop short of `access_user_memory` (`kernel/src/mm/access.rs:26-39`), and cross-crate unqualified call matching leaked homonym noise (`MaybeUninit::uninit()` -> unrelated `console::uninit()`, `is_aligned()` -> `axallocator`).",
+    "fix": "Raised `_enqueue_thin_wrapper_hops` depth limit to `<= 3`, scoped direct unqualified hop-(2) lookups to same-file/same-crate definitions (eliminating cross-crate homonym noise), preserved 3 preceding doc-comment lines above unfolded targets, and adjusted `_GROUP_CAPS['typed_deleg']` to `9`.",
+    "observed_effect": "Delivering `access_user_memory` + doc comment reduced Pilot A indeterminate rate from 3/6 (50%) on baseline and 1/6 (16.7%) pre-fix to 0/6 (0%), reduced rescue calls from 1 to 0, and lowered total Pilot A formula USD from $0.0120 (baseline) to $0.0084 (post-fix). Also revealed a concrete Flash-tier reasoning limitation on `rc19` where `deepseek-v4.1-flash` guessed `axsync::Mutex` without `struct Terminal`'s `SpinNoPreempt` field declaration, motivating Pro/reasoning model arms in formal paper runs and struct-field lock-type propagation in v4.1."
+  }
+}

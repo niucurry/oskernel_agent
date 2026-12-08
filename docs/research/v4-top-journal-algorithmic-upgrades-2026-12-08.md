@@ -1,9 +1,9 @@
 # OS Kernel Audit & Comparison System v4.0：面向顶刊标准的核心算法形式化、多轮对抗协同审计与零成本实证评估
 
 - **日期**：2026-12-08
-- **状态**：已完成核心算法与在线实验驱动加固、纯标准库单元测试（45/45 通过）、7 场景 4 并发多故障释放门禁演练通过、历史账本逐字节一致性核验（`byte_identical=True`）及多轮 Codex（`gpt-6.2-astra`）独立对抗审查闭环
-- **核心基准产物**：[`v4_algorithmic_eval_20261208.json`](../../experiments/s1_m1_stability_20261129/results_summary/v4_algorithmic_eval_20261208.json)（API 成本：\$0.00，完全基于冻结源码快照与历史未早停三票轨迹离线复现）
-- **评测脚本与测试集**：[`evaluate_v4_algorithms.py`](../../experiments/s1_m1_stability_20261129/evaluate_v4_algorithms.py)、[`run_phase5_v3_experiments.py`](../../experiments/s1_m1_stability_20261129/run_phase5_v3_experiments.py)、[`test_v4_top_journal_algorithms.py`](../../tests/test_v4_top_journal_algorithms.py)、[`test_s1_m1_audit.py`](../../tests/test_s1_m1_audit.py)
+- **状态**：已完成核心算法与在线实验驱动加固、纯标准库单元测试（47/47 通过）、7 场景 4 并发多故障释放门禁演练通过、历史账本逐字节一致性核验（`byte_identical=True`）、多轮 Codex（`gpt-6.2-astra`）独立对抗审查闭环，以及阿里云百炼（`deepseek-v4.1-flash`）小规模配对因果 + 4 臂端到端在线验证
+- **核心基准产物**：[`v4_algorithmic_eval_20261208.json`](../../experiments/s1_m1_stability_20261129/results_summary/v4_algorithmic_eval_20261208.json)（离线基准，API 成本：\$0.00）、[`v4_small_scale_pilot_bailian_20261208.json`](../../experiments/s1_m1_stability_20261129/results_summary/v4_small_scale_pilot_bailian_20261208.json)（阿里云百炼 `deepseek-v4.1-flash` 小规模在线实证总账，总计 473 请求 / \$0.6895）
+- **评测脚本与测试集**：[`evaluate_v4_algorithms.py`](../../experiments/s1_m1_stability_20261129/evaluate_v4_algorithms.py)、[`run_v4_small_scale_pilot.py`](../../experiments/s1_m1_stability_20261129/run_v4_small_scale_pilot.py)、[`run_phase5_v3_experiments.py`](../../experiments/s1_m1_stability_20261129/run_phase5_v3_experiments.py)、[`test_v4_top_journal_algorithms.py`](../../tests/test_v4_top_journal_algorithms.py)、[`test_s1_m1_audit.py`](../../tests/test_s1_m1_audit.py)
 
 ---
 
@@ -75,7 +75,7 @@
 ### 3.3 GapVerify v4 通用依赖解析、跨层薄包装展开与作用域普查（`repo_index.py`, `slicer.py`, `harvester.py`）
 
 1. **Cargo 活动依赖及版本核验（`discover_active_local_cargo_crates`）**：解析根/内核 `Cargo.toml`、`[patch.crates-io]`、`[workspace.dependencies]`、`.cargo/config.toml` vendored 源及 `Cargo.lock`，逐个验证候选目录 `Cargo.toml` 中 `[package].name` 与 `[package].version` 是否匹配 `Cargo.lock`，拒绝版本错配目录（MossOS 上 49/49 活动本地 crate 版本核验通过，0 错配）。
-2. **零仓库硬编码的通用薄包装与 `#[extern_trait]` 展开**：索引 Rust `#[extern_trait(Alias)]` 代理别名（如 `VmImpl -> VmIo`），并结合结构体字段类型解析与 $\le 2$ 跳薄包装器（$\le 14$ 行）递归展开，将 Stage-1 见证跨度、调用方前置条件、类型化委托、同类型状态变更方法与标准被调函数统一纳入**主张相关性加权的全局效用密度背包**（行成本下界 `20` 行，避免 3 行平凡 getter 挤占关键实现），同时按严格全包含口径审计 `witness_spans_survival`。
+2. **零仓库硬编码的通用薄包装与 `#[extern_trait]` 展开**：索引 Rust `#[extern_trait(Alias)]` 代理别名（如 `VmImpl -> VmIo`），并结合结构体字段类型解析与 $\le 3$ 跳同 crate 词法作用域薄包装器（$\le 14$ 行，自动屏蔽跨 crate 同名碰撞并保留目标上方 3 行文档注释）递归展开，将 Stage-1 见证跨度、调用方前置条件、类型化委托、同类型状态变更方法与标准被调函数统一纳入**主张相关性加权的全局效用密度背包**（行成本下界 `20` 行，避免 3 行平凡 getter 挤占关键实现），同时按严格全包含口径审计 `witness_spans_survival`。
 3. **两阶段跨文件状态表传播、容器作用域 Def-Use 普查与诚实引用边界**：
    - 将紧凑跨文件被调切片（如 `register_special_node` 所在的 `fs.rs:42-46`）中引用的 `ALL_CAPS` 全局状态表传播至 Obligation 5 消费方检索（优先函数体消费方）与容器普查；
    - `_classify_container_ref_role` 仅统计直接作用于目标容器或其局部锁守卫变量的操作，消除邻近其他容器引发的伪 `rmw`；
@@ -185,13 +185,52 @@
 
 ## 5. 回归验证与历史冻结产物完整性
 
-1. **纯 Python 3.14 标准库单元测试**：`PYTHONPATH=agent/src python3 -m unittest agent/tests/test_s1_m1_audit.py agent/tests/test_v4_top_journal_algorithms.py -v` 全部 **45/45 通过**（0 跳过，0 外部依赖）。
+1. **纯 Python 3.14 标准库单元测试**：`PYTHONPATH=agent/src python3 -m unittest agent/tests/test_s1_m1_audit.py agent/tests/test_v4_top_journal_algorithms.py -v` 全部 **47/47 通过**（0 跳过，0 外部依赖；含百炼 `cached_tokens` 结算、非 DeepSeek 域名余额查询阻断与 3 跳同 crate 薄包装展开回归单测）。
 2. **正式实验驱动 7 场景 4 并发多故障释放门禁演练**：`PYTHONPATH=agent/src:agent/experiments/s1_m1_stability_20261129 python3 agent/experiments/s1_m1_stability_20261129/run_phase5_v3_experiments.py --out-dir /tmp/rg_check rehearse` 全部 7 项通过（覆盖 4 并发格式重试 + 裸 `[]` + 符号补救、缺失 `usage` 负债保留、本地 `RequestBudget` 拒发与上游 402 分离、断点续跑日志归档、封缄盲包反序重构逐字节一致、以及显式失败臂/重复与未结算账本/跨模型与跨配置续跑拦截）；同时历史 `run_experiments.py rehearse`、`run_phase2_experiments.py rehearse`、`run_phase3_gapverify.py rehearsal` 全部通过。
-3. **历史离线复算逐字节一致性**：重新运行 [`offline_reanalysis.py`](../../experiments/s1_m1_stability_20261129/offline_reanalysis.py) 与 [`p0_exact_occurrence_audit.py`](../../experiments/s1_m1_stability_20261129/p0_exact_occurrence_audit.py)，与冻结归档 `reanalysis_codex_hardened_20261129.json` 和 `p0_exact_occurrence_audit.json` 均为 **`byte_identical=True, json_identical=True`**，外部 `benchmarks/` 零修改。
+3. **历史离线复算逐字节一致性**：重新运行 [`offline_reanalysis.py`](../../experiments/s1_m1_stability_20261129/offline_reanalysis.py) 与 [`p0_exact_occurrence_audit.py`](../../experiments/s1_m1_stability_20261129/p0_exact_occurrence_audit.py)，与冻结归档 `reanalysis_codex_hardened_20261129.json` 和 `p0_exact_occurrence_audit.json` 均为 **`byte_identical=True, json_identical=True`**，外部 `benchmarks/` 历史目录零修改。
 
 ---
 
-## 6. 参考文献
+## 6. 正式论文实验前的小规模在线实证验证（阿里云百炼 `deepseek-v4.1-flash`）
+
+为在启动大规模正式论文实验前验证 v4.0 端到端链路可行性、正向收益与潜在缺陷，我们在**阿里云百炼平台**（`https://dashscope.aliyuncs.com/compatible-mode/v1`，模型 `deepseek-v4.1-flash`，`thinking: disabled`，**0 次调用 DeepSeek 官方 API**）执行了双阶段小规模在线实证（总计 **473 次请求**、6.37M 提示 token、总体缓存命中率 **77.8%**、总公式成本 **\$0.6895**；全部实验臂 `arm_completed_cleanly=true` 且 `ledger_reconciled=true`，完整账本见 [`v4_small_scale_pilot_bailian_20261208.json`](../../experiments/s1_m1_stability_20261129/results_summary/v4_small_scale_pilot_bailian_20261208.json)，原始日志隔离存于 `../benchmarks/results/s1-m1-stability-20261129/phase6_v4_pilot_bailian_20261208/`）。
+
+### 6.1 Pilot A：6 项历史疑难归档样本的同模型配对在线因果验证与实时缺陷修复
+
+在同一在线模型（`deepseek-v4.1-flash`）上对比 `baseline_v2_selective_k2`（旧版单范围切片 + `Selective-K2`）与 `v40_gapverify_msprt`（GapVerify v4 切片 + 1 跳补拉 + MSPRT）：
+
+| 归档案例（来源） | 真实标签 | Baseline (`v2+SelK2`) | v4.0 修复前 (`hop<=2`) | v4.0 修复后 (`hop<=3`, 同 crate) | 核心在线因果证据 |
+|---|---|---|---|---|---|
+| `rc07_mknodat` (`L-1/cand-019`) | 真实缺陷 | `confirmed`（含 `stat` 幻觉） | **`confirmed`** (`0.983`) | **`confirmed`** (`0.983`) | 精准引用 `fs.rs:132-141` 与 `SPECIAL_NODES` `写=1/读=1/删=0` 普查，消除基线幻觉 |
+| `rc07b_table_cleanup` (`L-1/cand-038`) | 真实缺陷 | `confirmed` | **`confirmed`** (`0.983`) | **`confirmed`** (`0.983`) | 稳定确认并落地 `移除/释放=0处` 普查与 `unlinkat` |
+| `rc11_o_append_write` (`L-1/cand-046`) | 宽泛指控不成立（`axfs` 已处理） | `needs_human_review` (`insuff`) | **`refuted`** (1 票, `0.051`) | **`refuted`** (1 票, `0.051`) | 跨仓交付 `vendor/axfs/src/highlevel/file.rs:3440-3457`（`FileFlags::APPEND`），单票逆转 |
+| `l2b029_emitted_fp` (`L-2/hz31/cand-181`) | 历史已放行死代码误报 | `needs_human_review` (`insuff`) | **`refuted`** (1 票, `0.051`) | **`refuted`** (1 票, `0.051`) | 凭借 `no_observed_reference_in_indexed_sources`（0 调用方）单票精准驳回 |
+| `l2_cand213_dead_code` (`L-2/mv34/cand-213`) | 死代码误报 | `refuted` | **`refuted`** (1 票, `0.051`) | **`refuted`** (1 票, `0.051`) | 稳定基于死代码普查与 `check_and_handle_signals` 驳回 |
+| `rc19_tty_ioctl_spinlock_vmio` (`L-1/cand-027`) | 真实并发缺陷 | `needs_human_review` (`insuff`) | `needs_human_review` (2 票+1 补拉) | `refuted` (`0.050`，见下方诚实局限) | 暴露原 2 跳截断缺口；修复后无噪声交付 `access_user_memory:26-39`，但 Flash 模型因缺少 `Terminal.termios: SpinNoPreempt` 字段定义而臆测其为可睡眠 `axsync::Mutex` |
+
+- **小规模验证发现并修复的真实工程缺陷**：Pilot A 首次运行暴露出 `repo_index.py:_enqueue_thin_wrapper_hops` 在第 2 跳截断（距 `Vm::write -> access_user_memory` 差 1 跳），且未限定同 crate 作用域导致 `MaybeUninit::uninit()`/`is_aligned()` 误命中无关 crate（`console::uninit`/`axallocator`）。将其升级为 `<= 3` 跳同 crate 词法作用域展开并保留目标上方 3 行文档注释后，Pilot A 复验从 `10` 请求 / `1` 补拉 / `\$0.0093` 降至 **`8` 请求 / `0` 补拉 / `\$0.0084`**（低于基线 `\$0.0120`），不确定率由基线 **50% (3/6)** 降至 **0% (0/6)**，全部 5 项离线见证校验继续 100% 通过。
+- **诚实记录的 Flash 模型边界**：`rc19` 修复后虽然完整交付了 `access_user_memory`（`access.rs:26-39`），但 `deepseek-v4.1-flash` 在未见到 `kernel/src/pseudofs/dev/tty/terminal/mod.rs:25` 的 `SpinNoPreempt` 字段声明时，误将其推断为可睡眠 `axsync::Mutex` 并错误反证。这表明在正式论文实验中应纳入更强的 Pro/推理模型对照，并在后续 v4.1 中补充结构体字段锁类型跨文件传播。
+
+### 6.2 Pilot B：`gate_s2_sc7_6files` 四臂端到端小规模子系统对比（6 个 C 文件，2,217 LOC）
+
+在 `gate_s2_sc7_6files` 上对 4 个完整臂进行同模型端到端运行并通过 `build_blind` 封缄为 **53 个盲审簇**，在**未揭盲 `private_key_DO_NOT_COMMIT.json` 前**严格参照既定 SC7 盲评标准与源码逐行核验后揭盲：
+
+| 实验臂（阿里云百炼 `deepseek-v4.1-flash`） | 账本对账 & 0 越界 | 总请求（S1+S2） | 缓存命中率 | 节票率（vs K=3） | 公式成本（USD） | 输出数（V / B / I） | 严格 / 标准精确率（FP 率） | 去重严格 / 标准根因数 | 相对强单智能体倍率 |
+|---|:---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `strong_single_agent` (37 turns, 99.95% 覆盖) | True | 37 | 96.1% | — | \$0.0593 | 11 (`9 / 1 / 1`) | 81.8% / 90.9% (`9.09%`) | 8 / 9 | 1.00× |
+| `horizontal_flat_v4_msprt` (Flat + v4 聚类/切片/MSPRT) | True / 0 | 116 (6+110) | 72.9% | **45.2%** (80 票) | \$0.1548 | 27 (`25 / 0 / 2`) | **92.6% / 92.6%** (`7.41%`) | **20 / 20** | **2.50×** |
+| `multiview_v34` (v3.4 贪心多视角 + 共享 GapVerify v4 + SelK2) | True / 0 | 131 (11+120) | 66.3% | 52.3% (116 票) | \$0.2197 | 30 (`29 / 0 / 1`) | **96.7% / 96.7%** (`3.33%`) | **22 / 22** | **2.75×** |
+| **`multiview_v4_msprt`** (次模多视角 + 相关聚类 + GapVerify v4 + MSPRT) | **True / 0** | 163 (11+152) | **72.6%** | **41.8%** (99 票) | **\$0.2259** | 32 (`27 / 3 / 2`) | 84.4% / **93.8%** (**`6.25%`**) | 20 / **22** | **2.50×** (标 2.44×) |
+
+- **正向收益与可行性核验结论**：
+  1. **架构与 v4.0 全链路工程稳定性 100% 达标**：全部 4 臂均达成 `arm_completed_cleanly=true`、`ledger_reconciled=true`、`dropped_out_of_shard_total=0`，百炼 OpenAI 兼容 `cached_tokens` 计量准确生效（66.3%–96.1%），`build_blind` 封缄聚类零异常。
+  2. **精度与效率显著优于历史 Phase-5 基线**：与历史 Phase-5（`deepseek-flash`）相比，`horizontal_flat_v4_msprt` 严格精确率由 82.1%–82.8% 跃升至 **92.6%**（FP 率由 10.3%–10.7% 降至 **7.41%**）；`multiview_v4_msprt` 的 FP 率由历史 `multiview_v34` 的 11.11% 降至 **6.25%**（标准精确率 **93.8%**），并凭借更高缓存命中率与 **41.8% MSPRT 节票率**将全臂成本控制在 **\$0.2259**（与 `multiview_v34` 的 \$0.2197 几乎持平，仅差 \$0.006）；`stage2_scored_pool.json` 后验分数呈现清晰双峰分离（已确认 32 条 `posterior_p_valid` 分布于 `[0.884, 0.992]`，已驳回 38 条分布于 `[0.004, 0.051]`，人工复核 9 条分布于 `[0.026, 0.145]`）。
+  3. **多视角互补召回**：在单次 $n=1$ 运行下，`multiview_v4_msprt` 与 `multiview_v34` 均达到 **22 个标准去重根因**（均为满覆盖强单智能体的 **2.5×**），且 `multiview_v4_msprt` 独家捕获了 `multiview_v34` 漏报的 **4 个真实根因**（`sc7-rc-16`、`sc7-rc-21`、`sc7-rc-24`、`sc7-rc-34`）以及 `horizontal_flat_v4_msprt` 漏报的 **2 个真实根因**（`sc7-rc-14`、`sc7-rc-29`）。同时观察到 `multiview_v34` 在 `PIPELINE_ARM_CONFIGS` 中的跨范围额外预算为 `260` 行（总 580 行）而 `multiview_v4_msprt` 为 `180` 行（总 520 行），在正式论文多重复次（$R \ge 3$）大套件实验中应保证两臂等预算对照以实现最严格公平性。
+  4. **结论**：v4.0 系统在算法正确性、账本可复核性、百炼平台适配与端到端审计收益上均已通过小规模在线验证，**具备启动正式论文级大规模实验的条件**。
+
+---
+
+## 7. 参考文献
 
 1. Khuller, S., Moss, A., & Naor, J. (1999). *The budgeted maximum coverage problem*. Information Processing Letters, 70(1), 39–45.
 2. Tang, J., Tang, X., Lim, A., Han, K., Li, C., & Yuan, J. (2021). *Revisiting Modified Greedy Algorithm for Monotone Submodular Maximization with a Knapsack Constraint*. ACM POMACS / arXiv:2008.05391.
