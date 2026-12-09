@@ -46,12 +46,12 @@ _SKIP_DIR_NAMES = frozenset({
 _C_FUNC_RE = re.compile(
     r"^(?:(?:static|inline|extern|__inline__|__always_inline|const|volatile|unsigned|signed|"
     r"struct|enum|union|VOID|UINT|ULONG|LONG|INT|CHAR|UCHAR|BOOL|BaseType_t|UBaseType_t|"
-    r"[A-Za-z_][A-Za-z0-9_]*)\s+[\*\s]*)+"
+    r"[A-Za-z_][A-Za-z0-9_]*)(?:\s*\*+\s*|\s+))+"
     r"([A-Za-z_][A-Za-z0-9_]{2,})\s*\("
 )
 _RUST_FN_RE = re.compile(
     r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:const\s+)?(?:extern\s+\"[^\"]+\"\s+)?"
-    r"fn\s+([A-Za-z_][A-Za-z0-9_]{1,})\s*(?:<[^>]*>)?\s*\("
+    r"fn\s+([A-Za-z_][A-Za-z0-9_]{1,})\s*(?:<[^\n{]*>)?\s*\("
 )
 _RUST_IMPL_RE = re.compile(
     r"^\s*(?:unsafe\s+)?impl(?:<[^>]*>)?\s+(?:([A-Za-z_][A-Za-z0-9_:]*)(?:<[^>]*>)?\s+for\s+)?"
@@ -102,17 +102,23 @@ def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _find_brace_block_end(lines: list[str], start_idx0: int, max_span: int = 240) -> int:
-    """Find closing brace line (1-based) for a C/Rust block starting near `start_idx0` (0-based)."""
+def _find_brace_block_end_with_status(
+    lines: list[str],
+    start_idx0: int,
+    max_span: int = 2000,
+) -> tuple[int, bool]:
+    """Find closing brace line (1-based) and whether a real closing brace/terminator was found."""
     n = len(lines)
     depth = 0
     seen_open = False
     limit = min(n, start_idx0 + max_span)
     for i in range(start_idx0, limit):
         line = lines[i]
-        # Strip line comments and simple string literals to avoid bogus brace counts
-        cleaned = re.sub(r"//.*$", "", line)
+        # Strip inline block comments, line comments, string literals, and char literals
+        cleaned = re.sub(r"/\*.*?\*/", "", line)
+        cleaned = re.sub(r"//.*$", "", cleaned)
         cleaned = re.sub(r'"(?:\\.|[^"\\])*"', '""', cleaned)
+        cleaned = re.sub(r"'(?:\\.|[^'\\])*'", "''", cleaned)
         for ch in cleaned:
             if ch == "{":
                 depth += 1
@@ -120,11 +126,17 @@ def _find_brace_block_end(lines: list[str], start_idx0: int, max_span: int = 240
             elif ch == "}":
                 depth -= 1
                 if seen_open and depth <= 0:
-                    return i + 1
+                    return i + 1, True
         if not seen_open and ";" in cleaned and i - start_idx0 <= 8:
             # Prototype / single-line declaration
-            return i + 1
-    return min(n, start_idx0 + min(max_span, 60))
+            return i + 1, True
+    return min(n, start_idx0 + min(max_span, 60)), False
+
+
+def _find_brace_block_end(lines: list[str], start_idx0: int, max_span: int = 2000) -> int:
+    """Find closing brace line (1-based) for a C/Rust block starting near `start_idx0` (0-based)."""
+    end_ln, _closed = _find_brace_block_end_with_status(lines, start_idx0, max_span=max_span)
+    return end_ln
 
 
 _RUST_STRUCT_RE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Za-z_][A-Za-z0-9_]*)\b")
@@ -400,6 +412,8 @@ class FrozenRepoIndex:
         self.file_functions: dict[str, list[dict[str, Any]]] = defaultdict(list)
         self.traits: dict[str, list[dict[str, Any]]] = defaultdict(list)
         self.extern_trait_aliases: dict[str, str] = {}
+        self.macro_fn_targets: dict[str, list[str]] = defaultdict(list)
+        self._raw_macro_bodies: dict[str, list[str]] = defaultdict(list)
         self.callers: dict[str, list[dict[str, Any]]] = defaultdict(list)
         self.address_taken_refs: dict[str, list[dict[str, Any]]] = defaultdict(list)
         self.field_refs: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -545,6 +559,34 @@ class FrozenRepoIndex:
                                 "end_line": enc_e,
                             })
 
+        # Pass 3: Resolve C macro function-wrappers & callback aliases (`#define M() fn(...)`, `#define CB target_fn`)
+        # and propagate macro call sites into `self.callers[target_fn]` so GapVerify tracks macro-aliased callbacks.
+        for mname, bodies in self._raw_macro_bodies.items():
+            seen_targets: set[str] = set()
+            for mbody in bodies:
+                for wm in _IDENT_WORD_RE.finditer(mbody):
+                    tok = wm.group(1)
+                    if tok == mname or tok not in fn_def_names or tok in _C_KEYWORDS or tok in _COMMON_METHOD_NAMES:
+                        continue
+                    if tok not in seen_targets:
+                        seen_targets.add(tok)
+                        self.macro_fn_targets[mname].append(tok)
+            if not self.macro_fn_targets.get(mname):
+                continue
+            macro_callers = self.callers.get(mname, [])
+            if not macro_callers:
+                continue
+            for target_fn in self.macro_fn_targets[mname]:
+                existing_sites = {(c["file"], c["line"]) for c in self.callers.get(target_fn, [])}
+                for mc in macro_callers:
+                    mc_lines = self.files.get(mc["file"], [])
+                    if 1 <= mc["line"] <= len(mc_lines) and mc_lines[mc["line"] - 1].lstrip().startswith("#"):
+                        continue
+                    site = (mc["file"], mc["line"])
+                    if site not in existing_sites:
+                        existing_sites.add(site)
+                        self.callers[target_fn].append(mc)
+
     def _index_rust_file(self, rel: str, lines: list[str]) -> None:
         n = len(lines)
         active_impls: list[tuple[str, str, int]] = []  # (type_name, trait_name, end_line)
@@ -621,14 +663,14 @@ class FrozenRepoIndex:
             if im and "{" in line or (im and i + 1 < n and "{" in lines[i + 1]):
                 trait_n = (im.group(1) or "").split("::")[-1]
                 type_n = (im.group(2) or "").split("::")[-1]
-                end_ln = _find_brace_block_end(lines, i, max_span=600)
+                end_ln = _find_brace_block_end(lines, i, max_span=2400)
                 active_impls.append((type_n, trait_n, end_ln))
 
             # Track fn definitions
             fm = _RUST_FN_RE.match(line)
             if fm:
                 fname = fm.group(1)
-                end_ln = _find_brace_block_end(lines, i, max_span=220)
+                end_ln, brace_closed = _find_brace_block_end_with_status(lines, i, max_span=1200)
                 impl_type = active_impls[-1][0] if active_impls else ""
                 impl_trait = active_impls[-1][1] if active_impls else ""
                 rec = {
@@ -639,6 +681,7 @@ class FrozenRepoIndex:
                     "impl_trait": impl_trait,
                     "start_line": ln,
                     "end_line": end_ln,
+                    "brace_closed": brace_closed,
                 }
                 self.definitions[fname].append(rec)
                 self.file_functions[rel].append(rec)
@@ -669,6 +712,10 @@ class FrozenRepoIndex:
                     "start_line": ln,
                     "end_line": end_ln,
                 })
+                raw_macro = " ".join(lines[ln - 1 : end_ln])
+                mbody = re.sub(rf"^\s*#\s*define\s+{re.escape(mname)}(?:\([^)]*\))?\s*", "", raw_macro)
+                if mbody:
+                    self._raw_macro_bodies[mname].append(mbody)
                 continue
 
             # C function definitions (single-line K&R/Linux style OR two-line xv6/BSD/GNU style `int\nfoo(...)`)
@@ -695,7 +742,7 @@ class FrozenRepoIndex:
                         break
                 if not has_brace:
                     continue
-                end_ln = _find_brace_block_end(lines, i, max_span=260)
+                end_ln, brace_closed = _find_brace_block_end_with_status(lines, i, max_span=2000)
                 rec = {
                     "file": rel,
                     "name": fname,
@@ -704,6 +751,7 @@ class FrozenRepoIndex:
                     "impl_trait": "",
                     "start_line": ln,
                     "end_line": end_ln,
+                    "brace_closed": brace_closed,
                 }
                 self.definitions[fname].append(rec)
                 self.file_functions[rel].append(rec)
@@ -1041,7 +1089,70 @@ def build_obligation_gap_slice(
     called_names: list[str] = []
 
     if cls in ("S1", "S2", "S3"):
-        # Obligation 1: Caller-Precondition Gap (whole-repo callers of enclosing_fn)
+        span_lines_early = repo_index.files.get(rel, [])[max(0, lo - 1) : hi] if rel in repo_index.files else []
+        span_text_early = "\n".join(span_lines_early)
+        # Propagate enclosing branch-predicate identifiers from immediate callers (including short names like `n`, `sz`, `len`)
+        caller_pred_vars: list[str] = []
+        if enclosing_fn:
+            for clr in repo_index.callers.get(enclosing_fn["name"], [])[:3]:
+                clr_flines = repo_index.files.get(clr["file"], [])
+                c_s = max(1, int(clr["start_line"]))
+                c_e = min(len(clr_flines), int(clr["line"]))
+                for c_ln in range(c_s, c_e + 1):
+                    raw_l = clr_flines[c_ln - 1]
+                    code_l = re.sub(r"/\*.*?\*/", "", raw_l)
+                    code_l = re.sub(r"//.*$", "", code_l)
+                    code_l = re.sub(r'"(?:\\.|[^"\\])*"', '""', code_l)
+                    cond_m = re.search(r"\b(?:if|while)\s*\((.*)", code_l)
+                    if not cond_m:
+                        continue
+                    cond_tail = cond_m.group(1)
+                    for tm in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\b", cond_tail):
+                        tok = tm.group(1)
+                        if tok == "_" or tok in _C_KEYWORDS or tok in _IDENT_STOPWORDS or tok in _COMMON_METHOD_NAMES:
+                            continue
+                        # Skip function-call identifiers immediately followed by '('
+                        if re.match(r"^\s*\(", cond_tail[tm.end():]):
+                            continue
+                        if tok not in caller_pred_vars:
+                            caller_pred_vars.append(tok)
+
+        base_focus_vars = [
+            tok for tok in _extract_identifiers(claim_text + "\n" + span_text_early)
+            if len(tok) >= 4 and tok not in _C_KEYWORDS and tok not in _IDENT_STOPWORDS and tok not in _COMMON_METHOD_NAMES
+        ]
+        focus_vars = list(dict.fromkeys(caller_pred_vars + base_focus_vars))
+
+        def _find_guard_line_in_fn(fn_def: dict[str, Any], max_scan: int = 320) -> int:
+            flines = repo_index.files.get(fn_def["file"], [])
+            s0 = max(1, int(fn_def["start_line"]))
+            if fn_def.get("brace_closed", False):
+                fn_end = int(fn_def["end_line"])
+            else:
+                next_starts = [
+                    int(other["start_line"])
+                    for other in repo_index.file_functions.get(fn_def["file"], [])
+                    if int(other["start_line"]) > s0
+                ]
+                upper_bound = (min(next_starts) - 1) if next_starts else len(flines)
+                fn_end = min(upper_bound, max(int(fn_def["end_line"]), s0 + max_scan))
+            e0 = min(len(flines), fn_end)
+            if (e0 - s0 + 1) <= 52 or not focus_vars:
+                return s0
+            fallback_ln: int | None = None
+            for ln_i in range(s0, min(e0, s0 + max_scan) + 1):
+                line_s = flines[ln_i - 1]
+                if "if" in line_s and "(" in line_s:
+                    if any(re.search(rf"\b{re.escape(v)}\b", line_s) for v in focus_vars[:28]):
+                        # Strongly prefer bounds/length inequality checks (`<`, `<=`, `>`, `>=`) over `->` field/switch checks!
+                        cleaned_no_arrow = line_s.replace("->", "")
+                        if re.search(r"[<>]=?", cleaned_no_arrow):
+                            return ln_i
+                        if fallback_ln is None:
+                            fallback_ln = ln_i
+            return fallback_ln if fallback_ln is not None else s0
+
+        # Obligation 1: Caller-Precondition Gap (whole-repo callers, caller-sibling guards, & cited callback callers)
         if enclosing_fn and (
             any(cue in claim_low for cue in _CALLER_PRECOND_CUES)
             or str(candidate.get("subtype") or "").upper() in ("S1-C", "S1-D", "S1-B")
@@ -1075,6 +1186,142 @@ def build_obligation_gap_slice(
                     "protected_line": clr["line"],
                     "ob_rec": ob_caller,
                 })
+
+            # Obligation 1b (v4.1): Immediate same-file caller's cross-file sibling validation callees
+            # (unfolding C function-like macros such as `#define uip_input() uip_process(UIP_DATA)`)
+            # and 2-hop cross-file entry callers when `enclosing_fn` has only file-local callers.
+            seen_sib_callees: set[tuple[str, int]] = set()
+            rel_parent = Path(rel).parent
+            sib_cands: list[tuple[tuple[int, int, int], dict[str, Any], str, str, str, int]] = []
+            for sc in same_callers[:2]:
+                sc_fn = sc.get("caller_fn") or ""
+                sc_lines = repo_index.files.get(sc["file"], [])
+                sc_body = "\n".join(sc_lines[max(0, sc["start_line"] - 1) : min(len(sc_lines), sc["end_line"])])
+                for cm in _CALL_TOKEN_RE.finditer(sc_body):
+                    snm = cm.group(1)
+                    if snm in _C_KEYWORDS or snm in _IDENT_STOPWORDS or snm in _COMMON_METHOD_NAMES or snm in (fn_name, sc_fn):
+                        continue
+                    macro_targets = list(repo_index.macro_fn_targets.get(snm, []))
+                    target_names = macro_targets + ([snm] if snm not in macro_targets else [])
+                    for tnm in target_names:
+                        cdefs = [d for d in repo_index.definitions.get(tnm, []) if d["kind"] == "fn" and d["file"] != rel]
+                        if not cdefs:
+                            continue
+                        cdefs.sort(key=lambda dd: (0 if Path(dd["file"]).parent == rel_parent else 1, dd["file"], dd["start_line"]))
+                        d = cdefs[0]
+                        kd = (d["file"], d["start_line"])
+                        if kd in seen_sib_callees:
+                            continue
+                        seen_sib_callees.add(kd)
+                        guard_ln = _find_guard_line_in_fn(d)
+                        has_guard = 1 if guard_ln != int(d["start_line"]) else 0
+                        same_dir = 1 if Path(d["file"]).parent == rel_parent else 0
+                        is_macro_exp = 1 if tnm in macro_targets else 0
+                        sib_cands.append(((has_guard, same_dir, is_macro_exp), d, sc_fn, snm, tnm, guard_ln))
+                        break
+            sib_cands.sort(key=lambda x: (x[0], -int(x[1]["start_line"])), reverse=True)
+            for idx_sib, (_rk, d, sc_fn, snm, tnm, guard_ln) in enumerate(sib_cands[:2]):
+                has_guard = _rk[0]
+                file_len = len(repo_index.files.get(d["file"], []))
+                if has_guard == 1:
+                    d_lo = max(int(d["start_line"]), guard_ln - 14)
+                    d_hi_raw = max(min(int(d["end_line"]), guard_ln + 26), guard_ln + 18)
+                    d_hi = min(file_len, d_hi_raw) if file_len else d_hi_raw
+                    sib_util = 22.5 - 0.3 * idx_sib
+                else:
+                    d_lo = int(d["start_line"])
+                    d_hi = int(d["end_line"])
+                    sib_util = 8.2 - 0.3 * idx_sib
+                global_knapsack_requests.append({
+                    "group": "caller_sibling",
+                    "utility": sib_util,
+                    "rel": d["file"],
+                    "lo": d_lo,
+                    "hi": d_hi,
+                    "role": "obligation_caller_sibling_validation",
+                    "tag": f"caller_sibling:{sc_fn}->{snm}->{tnm}",
+                    "max_chunk": 44,
+                    "protected_line": guard_ln,
+                    "ob_rec": ob_caller,
+                })
+
+            if not cross_callers and same_callers:
+                # 2-hop entry callers: prefer same-directory cross-file callers of public `_input`/`_recv` entries in `rel`
+                hop2_targets: list[str] = []
+                for ffn in repo_index.file_functions.get(rel, []):
+                    fnm = ffn["name"]
+                    if fnm != fn_name and any(k in fnm.lower() for k in ("input", "recv", "rx", "dispatch", "entry")):
+                        if fnm not in hop2_targets:
+                            hop2_targets.append(fnm)
+                if same_callers[0].get("caller_fn") and same_callers[0]["caller_fn"] not in hop2_targets:
+                    hop2_targets.append(same_callers[0]["caller_fn"])
+                best_h2: tuple[tuple[int, int], str, dict[str, Any]] | None = None
+                for h2_sym in hop2_targets:
+                    for c0 in repo_index.callers.get(h2_sym, []):
+                        if c0["file"] == rel:
+                            continue
+                        # Avoid static homonym functions in unrelated subsystems
+                        score = (1 if Path(c0["file"]).parent == rel_parent else 0, 1 if not h2_sym.startswith("_") else 0)
+                        if best_h2 is None or score > best_h2[0]:
+                            best_h2 = (score, h2_sym, c0)
+                if best_h2 is not None:
+                    _sc, h2_sym, c0 = best_h2
+                    global_knapsack_requests.append({
+                        "group": "caller_precond",
+                        "utility": 15.0,
+                        "rel": c0["file"],
+                        "lo": max(c0["start_line"], c0["line"] - 24),
+                        "hi": min(c0["end_line"], c0["line"] + 20),
+                        "role": "obligation_caller_precondition_2hop",
+                        "tag": f"2hop_caller_of:{h2_sym}",
+                        "max_chunk": 48,
+                        "protected_line": c0["line"],
+                        "ob_rec": ob_caller,
+                    })
+
+        # Obligation 1c (v4.1): Cross-file callers (including macro-aliased callback call sites)
+        # of any same-file helper/callback explicitly cited in the claim (e.g., `tcpip_uipcall` via `UIP_UDP_APPCALL`).
+        if rel:
+            claim_id_set = set(_extract_identifiers(claim_text))
+            claim_words_low = {w.lower() for w in claim_id_set if len(w) >= 3}
+            file_fn_names = {fn["name"] for fn in repo_index.file_functions.get(rel, [])}
+            cited_local_fns = sorted(
+                fnm for fnm in (claim_id_set & file_fn_names)
+                if not (enclosing_fn and fnm == enclosing_fn["name"]) and fnm not in _COMMON_METHOD_NAMES
+            )
+            for cfn in cited_local_fns[:2]:
+                cfn_cross = [c for c in repo_index.callers.get(cfn, []) if c["file"] != rel]
+                if not cfn_cross:
+                    continue
+                def _cb_ctx_score(clr: dict[str, Any]) -> tuple[int, int]:
+                    flines = repo_index.files.get(clr["file"], [])
+                    ln0 = int(clr["line"])
+                    win = "\n".join(flines[max(0, ln0 - 12) : min(len(flines), ln0 + 6)]).lower()
+                    hits = sum(1 for w in claim_words_low if w in win)
+                    return (hits, -ln0)
+                cfn_cross.sort(key=_cb_ctx_score, reverse=True)
+                if ob_caller is None:
+                    ob_caller = {
+                        "obligation": "s1_caller_precondition",
+                        "target_symbol": cfn,
+                        "candidate_callers_found": len(cfn_cross),
+                        "cross_file_callers_found": len(cfn_cross),
+                        "acquired": [],
+                        "status": "satisfied_in_static",
+                    }
+                for idx_cc, clr in enumerate(cfn_cross[:2]):
+                    global_knapsack_requests.append({
+                        "group": "callback_caller",
+                        "utility": 16.4 - 0.3 * idx_cc,
+                        "rel": clr["file"],
+                        "lo": max(clr["start_line"], clr["line"] - 22),
+                        "hi": min(clr["end_line"], clr["line"] + 16),
+                        "role": "obligation_cited_callback_caller",
+                        "tag": f"callback_caller:{cfn}",
+                        "max_chunk": 44,
+                        "protected_line": clr["line"],
+                        "ob_rec": ob_caller,
+                    })
 
         # Obligation 2: Sibling Trait/Impl Contract Gap (for stub / no-op / FIXME / partial-unsupported claims)
         if rel and any(cue in claim_low for cue in _STUB_CONTRACT_CUES):
@@ -1365,7 +1612,56 @@ def build_obligation_gap_slice(
                             "ob_rec": ob_typed,
                         })
 
-        # (d) Standard non-common callees (also participating in thin-wrapper 2-hop unfolding!)
+        # (c2) Sibling `impl_type` async wait/poll helpers (e.g., `Pipe::poll` claim vs `Pipe::write` -> `poll_io`)
+        if enc_impl_type and rel and any(k in claim_low for k in ("poll", "wait", "wake", "block", "hang", "livelock", "deadlock", "阻塞", "挂起", "唤醒", "活锁", "死锁")):
+            wait_cands: list[tuple[tuple[int, int], dict[str, Any], str, str]] = []
+            seen_wait: set[tuple[str, int]] = set()
+            for sib in repo_index.impl_methods.get((rel, enc_impl_type), []):
+                if enclosing_fn and sib["start_line"] == enclosing_fn["start_line"]:
+                    continue
+                sib_body = "\n".join(repo_index.files[rel][max(0, sib["start_line"] - 1) : sib["end_line"]])
+                for wm in _CALL_TOKEN_RE.finditer(sib_body):
+                    # Skip `.method()` calls so `poll_tx.wake()` never resolves to an unrelated free fn `wake`
+                    if wm.start() > 0 and sib_body[wm.start() - 1] == ".":
+                        continue
+                    wnm = wm.group(1)
+                    if wnm in _C_KEYWORDS or wnm in _IDENT_STOPWORDS or wnm in _COMMON_METHOD_NAMES:
+                        continue
+                    wlow = wnm.lower()
+                    if not any(hk in wlow for hk in ("poll", "wait", "block", "sleep", "park")):
+                        continue
+                    wdefs = [d for d in repo_index.definitions.get(wnm, []) if d["kind"] == "fn" and d["file"] != rel]
+                    if not wdefs:
+                        continue
+                    wdefs.sort(key=lambda dd: (0 if "future" in dd["file"] or "task" in dd["file"] else 1, dd["file"], dd["start_line"]))
+                    wd = wdefs[0]
+                    k_w = (wd["file"], wd["start_line"])
+                    if k_w in seen_typed_defs or k_w in seen_wait:
+                        continue
+                    seen_wait.add(k_w)
+                    prio = (1 if "poll" in wlow else 0, 1 if sib["name"] in ("read", "write") else 0)
+                    wait_cands.append((prio, wd, sib["name"], wnm))
+            wait_cands.sort(key=lambda x: x[0], reverse=True)
+            for idx_w, (_pr, wd, sname, wnm) in enumerate(wait_cands[:2]):
+                seen_typed_defs.add((wd["file"], wd["start_line"]))
+                global_knapsack_requests.append({
+                    "group": "typed_deleg",
+                    "utility": 17.5 - 0.3 * idx_w,
+                    "rel": wd["file"],
+                    "lo": wd["start_line"],
+                    "hi": wd["end_line"],
+                    "role": "obligation_impl_wait_helper",
+                    "tag": f"impl_wait_helper:{enc_impl_type}::{sname}->{wnm}",
+                    "max_chunk": 42,
+                    "protected_line": wd["start_line"],
+                    "ob_rec": ob_typed,
+                })
+
+        # (d) Standard non-common callees (also participating in thin-wrapper 2-hop unfolding and C macro targets!)
+        for nm_orig in list(called_names):
+            for tnm in repo_index.macro_fn_targets.get(nm_orig, []):
+                if tnm not in called_names and tnm in repo_index.definitions:
+                    called_names.append(tnm)
         ob_cal = {
             "obligation": "s1_callee_delegation",
             "target_callees": called_names[:5],
@@ -1401,6 +1697,8 @@ def build_obligation_gap_slice(
     _GROUP_CAPS = {
         "s1_witness": 8,
         "caller_precond": 2,
+        "caller_sibling": 2,
+        "callback_caller": 2,
         "sibling_impl": 2,
         "trait_contract": 1,
         "typed_deleg": 9,
@@ -2010,6 +2308,119 @@ def _collect_cross_file_callee_slice_text(
     return "\n".join(chunks)
 
 
+_UNINIT_CLAIM_CUES = (
+    "未初始化", "未赋初值", "野指针", "垃圾值",
+    "uninitialized", "uninitialised", "indeterminate value",
+)
+_C_LOCAL_PTR_DECL_RE = re.compile(
+    r"^\s*(?:(?:const|volatile|register|struct|enum|union|unsigned|signed)\s+)*"
+    r"[A-Za-z_][A-Za-z0-9_]*\s*\*+\s*([A-Za-z_][A-Za-z0-9_]*)\s*;\s*$"
+)
+_C_LOCAL_VAL_DECL_RE = re.compile(
+    r"^\s*(?:(?:const|volatile|register|struct|enum|union|unsigned|signed|short|long)\s+)*"
+    r"([A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z_][A-Za-z0-9_]*)\s*;\s*$"
+)
+_RUST_LOCAL_UNINIT_RE = re.compile(
+    r"^\s*let\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)(?:\s*:[^=;]+)?\s*;\s*$"
+)
+_NON_TYPE_FIRST_WORDS = frozenset({
+    "return", "goto", "break", "continue", "typedef", "extern", "static",
+    "else", "case", "default", "do", "sizeof", "else",
+})
+
+
+def _compute_local_uninit_assignment_census(
+    repo_index: FrozenRepoIndex,
+    rel: str,
+    enclosing_fn: dict[str, Any] | None,
+    claim_blob: str,
+) -> tuple[list[str], tuple[int, int] | None]:
+    """Emit a neutral factual line-index census of uninitialized local decls, assignments, and returns."""
+    if not enclosing_fn or not rel or rel not in repo_index.files:
+        return [], None
+    low = claim_blob.lower()
+    if not any(cue in low for cue in _UNINIT_CLAIM_CUES):
+        return [], None
+
+    flines = repo_index.files[rel]
+    s0 = max(1, int(enclosing_fn["start_line"]))
+    if enclosing_fn.get("brace_closed", False):
+        fn_end = int(enclosing_fn["end_line"])
+    else:
+        next_starts = [
+            int(other["start_line"])
+            for other in repo_index.file_functions.get(rel, [])
+            if int(other["start_line"]) > s0
+        ]
+        upper_bound = (min(next_starts) - 1) if next_starts else len(flines)
+        fn_end = min(upper_bound, int(enclosing_fn["end_line"]))
+    e0 = min(len(flines), fn_end)
+    if e0 < s0:
+        return [], None
+
+    is_rust = rel.endswith(".rs")
+    uninit_decls: list[tuple[str, int]] = []
+    seen_vars: set[str] = set()
+    for ln_i in range(s0, e0 + 1):
+        raw = flines[ln_i - 1]
+        cleaned = re.sub(r"/\*.*?\*/", "", raw)
+        cleaned = re.sub(r"//.*$", "", cleaned).strip()
+        if not cleaned or "=" in cleaned or "(" in cleaned or ")" in cleaned:
+            continue
+        var_nm = ""
+        if is_rust:
+            rm = _RUST_LOCAL_UNINIT_RE.match(cleaned)
+            if rm:
+                var_nm = rm.group(1)
+        else:
+            pm = _C_LOCAL_PTR_DECL_RE.match(cleaned)
+            if pm:
+                var_nm = pm.group(1)
+            else:
+                vm = _C_LOCAL_VAL_DECL_RE.match(cleaned)
+                if vm and vm.group(1) not in _NON_TYPE_FIRST_WORDS:
+                    var_nm = vm.group(2)
+        if var_nm and var_nm not in _C_KEYWORDS and var_nm not in seen_vars:
+            seen_vars.add(var_nm)
+            uninit_decls.append((var_nm, ln_i))
+
+    if not uninit_decls:
+        return [], (s0, e0)
+
+    # Prioritize variables explicitly named in the Stage-1 claim text
+    claim_idents = set(_extract_identifiers(claim_blob))
+    uninit_decls.sort(key=lambda item: (0 if item[0] in claim_idents else 1, item[1]))
+
+    out_notes: list[str] = []
+    for var_nm, decl_ln in uninit_decls[:3]:
+        assign_pat = re.compile(rf"(?<![!<>=])\b{re.escape(var_nm)}\s*=(?!=)")
+        addr_pat = re.compile(rf"(?:&\s*mut\s+|&\s*){re.escape(var_nm)}\b")
+        ret_pat = re.compile(rf"\breturn\b[^;]*\b{re.escape(var_nm)}\b")
+        assigns: list[str] = []
+        addr_passes: list[str] = []
+        ret_lines: list[str] = []
+        for ln_i in range(decl_ln + 1, e0 + 1):
+            raw = flines[ln_i - 1]
+            cleaned = re.sub(r"/\*.*?\*/", "", raw)
+            cleaned = re.sub(r"//.*$", "", cleaned)
+            cleaned = re.sub(r'"(?:\\.|[^"\\])*"', '""', cleaned)
+            if assign_pat.search(cleaned):
+                assigns.append(f"L{ln_i}: `{raw.strip()[:72]}`")
+            if addr_pat.search(cleaned):
+                addr_passes.append(f"L{ln_i}")
+            if ret_pat.search(cleaned):
+                ret_lines.append(f"L{ln_i}")
+        out_notes.append(
+            f"函数内局部变量声明与赋值行普查 `{enclosing_fn['name']}` -> `{var_nm}`："
+            f"未带初值声明于 L{decl_ln}；"
+            f"函数内直接赋值共 {len(assigns)} 处（{', '.join(assigns[:6]) or '0处'}）；"
+            f"取地址/可变借用传递={len(addr_passes)}处（{', '.join(addr_passes[:4]) or '无'}）；"
+            f"返回该变量行={', '.join(ret_lines[:4]) or '无'}。"
+            f"请对照完整函数控制流核实是否存在绕过全部赋值点直达读取/返回的可行路径。"
+        )
+    return out_notes, (s0, e0)
+
+
 def _build_whole_repo_census_and_registration_slices(
     sbundle: dict[str, Any],
     repo_index: FrozenRepoIndex,
@@ -2038,6 +2449,25 @@ def _build_whole_repo_census_and_registration_slices(
                 f"直接调用 = `0` 次，函数指针/符号引用 = `0` 次（status=no_observed_reference_in_indexed_sources；"
                 f"若主张该未接线函数会触发运行时崩溃/越权，请优先核实其是否属不可达死代码）。"
             )
+
+    # 0b. Deterministic local declaration / assignment / return census for uninitialized-value claims
+    uninit_notes, uninit_fn_bounds = _compute_local_uninit_assignment_census(repo_index, rel, enclosing_fn, claim_blob)
+    if uninit_notes:
+        notes.extend(uninit_notes)
+        if uninit_fn_bounds is not None and enclosing_fn is not None and remaining > 16:
+            fn_s0, fn_e0 = uninit_fn_bounds
+            if (fn_e0 - fn_s0 + 1) <= 90 and (lo > fn_s0 or hi < fn_e0):
+                rem_after, ent_cfg = _append_bounded_slice(
+                    sbundle, repo_index, rel, fn_s0, fn_e0,
+                    role="obligation_enclosing_fn_full_cfg",
+                    obligation_tag=f"full_fn_cfg:{enclosing_fn['name']}",
+                    remaining_lines=remaining,
+                    max_chunk_lines=75,
+                    protected_line=fn_s0,
+                )
+                if ent_cfg is not None:
+                    remaining = rem_after
+                    acquired.append(f"{ent_cfg['path']}:{ent_cfg['start_line']}-{ent_cfg['end_line']}")
 
     # 1. ALL_CAPS globals, signals, and permission constants with Def-Use Read/Write/Remove/RMW partitioning!
     _SKIP_CAPS = {"NULL", "TRUE", "FALSE", "NONE", "SOME", "UTF8", "POSIX", "LINUX", "TODO", "FIXME", "EINVAL", "ENOENT", "EPERM", "EBADF", "ENOSYS", "EIO"}

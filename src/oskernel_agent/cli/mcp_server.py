@@ -22,6 +22,7 @@ from mcp import types
 from .. import config as _config
 from ..tools.mcp_tools import OSKernelMCPTools
 from ..tools.reference_db import ReferenceOSDatabase
+from ..tools.tool_handlers import NAVIGATION_ONLY_ALLOWLIST, _resolve_inside_repo
 
 # CLI 参数解析
 
@@ -75,10 +76,17 @@ def _normalize_tool_arguments(name: str, arguments: dict) -> dict:
     return args
 
 
+def _is_navigation_only_mode() -> bool:
+    return os.environ.get("OSKERNEL_MCP_NAVIGATION_ONLY", "").strip() == "1"
+
+
 def _quick_source_files(repo_path: Path, subtree_path: str = "") -> list[Path]:
     source_exts = {".rs", ".c", ".h", ".cc", ".cpp", ".hpp", ".S", ".s", ".asm"}
     skip_dirs = {"target", ".git", ".venv", "__pycache__", "node_modules"}
-    base = repo_path / subtree_path.strip().lstrip("/\\")
+    root = repo_path.resolve()
+    base = _resolve_inside_repo(str(root), subtree_path)
+    if base is None:
+        return []
     if base.is_file():
         return [base] if base.suffix in source_exts else []
     if not base.exists():
@@ -87,9 +95,16 @@ def _quick_source_files(repo_path: Path, subtree_path: str = "") -> list[Path]:
     for p in base.rglob("*"):
         if not p.is_file() or p.suffix not in source_exts:
             continue
-        if any(part in skip_dirs for part in p.relative_to(repo_path).parts):
+        try:
+            pr = p.resolve()
+            if not pr.is_relative_to(root):
+                continue
+            rel_parts = pr.relative_to(root).parts
+        except (OSError, ValueError):
             continue
-        files.append(p)
+        if any(part in skip_dirs for part in rel_parts):
+            continue
+        files.append(pr)
     return files
 
 
@@ -562,12 +577,20 @@ async def list_tools() -> list[types.Tool]:
     global _TOOL_DEFS_CACHE
     if _TOOL_DEFS_CACHE is None:
         _TOOL_DEFS_CACHE = _make_tool_defs()
+    if _is_navigation_only_mode():
+        return [t for t in _TOOL_DEFS_CACHE if t.name in NAVIGATION_ONLY_ALLOWLIST]
     return _TOOL_DEFS_CACHE
 
 
 @app.call_tool()
 async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
     global _step_count, _consecutive_dup_count, _hallucination_count, _stop_next
+
+    if _is_navigation_only_mode() and name not in NAVIGATION_ONLY_ALLOWLIST:
+        return [types.TextContent(
+            type="text",
+            text=f"[错误] 当前为纯导航工具模式（OSKERNEL_MCP_NAVIGATION_ONLY=1），工具 {name!r} 已禁用。",
+        )]
 
     arguments = _normalize_tool_arguments(name, arguments or {})
 

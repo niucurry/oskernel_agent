@@ -44,6 +44,7 @@ MODEL_PEAK_PRICING_USD_PER_M: dict[str, tuple[float, float]] = {
     "deepseek-v4-pro": (1.32, 3.96),
     "deepseek-chat": (0.30, 1.20),
     "deepseek-reasoner": (1.32, 3.96),
+    "qwen3.8-flash": (0.18, 0.72),
 }
 
 

@@ -1083,5 +1083,427 @@ class TestV4Round3CounterexampleGuards(unittest.TestCase):
             self.assertNotIn("pub fn hop4_should_not_unfold", txt)
 
 
+class TestMCPPathContainmentAndNavigationAllowlist(unittest.TestCase):
+    def test_resolve_inside_repo_blocks_traversal_and_symlinks(self) -> None:
+        from oskernel_agent.tools.tool_handlers import (
+            NAVIGATION_ONLY_ALLOWLIST,
+            _resolve_inside_repo,
+            filter_navigation_tool_names,
+            read_file,
+            search_code,
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            outer = Path(td)
+            secret = outer / "outside_secret.txt"
+            secret.write_text("TOP_SECRET_OUTSIDE\n", encoding="utf-8")
+            repo = outer / "sandbox_repo"
+            (repo / "src").mkdir(parents=True)
+            inside = repo / "src" / "ok.c"
+            inside.write_text("int ok_fn(void) { return 1; }\n", encoding="utf-8")
+            escape_link = repo / "src" / "leak.txt"
+            escape_link.symlink_to(secret)
+
+            # Valid in-repo reads succeed
+            self.assertEqual(_resolve_inside_repo(str(repo), "src/ok.c"), inside.resolve())
+            out_ok = read_file(str(repo), "src/ok.c")
+            self.assertIn("ok_fn", out_ok)
+
+            # Parent traversal and escaping symlinks are blocked
+            self.assertIsNone(_resolve_inside_repo(str(repo), "../outside_secret.txt"))
+            self.assertIsNone(_resolve_inside_repo(str(repo), "src/../../outside_secret.txt"))
+            self.assertIsNone(_resolve_inside_repo(str(repo), "src/leak.txt"))
+            self.assertIn("路径越界", read_file(str(repo), "../outside_secret.txt"))
+            self.assertIn("路径越界", read_file(str(repo), "src/leak.txt"))
+            self.assertIn("路径越界", search_code(str(repo), "TOP_SECRET", file_glob="../*.txt"))
+            # Regex search must also skip escaping symlink inside repo
+            res_search = search_code(str(repo), "TOP_SECRET_OUTSIDE")
+            self.assertNotIn("TOP_SECRET_OUTSIDE", res_search.split("\n", 1)[-1] if "\n" in res_search else "")
+
+            # Navigation-only 8-tool allowlist excludes competition/write tools
+            all_names = [
+                "initialize_analysis", "read_file", "search_code", "find_symbol_definition",
+                "find_symbol_references", "list_implemented_syscalls", "get_subsystem_call_chain",
+                "find_entry_symbol", "expand_callees", "get_index_status", "analyze_subtree",
+                "compare_with_reference_os", "validate_refs", "write_report", "write_to_file",
+            ]
+            filtered = filter_navigation_tool_names(all_names, navigation_only=True)
+            self.assertEqual(len(filtered), 8)
+            self.assertEqual(set(filtered), NAVIGATION_ONLY_ALLOWLIST)
+            self.assertNotIn("compare_with_reference_os", filtered)
+            self.assertNotIn("list_implemented_syscalls", filtered)
+            self.assertNotIn("get_index_status", filtered)
+            self.assertNotIn("write_report", filtered)
+
+
+class TestV41MacroUnfoldingWaitHelperAndContainerClustering(unittest.TestCase):
+    def test_c_macro_unfolding_sibling_guard_and_callback_alias(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            (repo / "net").mkdir(parents=True)
+            (repo / "net/stack.h").write_text(
+                "#define proto_input() proto_process(1)\n"
+                "#define STACK_UDP_CB stack_uipcall\n",
+                encoding="utf-8",
+            )
+            filler = "\n".join(f"  int pad_{i} = {i};" for i in range(90))
+            (repo / "net/core.c").write_text(
+                "void proto_process(int flag) {\n"
+                + filler
+                + "\n  if (pkt_len < 40) {\n"
+                "    return;\n"
+                "  }\n"
+                "  if (udp_conn_lport != 0) {\n"
+                "    STACK_UDP_CB();\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (repo / "net/driver.c").write_text(
+                "void drv_rx(void) {\n"
+                "  stack_input();\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (repo / "net/tcpip.c").write_text(
+                "static void check_syn(void) {\n"
+                "  if (pkt_flags & 2) { }\n"
+                "}\n"
+                "static void pkt_input(void) {\n"
+                "  if (pkt_len > 0) {\n"
+                "    check_syn();\n"
+                "    proto_input();\n"
+                "  }\n"
+                "}\n"
+                "void stack_input(void) { pkt_input(); }\n"
+                "void stack_uipcall(void) { }\n"
+                "void on_exit(void) { udp_conn_lport = 0; }\n",
+                encoding="utf-8",
+            )
+            idx = FrozenRepoIndex(repo)
+            self.assertIn("proto_process", idx.macro_fn_targets["proto_input"])
+            self.assertIn("stack_uipcall", idx.macro_fn_targets["STACK_UDP_CB"])
+            self.assertTrue(any(c["file"] == "net/core.c" for c in idx.callers["stack_uipcall"]))
+
+            sh = build_coverage_shards(repo, scope_files=["net/tcpip.c"])
+            sb1 = build_obligation_gap_slice(
+                repo,
+                {
+                    "candidate_id": "c-syn",
+                    "taxonomy_class": "S3",
+                    "subtype": "S3",
+                    "location": "net/tcpip.c:1-3",
+                    "title": "check_syn 未校验 pkt_len 长度",
+                    "description": "check_syn 直接读取 pkt_flags，未校验 pkt_len",
+                },
+                scope_graph=sh["graph"],
+                repo_index=idx,
+            )
+            # Must unfold macro proto_input()->proto_process() centered on `if (pkt_len < 40)` and 2-hop driver caller!
+            self.assertIn("if (pkt_len < 40)", sb1["rendered_text"])
+            self.assertIn("drv_rx", sb1["rendered_text"])
+
+            sb2 = build_obligation_gap_slice(
+                repo,
+                {
+                    "candidate_id": "c-udp",
+                    "taxonomy_class": "S3",
+                    "subtype": "S3",
+                    "location": "net/tcpip.c:12-12",
+                    "title": "on_exit 清理不完整导致 stack_uipcall 误触发",
+                    "description": "on_exit 仅清 udp_conn_lport，后续 stack_uipcall 可能触发",
+                },
+                scope_graph=sh["graph"],
+                repo_index=idx,
+            )
+            self.assertIn("if (udp_conn_lport != 0)", sb2["rendered_text"])
+
+    def test_impl_sibling_wait_helper_and_shared_container_clustering(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            (repo / "vendor/rt/src").mkdir(parents=True)
+            (repo / "vendor/rt/Cargo.toml").write_text('[package]\nname = "rt"\nversion = "0.1.0"\n', encoding="utf-8")
+            (repo / "Cargo.toml").write_text('[package]\nname = "k"\nversion = "0.1.0"\n[patch.crates-io]\nrt = { path = "vendor/rt" }\n', encoding="utf-8")
+            (repo / "vendor/rt/src/lib.rs").write_text(
+                "pub fn poll_io_wait() -> usize {\n"
+                "    // does not call pollable.poll()\n"
+                "    0\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (repo / "src").mkdir(parents=True)
+            (repo / "src/pipe.rs").write_text(
+                "pub struct Pipe;\n"
+                "impl Pipe {\n"
+                "    pub fn write(&self) -> usize { poll_io_wait() }\n"
+                "    pub fn poll(&self) -> bool { false }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            idx = FrozenRepoIndex(repo)
+            sh = build_coverage_shards(repo, scope_files=["src/pipe.rs"])
+            sb = build_obligation_gap_slice(
+                repo,
+                {
+                    "candidate_id": "c-poll",
+                    "taxonomy_class": "S3",
+                    "subtype": "S3",
+                    "location": "src/pipe.rs:4-4",
+                    "title": "poll 导致阻塞写者永久挂起",
+                    "description": "poll 条件过严导致阻塞写者挂起",
+                },
+                scope_graph=sh["graph"],
+                repo_index=idx,
+            )
+            self.assertIn("does not call pollable.poll()", sb["rendered_text"])
+
+        # Shared container lifecycle pair consolidation in correlation clustering
+        c_drop = {
+            "taxonomy_class": "S3", "subtype": "S3",
+            "location": "kernel/src/file/pipe.rs:61-77",
+            "title": "Drop 未清理 FIFO_PIPES 对应表项",
+            "description": "Pipe::drop 未从 FIFO_PIPES 移除失效 Weak",
+        }
+        c_ins = {
+            "taxonomy_class": "S3", "subtype": "S3",
+            "location": "kernel/src/file/pipe.rs:105-137",
+            "title": "FIFO_PIPES 全局表仅插入不清理导致泄漏",
+            "description": "new_fifo 插入 FIFO_PIPES 但无 remove 导致永久泄漏",
+        }
+        c_other = {
+            "taxonomy_class": "S3", "subtype": "S3",
+            "location": "kernel/src/file/pipe.rs:163-178",
+            "title": "resize 未唤醒写者",
+            "description": "resize 修改容量后未调用 poll_tx.wake",
+        }
+        merged = canonical_merge_candidates([c_drop, c_ins, c_other], clustering_mode="correlation")
+        self.assertEqual(len(merged), 2)
+        fifo_cluster = next(m for m in merged if "FIFO_PIPES" in m["title"])
+        self.assertIn("kernel/src/file/pipe.rs:61-77", fifo_cluster["stage1_evidence_spans"])
+        self.assertIn("kernel/src/file/pipe.rs:105-137", fifo_cluster["stage1_evidence_spans"])
+
+
+class TestV42KnapsackGroupsBraceBoundsPredicateAndUninitCensus(unittest.TestCase):
+    def test_v42_knapsack_preserves_caller_sibling_guard_under_callback_competition(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            (repo / "net").mkdir(parents=True)
+            (repo / "net/uip.h").write_text(
+                "#define uip_input() uip_process(1)\n"
+                "#define UIP_APPCALL tcpip_uipcall\n"
+                "#define UIP_UDP_APPCALL tcpip_uipcall\n",
+                encoding="utf-8",
+            )
+            pad_top = "\n".join(f"  int pad_top_{i} = {i};" for i in range(165))
+            pad_bot = "\n".join(f"  int pad_bot_{i} = {i};" for i in range(1060))
+            (repo / "net/uip6.c").write_text(
+                "void uip_process(int flag) {\n"
+                + pad_top
+                + "\n  if(uip_len < UIP_IPH_LEN) {\n"
+                "    goto drop;\n"
+                "  }\n"
+                "  if (flag == 1) {\n"
+                "    UIP_APPCALL();\n"
+                "  }\n"
+                "  if (flag == 2) {\n"
+                "    UIP_UDP_APPCALL();\n"
+                "  }\n"
+                + pad_bot
+                + "\n  drop:\n"
+                "  return;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            # Short non-guard sibling that used to beat uip_process on utility density inside shared caller_precond!
+            pad_attr = "\n".join(f"  int a_{i} = {i};" for i in range(20))
+            (repo / "net/uipbuf.c").write_text(
+                "void uipbuf_set_attr(int k, int v) {\n"
+                + pad_attr
+                + "\n  (void)k; (void)v;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (repo / "net/sicslowpan.c").write_text(
+                "void rx_entry(void) {\n"
+                "  tcpip_input();\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (repo / "net/tcpip.c").write_text(
+                "static void check_for_tcp_syn(void) {\n"
+                "  if (UIP_IP_BUF->proto == 6 && (UIP_TCP_BUF->flags & 2)) {\n"
+                "    uip_buf_flag = 1;\n"
+                "  }\n"
+                "}\n"
+                "static void packet_input(void) {\n"
+                "  if(uip_len > 0) {\n"
+                "    uipbuf_set_attr(1, 0);\n"
+                "    check_for_tcp_syn();\n"
+                "    uip_input();\n"
+                "  }\n"
+                "}\n"
+                "void tcpip_input(void) { packet_input(); }\n"
+                "void tcpip_uipcall(void) { }\n",
+                encoding="utf-8",
+            )
+            idx = FrozenRepoIndex(repo)
+            uip_fn = next(d for d in idx.definitions["uip_process"] if d["kind"] == "fn")
+            self.assertTrue(uip_fn["brace_closed"])
+            self.assertGreater(uip_fn["end_line"], 1200)
+
+            sh = build_coverage_shards(repo, scope_files=["net/tcpip.c"])
+            cand = {
+                "candidate_id": "cand-001",
+                "taxonomy_class": "S1",
+                "subtype": "S1-C",
+                "location": "net/tcpip.c:1-5",
+                "title": "check_for_tcp_syn 未校验 uip_len 即访问 TCP 头导致越界读",
+                "description": "packet_input 在 uip_len > 0 时调用 check_for_tcp_syn 与 tcpip_uipcall，未检查 uip_len >= UIP_IPTCPH_LEN",
+            }
+            sb = build_obligation_gap_slice(repo, cand, scope_graph=sh["graph"], repo_index=idx)
+            self.assertIn("if(uip_len < UIP_IPH_LEN)", sb["rendered_text"])
+
+    def test_v42_guard_scan_never_leaks_past_closed_short_function_into_next_fn(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            (repo / "net").mkdir(parents=True)
+            pad_short = "\n".join(f"  int s_{i} = {i};" for i in range(10))
+            pad_next = "\n".join(f"  int z_{i} = {i};" for i in range(55))
+            (repo / "net/helpers.c").write_text(
+                "void short_helper(void) {\n"
+                + pad_short
+                + "\n}\n"
+                "void unrelated_next_fn(int pkt_len) {\n"
+                + pad_next
+                + "\n  if (pkt_len < 40) {\n"
+                "    return;\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (repo / "net/main.c").write_text(
+                "static void parse_hdr(void) {\n"
+                "  hdr_val = buf[10];\n"
+                "}\n"
+                "static void dispatch(int pkt_len) {\n"
+                "  if (pkt_len > 0) {\n"
+                "    short_helper();\n"
+                "    parse_hdr();\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            idx = FrozenRepoIndex(repo)
+            short_fn = next(d for d in idx.definitions["short_helper"] if d["kind"] == "fn")
+            self.assertTrue(short_fn["brace_closed"])
+            self.assertLessEqual(short_fn["end_line"] - short_fn["start_line"] + 1, 16)
+
+            sh = build_coverage_shards(repo, scope_files=["net/main.c"])
+            sb = build_obligation_gap_slice(
+                repo,
+                {
+                    "candidate_id": "c-noleak",
+                    "taxonomy_class": "S1",
+                    "subtype": "S1-C",
+                    "location": "net/main.c:1-3",
+                    "title": "parse_hdr 未校验 pkt_len 即访问 buf[10]",
+                    "description": "dispatch 仅校验 pkt_len > 0，未验证 pkt_len >= 40",
+                },
+                scope_graph=sh["graph"],
+                repo_index=idx,
+            )
+            # Must NOT borrow `if (pkt_len < 40)` from unrelated_next_fn!
+            self.assertNotIn("if (pkt_len < 40)", sb["rendered_text"])
+
+    def test_v42_callsite_predicate_var_propagates_short_identifier_n(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            (repo / "net").mkdir(parents=True)
+            pad_sib = "\n".join(f"  int p_{i} = {i};" for i in range(88))
+            (repo / "net/check.c").write_text(
+                "void sibling_check(int n) {\n"
+                + pad_sib
+                + "\n  if (n < 40) {\n"
+                "    goto drop;\n"
+                "  }\n"
+                "  drop:\n"
+                "  return;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (repo / "net/rx.c").write_text(
+                "static void parse_syn_hdr(unsigned char *buf) {\n"
+                "  unsigned char flags = buf[33];\n"
+                "  (void)flags;\n"
+                "}\n"
+                "static void rx_dispatch(unsigned char *buf, int n) {\n"
+                "  if (n > 0) {\n"
+                "    sibling_check(n);\n"
+                "    parse_syn_hdr(buf);\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            idx = FrozenRepoIndex(repo)
+            sh = build_coverage_shards(repo, scope_files=["net/rx.c"])
+            # Claim intentionally does NOT mention `n`!
+            sb = build_obligation_gap_slice(
+                repo,
+                {
+                    "candidate_id": "c-pred-n",
+                    "taxonomy_class": "S1",
+                    "subtype": "S1-C",
+                    "location": "net/rx.c:1-4",
+                    "title": "parse_syn_hdr 越界读取 buf[33]",
+                    "description": "parse_syn_hdr 直接索引固定偏移未做边界检查",
+                },
+                scope_graph=sh["graph"],
+                repo_index=idx,
+            )
+            self.assertIn("if (n < 40)", sb["rendered_text"])
+
+    def test_v42_uninitialized_local_assignment_census_lists_all_branches(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            (repo / "net").mkdir(parents=True)
+            (repo / "net/route.c").write_text(
+                "static const ip_t *get_nexthop(void *r) {\n"
+                "  const ip_t *nh;\n"
+                "  if (r == NULL) {\n"
+                "    nh = choose_def();\n"
+                "    if (!nh) {\n"
+                "      fallback();\n"
+                "    }\n"
+                "  } else {\n"
+                "    nh = route_nh(r);\n"
+                "  }\n"
+                "  return nh;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            idx = FrozenRepoIndex(repo)
+            sh = build_coverage_shards(repo, scope_files=["net/route.c"])
+            sb = build_obligation_gap_slice(
+                repo,
+                {
+                    "candidate_id": "c-uninit",
+                    "taxonomy_class": "S1",
+                    "subtype": "S1-D",
+                    "location": "net/route.c:3-7",
+                    "title": "get_nexthop 返回未初始化局部变量 nh",
+                    "description": "未初始化局部变量 nh 在 fallback 后被直接返回",
+                },
+                scope_graph=sh["graph"],
+                repo_index=idx,
+            )
+            census_blob = "\n".join(sb.get("whole_repo_census_certificate") or [])
+            self.assertIn("`get_nexthop` -> `nh`", census_blob)
+            self.assertIn("声明于 L2", census_blob)
+            self.assertIn("直接赋值共 2 处", census_blob)
+            self.assertIn("L4:", census_blob)
+            self.assertIn("L9:", census_blob)
+            self.assertIn("L11", census_blob)
+
+
 if __name__ == "__main__":
     unittest.main()

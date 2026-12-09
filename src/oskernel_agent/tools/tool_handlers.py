@@ -20,6 +20,42 @@ _BINARY_EXTS = frozenset({
     ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".pdf",
 })
 
+# 通用仓库导航工具白名单（用于消融/工具装备对照组 OSKERNEL_MCP_NAVIGATION_ONLY=1）
+NAVIGATION_ONLY_ALLOWLIST: frozenset[str] = frozenset({
+    "read_file",
+    "search_code",
+    "find_symbol_definition",
+    "find_symbol_references",
+    "find_entry_symbol",
+    "expand_callees",
+    "get_subsystem_call_chain",
+    "analyze_subtree",
+})
+
+_OUT_OF_REPO_ERROR = "[错误] 路径越界：不允许访问仓库根目录以外的路径。"
+
+
+def _resolve_inside_repo(repo_path: str, rel_path: str) -> Path | None:
+    """将相对路径解析为仓库根目录内的安全路径；越界（含 `..` 与越界软链）返回 None。"""
+    root = Path(repo_path).resolve()
+    cleaned = rel_path.strip().lstrip("/\\")
+    if not cleaned:
+        return root
+    try:
+        candidate = (root / cleaned).resolve()
+    except OSError:
+        return None
+    if candidate == root or candidate.is_relative_to(root):
+        return candidate
+    return None
+
+
+def filter_navigation_tool_names(names: list[str], *, navigation_only: bool) -> list[str]:
+    """按 OSKERNEL_MCP_NAVIGATION_ONLY 开关过滤暴露给外部 Agent 的 MCP 工具列表。"""
+    if not navigation_only:
+        return list(names)
+    return [n for n in names if n in NAVIGATION_ONLY_ALLOWLIST]
+
 # T1: read_file
 
 _HEAD_LINES = 80    # 无范围截断时保留头部行数
@@ -41,7 +77,10 @@ def read_file(
     - 未指定范围且文件较长：HEAD + 省略说明 + TAIL
     """
     path_clean = re.sub(r":\d+(-\d+)?$", "", path.strip())
-    full_path = Path(repo_path) / path_clean.lstrip("/")
+    root_resolved = Path(repo_path).resolve()
+    full_path = _resolve_inside_repo(repo_path, path_clean)
+    if full_path is None:
+        return _OUT_OF_REPO_ERROR
 
     if not full_path.exists():
         return (
@@ -53,7 +92,13 @@ def read_file(
         entries = sorted(full_path.iterdir(), key=lambda p: (p.is_file(), p.name))
         lines = [f"[提示] {path_clean} 是目录，不能直接读取。请指定目录下的某个文件："]
         for entry in entries[:60]:
-            rel = str(entry.relative_to(Path(repo_path)))
+            try:
+                entry_resolved = entry.resolve()
+                if entry_resolved != root_resolved and not entry_resolved.is_relative_to(root_resolved):
+                    continue
+                rel = str(entry.relative_to(root_resolved))
+            except (OSError, ValueError):
+                continue
             marker = "/" if entry.is_dir() else ""
             lines.append(f"  {rel}{marker}")
         if len(list(full_path.iterdir())) > 60:
@@ -170,6 +215,9 @@ def search_code(
     if not pattern:
         return "[错误] 搜索模式不能为空。"
 
+    if file_glob and (".." in Path(file_glob).parts or file_glob.startswith(("/", "\\"))):
+        return _OUT_OF_REPO_ERROR
+
     if max_results <= 0 or max_results > 500:
         max_results = _SEARCH_DEFAULT_MAX
 
@@ -233,7 +281,7 @@ def _search_via_regex(
     except re.error as exc:
         return f"[错误] 正则表达式编译失败：{exc}"
 
-    root = Path(repo_path)
+    root = Path(repo_path).resolve()
     if not root.exists():
         return f"[错误] 仓库路径不存在：{repo_path}"
 
@@ -242,11 +290,28 @@ def _search_via_regex(
     truncated = False
 
     for dirpath, dirnames, filenames in os.walk(root):
-        # 原地剪枝跳过目录
-        dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS and not d.startswith(".")]
+        # 原地剪枝跳过目录（并阻止越界符号链接目录）
+        safe_dirs = []
+        for d in dirnames:
+            if d in _SKIP_DIRS or d.startswith("."):
+                continue
+            dp = Path(dirpath) / d
+            try:
+                dr = dp.resolve()
+            except OSError:
+                continue
+            if dr == root or dr.is_relative_to(root):
+                safe_dirs.append(d)
+        dirnames[:] = safe_dirs
 
         for name in filenames:
             full = Path(dirpath) / name
+            try:
+                full_resolved = full.resolve()
+            except OSError:
+                continue
+            if not full_resolved.is_relative_to(root):
+                continue
 
             # 扩展名筛选：未给 glob 时按白名单，给了 glob 时只看 glob
             if file_glob:

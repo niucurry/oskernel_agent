@@ -246,6 +246,39 @@ def _canonical_occurrence_key(item: dict[str, Any]) -> tuple:
     )
 
 
+_LIFECYCLE_LEAK_CUES = (
+    "泄漏", "未清理", "不清理", "无移除", "未移除", "未释放", "未回收", "孤儿", "残留",
+    "leak", "reclaim", "cleanup", "unremoved", "never removed", "never reclaimed",
+)
+_GENERIC_UPPER_CONST_PREFIXES = (
+    "PAGE_SIZE", "PIPE_MAX", "RING_BUFFER", "O_", "F_", "S_I", "MAP_", "PROT_",
+    "EINVAL", "EPERM", "EBADF", "ENOENT", "ENOSYS", "EAGAIN", "EPIPE", "CLOCK_",
+    "SIG", "IO_", "POLL", "EPOLL",
+)
+
+
+def _extract_lifecycle_containers(item: dict[str, Any]) -> set[str]:
+    blob = f"{item.get('title', '')} {item.get('description', '')}"
+    low = blob.lower()
+    if not any(cue in low for cue in _LIFECYCLE_LEAK_CUES):
+        return set()
+    out: set[str] = set()
+    for m in re.finditer(r"\b([A-Z][A-Z0-9_]{4,})\b", blob):
+        tok = m.group(1)
+        if "_" not in tok:
+            continue
+        if tok.startswith(_GENERIC_UPPER_CONST_PREFIXES):
+            continue
+        out.add(tok)
+    return out
+
+
+def _shared_lifecycle_container_pair(ci: dict[str, Any], cj: dict[str, Any]) -> set[str]:
+    if ci.get("taxonomy_class") != cj.get("taxonomy_class") or ci.get("taxonomy_class") == "M1":
+        return set()
+    return _extract_lifecycle_containers(ci) & _extract_lifecycle_containers(cj)
+
+
 def correlation_cluster_candidates(
     candidates: list[dict[str, Any]],
     *,
@@ -314,13 +347,17 @@ def correlation_cluster_candidates(
                     cannot_link[i][j] = cannot_link[j][i] = True
                     continue
                 ok, sc = items_match_canonically(ci, cj, graph=graph, require_same_class=True)
+                diam = max(pi[2], pj[2]) - min(pi[1], pj[1]) + 1
+                shared_lc = _shared_lifecycle_container_pair(ci, cj)
                 if ok and sc > 0.0:
                     weights[i][j] = weights[j][i] = float(sc)
                     pos_edge_total += float(sc)
+                elif shared_lc and diam <= 160:
+                    weights[i][j] = weights[j][i] = 0.78
+                    pos_edge_total += 0.78
                 else:
                     ov = span_overlap_ratio(str(ci.get("location") or ""), str(cj.get("location") or ""))
                     gap = max(0, max(pi[1], pj[1]) - min(pi[2], pj[2]) - 1)
-                    diam = max(pi[2], pj[2]) - min(pi[1], pj[1]) + 1
                     if cls_i != "M1" and ((ov == 0.0 and gap > 12) or (diam > max_cluster_span and ov < 0.35)):
                         cannot_link[i][j] = cannot_link[j][i] = True
                     else:
@@ -340,6 +377,11 @@ def correlation_cluster_candidates(
                 if len(syms) == 1 and next(iter(syms)):
                     return True
                 return span_diam <= 220
+            # Allow lifecycle-paired acquire/drop spans sharing the exact same global container static (<=160 lines).
+            if span_diam <= 160:
+                csets = [_extract_lifecycle_containers(b_items[k]) for k in combined]
+                if csets and set.intersection(*csets):
+                    return True
             # Strictly enforce bounded span diameter for non-M1 clusters (no unbounded overlap chaining).
             return span_diam <= max_cluster_span
 
