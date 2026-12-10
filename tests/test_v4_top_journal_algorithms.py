@@ -1574,8 +1574,7 @@ class TestV42KnapsackGroupsBraceBoundsPredicateAndUninitCensus(unittest.TestCase
                 "    trace_event();\n"
                 "  }\n"
                 "  if (hdr_len == 0) {\n"
-                "    return;\n"
-                "  }\n"
+                "    return; }\n"
                 "  validate_sample(hdr_len, mode);\n"
                 "  record_sample();\n"
                 "}\n",
@@ -1654,6 +1653,49 @@ class TestV42KnapsackGroupsBraceBoundsPredicateAndUninitCensus(unittest.TestCase
             )
             self.assertIn("if n < 40 { record_size(); }", sb["rendered_text"])
             self.assertNotIn("if mode < 3 { record_mode(); }", sb["rendered_text"])
+
+        # Rust while-enclosing / while-sibling guard AND caller-predicate equality beating generic inequality
+        with tempfile.TemporaryDirectory() as td_w:
+            repo_w = Path(td_w)
+            (repo_w / "dispatch.rs").write_text(
+                "fn record_sample() {\n"
+                "    observe();\n"
+                "}\n"
+                "fn dispatcher(n: i32, packet_count: i32) {\n"
+                "    while n > 0 {\n"
+                "        validate_sample(n, packet_count);\n"
+                "        record_sample();\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            pad = "\n".join("    // padding" for _ in range(63))
+            (repo_w / "helper.rs").write_text(
+                "fn validate_sample(n: i32, packet_count: i32) {\n"
+                + pad
+                + "\n    if packet_count < 3 { record_mode(); }\n"
+                + pad
+                + "\n    while n == 40 { record_size(); }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            idx_w = FrozenRepoIndex(repo_w)
+            sh_w = build_coverage_shards(repo_w, scope_files=["dispatch.rs"])
+            sb_w = build_obligation_gap_slice(
+                repo_w,
+                {
+                    "candidate_id": "c-rust-while-priority",
+                    "taxonomy_class": "S1",
+                    "subtype": "S1-C",
+                    "location": "dispatch.rs:1-3",
+                    "title": "record_sample caller check",
+                    "description": "check the caller packet_count",
+                },
+                scope_graph=sh_w["graph"],
+                repo_index=idx_w,
+            )
+            self.assertIn("while n == 40 { record_size(); }", sb_w["rendered_text"])
+            self.assertNotIn("if packet_count < 3 { record_mode(); }", sb_w["rendered_text"])
 
     def test_v42_near_function_end_guard_excerpt_clamped_to_closing_brace(self) -> None:
         with tempfile.TemporaryDirectory() as td:

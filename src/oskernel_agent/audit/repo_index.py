@@ -1138,12 +1138,17 @@ def build_obligation_gap_slice(
                 prefix_part = code_l[:kw_m.start()] if kw_m else code_l
                 rest_part = code_l[kw_m.start():] if kw_m else ""
 
-                for ch in prefix_part:
+                for ch_idx, ch in enumerate(prefix_part):
                     if ch == "{":
                         block_stack.append({"pred_vars": list(pending_pred_vars), "has_early_exit": False})
                         pending_pred_vars = []
                     elif ch == "}":
                         if block_stack:
+                            before_close = prefix_part[:ch_idx]
+                            if bool(re.search(r"\b(?:return|goto|break|continue)\b", before_close)) or (
+                                is_rust and bool(re.search(r"\?\s*;", before_close))
+                            ):
+                                block_stack[-1]["has_early_exit"] = True
                             popped = block_stack.pop()
                             if popped["has_early_exit"] and c_ln < call_line:
                                 early_exit_guard_vars.extend(popped["pred_vars"])
@@ -1247,7 +1252,11 @@ def build_obligation_gap_slice(
                 line_s = flines[ln_i - 1]
                 code_s = re.sub(r"/\*.*?\*/", "", line_s)
                 code_s = re.sub(r"//.*$", "", code_s)
-                is_if_line = bool(re.search(r"\bif\b", code_s)) if fn_is_rust else bool(re.search(r"\bif\s*\(", code_s))
+                is_if_line = (
+                    bool(re.search(r"\b(?:if|while)\b", code_s))
+                    if fn_is_rust
+                    else bool(re.search(r"\b(?:if|while)\s*\(", code_s))
+                )
                 if not is_if_line:
                     continue
                 cleaned_no_arrow = code_s.replace("->", "").replace("=>", "")
@@ -1263,7 +1272,7 @@ def build_obligation_gap_slice(
                         focus_ineq_ln = ln_i
                     elif focus_eq_ln is None:
                         focus_eq_ln = ln_i
-            for cand_ln in (pred_ineq_ln, focus_ineq_ln, pred_eq_ln, focus_eq_ln):
+            for cand_ln in (pred_ineq_ln, pred_eq_ln, focus_ineq_ln, focus_eq_ln):
                 if cand_ln is not None:
                     return cand_ln
             return s0
