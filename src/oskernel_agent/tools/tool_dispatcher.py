@@ -16,6 +16,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from .reference_db import ReferenceOSDatabase, compute_similarity
+from .tool_handlers import _resolve_inside_repo
 
 # T4 模块级常量
 
@@ -160,18 +161,20 @@ class ToolDispatcher:
             file_rel = best.get("file", "")
             start_ln = best.get("line", 0)
             if file_rel and start_ln:
-                full_path = str(Path(self.repo_path) / file_rel)
-                if hasattr(self.engine, "_extract_code_block"):
-                    raw_body = self.engine._extract_code_block(full_path, start_ln)
-                else:
-                    raw_body = self._read_lines_around(file_rel, start_ln, context_lines=80)
-                if raw_body:
-                    defn = {
-                        "file":       file_rel,
-                        "start_line": start_ln,
-                        "end_line":   start_ln + raw_body.count("\n"),
-                        "body":       raw_body,
-                    }
+                resolved_fp = _resolve_inside_repo(self.repo_path, file_rel)
+                if resolved_fp is not None:
+                    full_path = str(resolved_fp)
+                    if hasattr(self.engine, "_extract_code_block"):
+                        raw_body = self.engine._extract_code_block(full_path, start_ln)
+                    else:
+                        raw_body = self._read_lines_around(file_rel, start_ln, context_lines=80)
+                    if raw_body:
+                        defn = {
+                            "file":       file_rel,
+                            "start_line": start_ln,
+                            "end_line":   start_ln + raw_body.count("\n"),
+                            "body":       raw_body,
+                        }
             # 降级：LSP 跳转（精度高但可能阻塞，仅在直接读取失败时使用）
             if defn is None:
                 defn = self.engine.go_to_definition(symbol_name)
@@ -867,7 +870,9 @@ class ToolDispatcher:
         self, file_path: str, start_line: int, context_lines: int = 50
     ) -> str:
         """引擎跳转失败时的降级方案：直接读文件 start_line 附近内容。"""
-        full = Path(self.repo_path) / file_path
+        full = _resolve_inside_repo(self.repo_path, file_path)
+        if full is None:
+            return f"[拒绝访问] 路径越界（超出仓库根目录）：{file_path}"
         try:
             all_lines = full.read_text(errors="replace").splitlines()
         except Exception as exc:

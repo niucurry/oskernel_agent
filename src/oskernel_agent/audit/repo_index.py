@@ -1091,31 +1091,128 @@ def build_obligation_gap_slice(
     if cls in ("S1", "S2", "S3"):
         span_lines_early = repo_index.files.get(rel, [])[max(0, lo - 1) : hi] if rel in repo_index.files else []
         span_text_early = "\n".join(span_lines_early)
-        # Propagate enclosing branch-predicate identifiers from immediate callers (including short names like `n`, `sz`, `len`)
+        def _extract_callsite_enclosing_pred_vars(
+            clr_flines: list[str],
+            start_line: int,
+            call_line: int,
+            *,
+            is_rust: bool,
+        ) -> list[str]:
+            """Extract predicate vars from active enclosing/early-exit branches reaching `call_line`."""
+            c_s = max(1, start_line)
+            c_e = min(len(clr_flines), call_line)
+            block_stack: list[dict[str, Any]] = []
+            pending_pred_vars: list[str] = []
+            early_exit_guard_vars: list[str] = []
+            _PRED_SKIP = {"_", "let", "mut", "Some", "None", "Ok", "Err", "true", "false"}
+
+            def _vars_from_cond(cond_text: str) -> list[str]:
+                out_v: list[str] = []
+                for tm in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\b", cond_text):
+                    tok = tm.group(1)
+                    if (
+                        tok in _PRED_SKIP
+                        or tok in _C_KEYWORDS
+                        or tok in _IDENT_STOPWORDS
+                        or tok in _COMMON_METHOD_NAMES
+                    ):
+                        continue
+                    tail_after = cond_text[tm.end():]
+                    if re.match(r"^\s*\(", tail_after) or tail_after.startswith("::"):
+                        continue
+                    if tok not in out_v:
+                        out_v.append(tok)
+                return out_v
+
+            for c_ln in range(c_s, c_e + 1):
+                raw_l = clr_flines[c_ln - 1]
+                code_l = re.sub(r"/\*.*?\*/", "", raw_l)
+                code_l = re.sub(r"//.*$", "", code_l)
+                code_l = re.sub(r'"(?:\\.|[^"\\])*"', '""', code_l)
+                code_l = re.sub(r"'(?:\\.|[^'\\])'", "''", code_l)
+                has_exit_kw = bool(re.search(r"\b(?:return|goto|break|continue)\b", code_l)) or (
+                    is_rust and bool(re.search(r"\?\s*;", code_l))
+                )
+
+                kw_m = re.search(r"\b(?:if|while)\b", code_l)
+                prefix_part = code_l[:kw_m.start()] if kw_m else code_l
+                rest_part = code_l[kw_m.start():] if kw_m else ""
+
+                for ch in prefix_part:
+                    if ch == "{":
+                        block_stack.append({"pred_vars": list(pending_pred_vars), "has_early_exit": False})
+                        pending_pred_vars = []
+                    elif ch == "}":
+                        if block_stack:
+                            popped = block_stack.pop()
+                            if popped["has_early_exit"] and c_ln < call_line:
+                                early_exit_guard_vars.extend(popped["pred_vars"])
+
+                if not rest_part:
+                    if has_exit_kw and block_stack:
+                        block_stack[-1]["has_early_exit"] = True
+                    if ";" in prefix_part and "{" not in prefix_part and pending_pred_vars and c_ln < call_line:
+                        if has_exit_kw:
+                            early_exit_guard_vars.extend(pending_pred_vars)
+                        pending_pred_vars = []
+                    continue
+
+                cond_m = (
+                    re.search(r"\b(?:if|while)\s+([^{;]+)", rest_part)
+                    if is_rust
+                    else re.search(r"\b(?:if|while)\s*\((.*)", rest_part)
+                )
+                if cond_m:
+                    cond_tail = cond_m.group(1)
+                    if not is_rust:
+                        pdepth = 1
+                        cut = len(cond_tail)
+                        for idx_c, ch_c in enumerate(cond_tail):
+                            if ch_c == "(":
+                                pdepth += 1
+                            elif ch_c == ")":
+                                pdepth -= 1
+                                if pdepth <= 0:
+                                    cut = idx_c
+                                    break
+                        cond_tail = cond_tail[:cut]
+                    pending_pred_vars = _vars_from_cond(cond_tail)
+
+                for ch in rest_part:
+                    if ch == "{":
+                        block_stack.append({"pred_vars": list(pending_pred_vars), "has_early_exit": False})
+                        pending_pred_vars = []
+                    elif ch == "}":
+                        if block_stack:
+                            if has_exit_kw:
+                                block_stack[-1]["has_early_exit"] = True
+                            popped = block_stack.pop()
+                            if popped["has_early_exit"] and c_ln < call_line:
+                                early_exit_guard_vars.extend(popped["pred_vars"])
+
+                if has_exit_kw and block_stack and "{" in rest_part and "}" not in rest_part:
+                    block_stack[-1]["has_early_exit"] = True
+                if ";" in rest_part and "{" not in rest_part and pending_pred_vars and c_ln < call_line:
+                    if has_exit_kw:
+                        early_exit_guard_vars.extend(pending_pred_vars)
+                    pending_pred_vars = []
+
+            active = [v for blk in reversed(block_stack) for v in blk["pred_vars"]]
+            return list(dict.fromkeys(active + pending_pred_vars + early_exit_guard_vars))
+
+        # Propagate active enclosing & surviving early-exit branch predicates from immediate callers
         caller_pred_vars: list[str] = []
         if enclosing_fn:
             for clr in repo_index.callers.get(enclosing_fn["name"], [])[:3]:
                 clr_flines = repo_index.files.get(clr["file"], [])
-                c_s = max(1, int(clr["start_line"]))
-                c_e = min(len(clr_flines), int(clr["line"]))
-                for c_ln in range(c_s, c_e + 1):
-                    raw_l = clr_flines[c_ln - 1]
-                    code_l = re.sub(r"/\*.*?\*/", "", raw_l)
-                    code_l = re.sub(r"//.*$", "", code_l)
-                    code_l = re.sub(r'"(?:\\.|[^"\\])*"', '""', code_l)
-                    cond_m = re.search(r"\b(?:if|while)\s*\((.*)", code_l)
-                    if not cond_m:
-                        continue
-                    cond_tail = cond_m.group(1)
-                    for tm in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\b", cond_tail):
-                        tok = tm.group(1)
-                        if tok == "_" or tok in _C_KEYWORDS or tok in _IDENT_STOPWORDS or tok in _COMMON_METHOD_NAMES:
-                            continue
-                        # Skip function-call identifiers immediately followed by '('
-                        if re.match(r"^\s*\(", cond_tail[tm.end():]):
-                            continue
-                        if tok not in caller_pred_vars:
-                            caller_pred_vars.append(tok)
+                for tok in _extract_callsite_enclosing_pred_vars(
+                    clr_flines,
+                    int(clr["start_line"]),
+                    int(clr["line"]),
+                    is_rust=clr["file"].endswith(".rs"),
+                ):
+                    if tok not in caller_pred_vars:
+                        caller_pred_vars.append(tok)
 
         base_focus_vars = [
             tok for tok in _extract_identifiers(claim_text + "\n" + span_text_early)
@@ -1139,18 +1236,37 @@ def build_obligation_gap_slice(
             e0 = min(len(flines), fn_end)
             if (e0 - s0 + 1) <= 52 or not focus_vars:
                 return s0
-            fallback_ln: int | None = None
+            fn_is_rust = fn_def["file"].endswith(".rs")
+            pred_slice = caller_pred_vars[:12]
+            focus_slice = focus_vars[:28]
+            pred_ineq_ln: int | None = None
+            focus_ineq_ln: int | None = None
+            pred_eq_ln: int | None = None
+            focus_eq_ln: int | None = None
             for ln_i in range(s0, min(e0, s0 + max_scan) + 1):
                 line_s = flines[ln_i - 1]
-                if "if" in line_s and "(" in line_s:
-                    if any(re.search(rf"\b{re.escape(v)}\b", line_s) for v in focus_vars[:28]):
-                        # Strongly prefer bounds/length inequality checks (`<`, `<=`, `>`, `>=`) over `->` field/switch checks!
-                        cleaned_no_arrow = line_s.replace("->", "")
-                        if re.search(r"[<>]=?", cleaned_no_arrow):
-                            return ln_i
-                        if fallback_ln is None:
-                            fallback_ln = ln_i
-            return fallback_ln if fallback_ln is not None else s0
+                code_s = re.sub(r"/\*.*?\*/", "", line_s)
+                code_s = re.sub(r"//.*$", "", code_s)
+                is_if_line = bool(re.search(r"\bif\b", code_s)) if fn_is_rust else bool(re.search(r"\bif\s*\(", code_s))
+                if not is_if_line:
+                    continue
+                cleaned_no_arrow = code_s.replace("->", "").replace("=>", "")
+                has_ineq = bool(re.search(r"[<>]=?", cleaned_no_arrow))
+                if pred_slice and any(re.search(rf"\b{re.escape(v)}\b", code_s) for v in pred_slice):
+                    if has_ineq:
+                        pred_ineq_ln = ln_i
+                        break
+                    if pred_eq_ln is None:
+                        pred_eq_ln = ln_i
+                elif any(re.search(rf"\b{re.escape(v)}\b", code_s) for v in focus_slice):
+                    if has_ineq and focus_ineq_ln is None:
+                        focus_ineq_ln = ln_i
+                    elif focus_eq_ln is None:
+                        focus_eq_ln = ln_i
+            for cand_ln in (pred_ineq_ln, focus_ineq_ln, pred_eq_ln, focus_eq_ln):
+                if cand_ln is not None:
+                    return cand_ln
+            return s0
 
         # Obligation 1: Caller-Precondition Gap (whole-repo callers, caller-sibling guards, & cited callback callers)
         if enclosing_fn and (
@@ -1225,8 +1341,17 @@ def build_obligation_gap_slice(
                 file_len = len(repo_index.files.get(d["file"], []))
                 if has_guard == 1:
                     d_lo = max(int(d["start_line"]), guard_ln - 14)
-                    d_hi_raw = max(min(int(d["end_line"]), guard_ln + 26), guard_ln + 18)
-                    d_hi = min(file_len, d_hi_raw) if file_len else d_hi_raw
+                    if d.get("brace_closed", False):
+                        d_hi = min(int(d["end_line"]), guard_ln + 26)
+                    else:
+                        next_starts = [
+                            int(other["start_line"])
+                            for other in repo_index.file_functions.get(d["file"], [])
+                            if int(other["start_line"]) > int(d["start_line"])
+                        ]
+                        upper_bound = (min(next_starts) - 1) if next_starts else (file_len or (guard_ln + 26))
+                        d_hi_raw = min(upper_bound, max(int(d["end_line"]), guard_ln + 26))
+                        d_hi = min(file_len, d_hi_raw) if file_len else d_hi_raw
                     sib_util = 22.5 - 0.3 * idx_sib
                 else:
                     d_lo = int(d["start_line"])

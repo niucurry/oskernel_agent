@@ -1120,6 +1120,18 @@ class TestMCPPathContainmentAndNavigationAllowlist(unittest.TestCase):
             res_search = search_code(str(repo), "TOP_SECRET_OUTSIDE")
             self.assertNotIn("TOP_SECRET_OUTSIDE", res_search.split("\n", 1)[-1] if "\n" in res_search else "")
 
+            # ToolDispatcher secondary read path must also enforce repo containment (when optional yaml dep available)
+            try:
+                from oskernel_agent.tools.tool_dispatcher import ToolDispatcher
+            except ModuleNotFoundError:
+                ToolDispatcher = None  # type: ignore[assignment]
+            if ToolDispatcher is not None:
+                td_stub = object.__new__(ToolDispatcher)
+                td_stub.repo_path = str(repo)
+                self.assertIn("路径越界", td_stub._read_lines_around("../outside_secret.txt", 1))
+                self.assertIn("路径越界", td_stub._read_lines_around("src/leak.txt", 1))
+                self.assertIn("ok_fn", td_stub._read_lines_around("src/ok.c", 1))
+
             # Navigation-only 8-tool allowlist excludes competition/write tools
             all_names = [
                 "initialize_analysis", "read_file", "search_code", "find_symbol_definition",
@@ -1503,6 +1515,192 @@ class TestV42KnapsackGroupsBraceBoundsPredicateAndUninitCensus(unittest.TestCase
             self.assertIn("L4:", census_blob)
             self.assertIn("L9:", census_blob)
             self.assertIn("L11", census_blob)
+
+    def test_v42_closed_earlier_branch_does_not_pollute_callsite_predicate(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            (repo / "dispatch.c").write_text(
+                "static void record_sample(void) {\n"
+                "  observe();\n"
+                "}\n"
+                "void dispatcher(int n, int mode) {\n"
+                "  if (mode > 1) {\n"
+                "    trace_event();\n"
+                "  }\n"
+                "  if (n > 0) {\n"
+                "    validate_sample(n, mode);\n"
+                "    record_sample();\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            pad = "\n".join("  /* padding */" for _ in range(63))
+            (repo / "helper.c").write_text(
+                "void validate_sample(int n, int mode) {\n"
+                + pad
+                + "\n  if (mode < 3) { record_mode(); }\n"
+                + pad
+                + "\n  if (n < 40) { record_size(); }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            idx = FrozenRepoIndex(repo)
+            sh = build_coverage_shards(repo, scope_files=["dispatch.c"])
+            sb = build_obligation_gap_slice(
+                repo,
+                {
+                    "candidate_id": "c-closed-branch",
+                    "taxonomy_class": "S1",
+                    "subtype": "S1-C",
+                    "location": "dispatch.c:1-3",
+                    "title": "record_sample caller check",
+                    "description": "check the caller",
+                },
+                scope_graph=sh["graph"],
+                repo_index=idx,
+            )
+            self.assertIn("if (n < 40) { record_size(); }", sb["rendered_text"])
+            self.assertNotIn("if (mode < 3) { record_mode(); }", sb["rendered_text"])
+
+        # Surviving early-exit guard (`if (hdr_len == 0) { return; }`) MUST still propagate!
+        with tempfile.TemporaryDirectory() as td2:
+            repo2 = Path(td2)
+            (repo2 / "dispatch.c").write_text(
+                "static void record_sample(void) {\n"
+                "  observe();\n"
+                "}\n"
+                "void dispatcher(int hdr_len, int mode) {\n"
+                "  if (mode > 1) {\n"
+                "    trace_event();\n"
+                "  }\n"
+                "  if (hdr_len == 0) {\n"
+                "    return;\n"
+                "  }\n"
+                "  validate_sample(hdr_len, mode);\n"
+                "  record_sample();\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            pad = "\n".join("  /* padding */" for _ in range(63))
+            (repo2 / "helper.c").write_text(
+                "void validate_sample(int hdr_len, int mode) {\n"
+                + pad
+                + "\n  if (mode < 3) { record_mode(); }\n"
+                + pad
+                + "\n  if (hdr_len < 40) { record_size(); }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            idx2 = FrozenRepoIndex(repo2)
+            sh2 = build_coverage_shards(repo2, scope_files=["dispatch.c"])
+            sb2 = build_obligation_gap_slice(
+                repo2,
+                {
+                    "candidate_id": "c-early-exit-guard",
+                    "taxonomy_class": "S1",
+                    "subtype": "S1-C",
+                    "location": "dispatch.c:1-3",
+                    "title": "record_sample caller check",
+                    "description": "check the caller",
+                },
+                scope_graph=sh2["graph"],
+                repo_index=idx2,
+            )
+            self.assertIn("if (hdr_len < 40) { record_size(); }", sb2["rendered_text"])
+            self.assertNotIn("if (mode < 3) { record_mode(); }", sb2["rendered_text"])
+
+    def test_v42_idiomatic_rust_unparenthesized_if_predicate_and_guard_discovery(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            (repo / "dispatch.rs").write_text(
+                "fn record_sample() {\n"
+                "    observe();\n"
+                "}\n"
+                "fn dispatcher(n: i32, mode: i32) {\n"
+                "    if mode > 1 {\n"
+                "        trace_event();\n"
+                "    }\n"
+                "    if n > 0 {\n"
+                "        validate_sample(n, mode);\n"
+                "        record_sample();\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            pad = "\n".join("    // padding" for _ in range(63))
+            (repo / "helper.rs").write_text(
+                "fn validate_sample(n: i32, mode: i32) {\n"
+                + pad
+                + "\n    if mode < 3 { record_mode(); }\n"
+                + pad
+                + "\n    if n < 40 { record_size(); }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            idx = FrozenRepoIndex(repo)
+            sh = build_coverage_shards(repo, scope_files=["dispatch.rs"])
+            sb = build_obligation_gap_slice(
+                repo,
+                {
+                    "candidate_id": "c-rust-if",
+                    "taxonomy_class": "S1",
+                    "subtype": "S1-C",
+                    "location": "dispatch.rs:1-3",
+                    "title": "record_sample caller check",
+                    "description": "check the caller",
+                },
+                scope_graph=sh["graph"],
+                repo_index=idx,
+            )
+            self.assertIn("if n < 40 { record_size(); }", sb["rendered_text"])
+            self.assertNotIn("if mode < 3 { record_mode(); }", sb["rendered_text"])
+
+    def test_v42_near_function_end_guard_excerpt_clamped_to_closing_brace(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            (repo / "caller.c").write_text(
+                "static void record_sample(void) {\n"
+                "  observe();\n"
+                "}\n"
+                "void dispatch(int n) {\n"
+                "  if (n > 0) {\n"
+                "    verify_size(n);\n"
+                "    record_sample();\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            pad = "\n".join("  /* harmless padding */" for _ in range(58))
+            (repo / "helper.c").write_text(
+                "void verify_size(int n) {\n"
+                + pad
+                + "\n  if (n < 40) { observe(); }\n"
+                "}\n"
+                "void unrelated_operation(void) {\n"
+                "  if (n < 99) { unrelated_log(); }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            idx = FrozenRepoIndex(repo)
+            verify_fn = next(d for d in idx.definitions["verify_size"] if d["kind"] == "fn")
+            self.assertTrue(verify_fn["brace_closed"])
+            self.assertEqual(verify_fn["end_line"], 61)
+            sh = build_coverage_shards(repo, scope_files=["caller.c"])
+            sb = build_obligation_gap_slice(
+                repo,
+                {
+                    "candidate_id": "c-clamp-end",
+                    "taxonomy_class": "S1",
+                    "subtype": "S1-C",
+                    "location": "caller.c:1-3",
+                    "title": "caller check",
+                    "description": "check the caller",
+                },
+                scope_graph=sh["graph"],
+                repo_index=idx,
+            )
+            self.assertIn("if (n < 40) { observe(); }", sb["rendered_text"])
+            self.assertNotIn("unrelated_log()", sb["rendered_text"])
 
 
 if __name__ == "__main__":
