@@ -61,9 +61,14 @@ def build_delivery_report(
             agg.get("status")
             or ("unavailable_early_stopped" if agg.get("final_decision") is None else ("execution_incomplete" if exec_inc else "ok"))
         )
+        orig_cls = str(cand.get("taxonomy_class") or "S1").upper()
+        cal_cls = str(agg.get("calibrated_class") or row.get("calibrated_class") or "").upper()
+        eff_cls = cal_cls if (orig_cls in {"S1", "S2", "S3"} and cal_cls in {"S1", "S2", "S3"}) else orig_cls
         entry = {
             "item_id": row["item_id"],
-            "taxonomy_class": cand.get("taxonomy_class", "S1"),
+            "taxonomy_class": eff_cls,
+            "original_taxonomy_class": orig_cls,
+            "calibrated_class": cal_cls,
             "subtype": cand.get("subtype", ""),
             "location": cand.get("location", ""),
             "enclosing_symbol": cand.get("enclosing_symbol", ""),
@@ -111,7 +116,7 @@ def build_delivery_report(
             "score_eligible": score_eligible,
         })
         dec = agg["final_decision"]
-        cls = str(cand.get("taxonomy_class") or "S1").upper()
+        cls = eff_cls
         if pol_status == "unavailable_early_stopped" or dec is None:
             unavailable_early_stopped.append(entry)
         elif dec == "confirmed":

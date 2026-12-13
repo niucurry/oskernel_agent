@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import threading
 import time
 from collections import Counter
@@ -49,11 +50,56 @@ from .schema import VALID_VERDICTS
 from .slicer import check_slice_span, render_slice_bundle
 
 
+def _span_has_executable_code_line(repo: Path, sp: dict[str, Any]) -> bool:
+    """Verify deterministically that a verified span contains >=1 non-comment, non-blank source line (U6)."""
+    rel = str(sp.get("path") or "")
+    lo = int(sp.get("start_line") or 0)
+    hi = int(sp.get("end_line") or 0)
+    full_text = ""
+    if rel and lo >= 1 and hi >= lo:
+        fpath = (repo / rel).resolve()
+        try:
+            fpath.relative_to(repo.resolve())
+            if fpath.is_file():
+                full_text = fpath.read_text(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            full_text = ""
+    if full_text:
+        no_block = re.sub(
+            r"/\*.*?\*/",
+            lambda m: "\n" * m.group(0).count("\n"),
+            full_text,
+            flags=re.S,
+        )
+        all_lines = no_block.splitlines()
+        target_lines = all_lines[max(0, lo - 1) : min(len(all_lines), hi)]
+    else:
+        quote = str(sp.get("quote") or "")
+        no_block = re.sub(
+            r"/\*.*?\*/",
+            lambda m: "\n" * m.group(0).count("\n"),
+            quote,
+            flags=re.S,
+        )
+        target_lines = no_block.splitlines()
+
+    for raw_ln in target_lines:
+        no_str = re.sub(r'"(?:\\.|[^"\\])*"', '""', raw_ln)
+        no_line_comment = re.sub(r"//.*$", "", no_str).strip()
+        if not no_line_comment or no_line_comment in ("/*", "*/", "*"):
+            continue
+        if not full_text and re.match(r"^\*(?:\s|$|\*)", no_line_comment):
+            continue
+        return True
+    return False
+
+
 def build_stage2_system_prompt(
     *,
     include_guides: bool = True,
     legacy_finding_mode: bool = False,
     strict_noguide_prompt: bool = False,
+    stage2_comment_gate_and_calibration: bool = False,
     guides: dict[str, dict[str, Any]] | None = None,
 ) -> str:
     """Build Stage-2 independent adjudicator system prompt."""
@@ -99,6 +145,14 @@ def build_stage2_system_prompt(
             "3. **强制源码举证门禁**：`supported` 必须在 `evidence_spans` 给出 1–3 条切片内精确引用；`contradicted` 必须在 `counterevidence_spans` 给出 1–3 条切片内反证引用（格式 `相对路径:起始行-结束行`，≤120 行）。\n"
             "4. 仅输出一个合法 JSON 对象，严禁输出任何 markdown 围栏外解释文本；JSON 字符串内引用代码请用单引号或中文引号『』。"
         )
+        if stage2_comment_gate_and_calibration:
+            core += (
+                "\n5. **证据锚定根因校准、原语补查与作用域角色门禁（v5.0 强制规程）**：\n"
+                "   - **根因类别校准而非因次要措辞一票否决**：若切片确凿证实候选 `location` 所在代码路径存在真实软件缺陷，仅候选对子类标签（`S1`/`S2`/`S3` 之间）或次生影响表述存在偏差，**严禁判 `contradicted`**；应判 `supported`，并在 `calibrated_class` 填入校准后的准确类别、在 `trace_summary` 写明真实源码机理。反之，若 `location` 处代码逻辑自身正确或守卫完备，必须判 `contradicted`。\n"
+                "   - **被调原语缺失强制补查（零先验臆测）**：若结论取决于某个仓内被调原语（如底层锁/中断原语、拷贝原语、状态清理辅助函数）是否可休眠、是否持锁或是否已释放资源，而该原语函数体不在当前切片且静态普查未覆盖，**严禁凭通用函数名臆测**，必须判 `insufficient` 并在 `missing_symbol` 填入该原语名称触发宿主一跳补查。\n"
+                "   - **非注释可执行代码举证**：`supported` 的 `evidence_spans` 必须覆盖至少一行真实可执行源码（严禁仅引用纯注释行或空行）。\n"
+                "   - **传递可达性与公开库 API 区分**：若静态普查标注 `transitively_unreachable_from_entry_roots`（单内核存在启动/系统调用入口根但目标函数经调用/回调/宏图 BFS 传递不可达），除非候选专门审计未接线空桩，否则不得将未注册死代码/废弃自测判为活跃运行时漏洞；反之，若标注 `exported_public_api_no_intree_caller`（模块化 RTOS/SDK 公开头文件导出 API），**严禁因仓内零调用误判为死代码**。"
+            )
 
     if include_guides:
         guide_txt = render_guides_for_prompt(
@@ -116,6 +170,7 @@ def build_stage2_batch_prompt(
     repos_by_family: dict[str, Path],
     *,
     legacy_finding_mode: bool = False,
+    stage2_schema_mode: str = "v42_verdict_first",
 ) -> str:
     """Build Stage-2 batched prompt strictly obeying the Information Firewall.
 
@@ -131,6 +186,21 @@ def build_stage2_batch_prompt(
             '"reason": "简洁中文裁决理由（区分代码现象与缺陷/可达性结论）", '
             '"evidence_spans": ["rel/path:start-end"], '
             '"counterevidence_spans": ["rel/path:start-end"]}\n'
+            "  ]\n"
+            "}\n"
+        )
+    elif stage2_schema_mode == "v5_reasoning_first":
+        header = (
+            f"请独立裁决以下 {len(batch_items)} 条候选（`S1`/`M1`/`S2`/`S3`），严格按如下【理由与证据前置】JSON Schema 返回全部 {len(batch_items)} 条结果（先完成源码控制流核验与精确行号取证，最后下裁决）：\n"
+            "{\n"
+            '  "reviews": [\n'
+            f'    {{"item_id": "{ex_id}", '
+            '"trace_summary": "<=120字精炼中文源码路径核验推理（直指关键守卫/原语/状态转换，不复述空话）", '
+            '"evidence_spans": ["rel/path:start-end"], '
+            '"counterevidence_spans": ["rel/path:start-end"], '
+            '"verdict": "supported|contradicted|insufficient", '
+            '"calibrated_class": "S1|M1|S2|S3|none", '
+            '"missing_symbol": "仅当关键仓内被调原语/调用方不在切片内而判 insufficient 时填写单个标识符，否则填空字符串"}\n'
             "  ]\n"
             "}\n"
         )
@@ -207,6 +277,8 @@ def validate_and_ground_vote(
     parsed: dict[str, Any] | None,
     batch_items: list[dict[str, Any]],
     repos_by_family: dict[str, Path],
+    *,
+    enforce_non_comment_evidence: bool = False,
 ) -> tuple[list[dict[str, Any]] | None, str | None]:
     """Validate one Stage-2 vote JSON and enforce the Symmetrical Code-Proof Gate."""
     if not isinstance(parsed, dict):
@@ -228,7 +300,8 @@ def validate_and_ground_vote(
             if iid != target_iid and iid in {"cand-001", "rf-01", cand_alias}:
                 iid = target_iid
         verdict = str(row.get("verdict") or "").strip().lower()
-        reason = row.get("reason")
+        trace_summary = row.get("trace_summary")
+        reason = trace_summary if (isinstance(trace_summary, str) and trace_summary.strip()) else row.get("reason")
         ev_spans = row.get("evidence_spans")
         ce_spans = row.get("counterevidence_spans")
         if ev_spans is None:
@@ -247,11 +320,13 @@ def validate_and_ground_vote(
             or not all(isinstance(s, str) for s in ce_spans)
         ):
             return None, f"invalid_row_schema({iid!r})"
+        clean_reason = reason.strip()
         by_id[iid] = {
             "item_id": iid,
             "verdict": verdict,
             "calibrated_class": str(row.get("calibrated_class") or "").strip().upper(),
-            "reason": reason.strip(),
+            "trace_summary": clean_reason[:240],
+            "reason": clean_reason,
             "evidence_spans": ev_spans,
             "counterevidence_spans": ce_spans,
             "missing_symbol": str(row.get("missing_symbol") or "").strip(),
@@ -269,10 +344,15 @@ def validate_and_ground_vote(
         sbundle = it["host_supplied_source_slices"]
 
         valid_ev, ev_errs = [], []
+        comment_only_demoted = False
         for raw_ref in row["evidence_spans"]:
             sp, err = check_slice_span(repo, sbundle, raw_ref)
             if sp is not None:
-                valid_ev.append(sp)
+                if enforce_non_comment_evidence and row["verdict"] == "supported" and not _span_has_executable_code_line(repo, sp):
+                    ev_errs.append({"ref": raw_ref, "error": "comment_or_blank_only_evidence_span"})
+                    comment_only_demoted = True
+                else:
+                    valid_ev.append(sp)
             else:
                 ev_errs.append({"ref": raw_ref, "error": err})
 
@@ -287,7 +367,7 @@ def validate_and_ground_vote(
         raw_verdict = row["verdict"]
         demoted = False
         # Symmetrical Code-Proof Gate:
-        # - `supported` requires >= 1 verified evidence span.
+        # - `supported` requires >= 1 verified executable-code evidence span.
         # - `contradicted` requires >= 1 verified counterevidence span (or evidence span).
         if raw_verdict == "supported" and not valid_ev:
             effective = "insufficient"
@@ -306,6 +386,8 @@ def validate_and_ground_vote(
             "verdict": effective,
             "calibrated_class": row["calibrated_class"],
             "demoted_for_ungrounded_spans": demoted,
+            "demoted_for_comment_only_spans": bool(demoted and comment_only_demoted),
+            "trace_summary": row["trace_summary"],
             "reason": row["reason"],
             "verified_spans": valid_ev,
             "verified_counterevidence_spans": valid_ce if valid_ce else (valid_ev if effective == "contradicted" else []),
@@ -353,14 +435,19 @@ def compute_vote_grounding_score(
     return round(max(0.45, min(1.0, score)), 4)
 
 
-def compute_host_corroboration_prior(candidate: dict[str, Any] | None) -> float:
+def compute_host_corroboration_prior(
+    candidate: dict[str, Any] | None,
+    *,
+    single_pass_prior: float = 0.45,
+) -> float:
     """Host-only Stage-1 cross-view/plugin corroboration prior pi_+ in [0.42, 0.78].
 
     Strictly used inside the host sequential stopping controller (MSPRT) and NEVER exposed
     to Stage-2 LLM prompts (enforcing the Information Firewall).
     """
+    base_prior = max(0.05, min(0.95, float(single_pass_prior)))
     if not candidate:
-        return 0.45
+        return base_prior
     distinct_views = int(candidate.get("stage1_distinct_views_count") or len(candidate.get("stage1_view_kinds_seen") or []))
     pass_hits = int(candidate.get("stage1_pass_hits") or 0)
     has_plugin = bool(candidate.get("has_plugin_corroboration"))
@@ -372,8 +459,19 @@ def compute_host_corroboration_prior(candidate: dict[str, Any] | None) -> float:
     if pass_hits >= 3:
         return 0.68
     if pass_hits == 2:
-        return 0.56
-    return 0.45
+        return max(0.56, base_prior)
+    return base_prior
+
+
+def _aggregate_calibrated_class(matching_votes: list[dict[str, Any]]) -> str:
+    vals = [
+        str(v.get("calibrated_class") or "").strip().upper()
+        for v in matching_votes
+        if str(v.get("calibrated_class") or "").strip().upper() in {"S1", "S2", "S3", "M1"}
+    ]
+    if not vals:
+        return ""
+    return Counter(vals).most_common(1)[0][0]
 
 
 def aggregate_msprt_votes(
@@ -385,6 +483,8 @@ def aggregate_msprt_votes(
     candidate_prior: float | None = None,
     candidate: dict[str, Any] | None = None,
     expected_k: int | None = None,
+    min_refute_votes: int = 1,
+    single_pass_prior: float = 0.45,
 ) -> dict[str, Any]:
     """Three-Hypothesis Prior-Weighted Sequential Likelihood-Ratio Decision Rule.
 
@@ -427,7 +527,11 @@ def aggregate_msprt_votes(
             present_vidx.append(vi)
     if present_vidx and len(present_vidx) != len(set(present_vidx)):
         raise ValueError(f"Duplicate scheduled vote_index values in votes: {present_vidx!r}")
-    pi_pos = float(candidate_prior) if candidate_prior is not None else compute_host_corroboration_prior(candidate)
+    pi_pos = (
+        float(candidate_prior)
+        if candidate_prior is not None
+        else compute_host_corroboration_prior(candidate, single_pass_prior=single_pass_prior)
+    )
     pi_pos = max(0.05, min(0.95, pi_pos))
     # Allocate prior mass cleanly across (H_+, H_-, H_0) with fixed indeterminate prior 0.15.
     pi_0 = 0.15
@@ -518,15 +622,18 @@ def aggregate_msprt_votes(
         llr_p0 = log_p - log_0
         llr_n0 = log_n - log_0
         sup_so_far = sum(1 for x in used_votes if x.get("verdict") == "supported")
+        con_so_far = sum(1 for x in used_votes if x.get("verdict") == "contradicted")
 
         # Check three-hypothesis sequential stopping boundaries.
-        # Enforce scheduled majority & >= 2 grounded supports on EVERY confirmation path.
+        # Enforce scheduled majority & >= 2 grounded supports on EVERY confirmation path,
+        # and enforce `min_refute_votes` (`2` in v5.0 symmetric MSPRT, `1` in legacy v4.0/v4.2) on H_neg (U6).
         min_confirm_sup = max(2, (scheduled_k // 2) + 1)
+        min_refute_con = max(1, int(min_refute_votes))
         if sup_so_far >= min_confirm_sup and llr_pn >= thresh_pos_neg and llr_p0 >= thresh_vs_null:
             stop_hyp = "H_pos"
             stopped_early = len(used_votes) < scheduled_k
             break
-        if (-llr_pn) >= thresh_neg_pos and llr_n0 >= thresh_vs_null:
+        if con_so_far >= min_refute_con and (-llr_pn) >= thresh_neg_pos and llr_n0 >= thresh_vs_null:
             stop_hyp = "H_neg"
             stopped_early = len(used_votes) < scheduled_k
             break
@@ -614,6 +721,8 @@ def aggregate_msprt_votes(
             "vs_null": round(thresh_vs_null, 4),
         },
         "reason": rep["reason"],
+        "calibrated_class": _aggregate_calibrated_class(matching) if eff_verdict == "supported" else "",
+        "min_refute_votes": max(1, int(min_refute_votes)),
         "verified_spans": merged_ev,
         "verified_counterevidence_spans": merged_ce,
     }
@@ -628,6 +737,8 @@ def msprt_should_stop(
     candidate_prior: float | None = None,
     candidate: dict[str, Any] | None = None,
     scheduled_k: int = 3,
+    min_refute_votes: int = 1,
+    single_pass_prior: float = 0.45,
 ) -> tuple[bool, dict[str, Any]]:
     """Online stopping predicate for MSPRT: returns `(should_stop_now, msprt_state)`."""
     state = aggregate_msprt_votes(
@@ -638,6 +749,8 @@ def msprt_should_stop(
         candidate_prior=candidate_prior,
         candidate=candidate,
         expected_k=scheduled_k,
+        min_refute_votes=min_refute_votes,
+        single_pass_prior=single_pass_prior,
     )
     return bool(state["stop_hypothesis"] != "none"), state
 
@@ -650,6 +763,8 @@ def aggregate_self_consistency_votes(
     candidate: dict[str, Any] | None = None,
     alpha_fp: float = 0.08,
     beta_fn: float = 0.10,
+    min_refute_votes: int = 1,
+    single_pass_prior: float = 0.45,
 ) -> dict[str, Any]:
     """Aggregate K grounded votes into a final calibrated decision.
 
@@ -676,6 +791,8 @@ def aggregate_self_consistency_votes(
             beta_fn=beta_fn,
             candidate=candidate,
             expected_k=expected_k,
+            min_refute_votes=min_refute_votes,
+            single_pass_prior=single_pass_prior,
         )
     completed_k = len(votes)
     scheduled_k = max(int(expected_k), completed_k) if expected_k is not None else completed_k
@@ -823,6 +940,7 @@ def aggregate_self_consistency_votes(
         "execution_incomplete": execution_incomplete,
         "unanimous": unanimous,
         "reason": rep["reason"],
+        "calibrated_class": _aggregate_calibrated_class(matching) if eff_verdict == "supported" else "",
         "verified_spans": merged_ev,
         "verified_counterevidence_spans": merged_ce,
     }
@@ -848,6 +966,12 @@ def run_stage2_adjudication(
     msprt_early_stop: bool = False,
     msprt_alpha_fp: float = 0.08,
     msprt_beta_fn: float = 0.10,
+    msprt_min_refute_votes: int = 1,
+    msprt_single_pass_prior: float = 0.45,
+    stage2_schema_mode: str = "v42_verdict_first",
+    stage2_clean_retry: bool = False,
+    stage2_comment_gate_and_calibration: bool = False,
+    enable_dual_window_slicing: bool = False,
     repo_index_by_family: dict[str, Any] | None = None,
     dollar_budget: Any | None = None,
     max_requests: int | None = None,
@@ -872,6 +996,7 @@ def run_stage2_adjudication(
         include_guides=include_guides,
         legacy_finding_mode=legacy_finding_mode,
         strict_noguide_prompt=strict_noguide_prompt,
+        stage2_comment_gate_and_calibration=stage2_comment_gate_and_calibration,
         guides=loaded_guides,
     )
 
@@ -934,7 +1059,10 @@ def run_stage2_adjudication(
                 return b_logs
         bid = f"batch-{b_idx:02d}"
         user_prompt = build_stage2_batch_prompt(
-            batch, repos_by_family, legacy_finding_mode=legacy_finding_mode
+            batch,
+            repos_by_family,
+            legacy_finding_mode=legacy_finding_mode,
+            stage2_schema_mode=stage2_schema_mode,
         )
         for vote_idx in range(1, k_votes + 1):
             with state_lock:
@@ -951,6 +1079,8 @@ def run_stage2_adjudication(
                         beta_fn=msprt_beta_fn,
                         candidate=batch[0].get("candidate"),
                         scheduled_k=k_votes,
+                        min_refute_votes=msprt_min_refute_votes,
+                        single_pass_prior=msprt_single_pass_prior,
                     )
                     if stop_now:
                         rem_skip = k_votes - vote_idx + 1
@@ -1072,22 +1202,42 @@ def run_stage2_adjudication(
                     break
                 content = str(comp.get("content") or "")
                 parsed = extract_json_object(content)
-                rows, verr = validate_and_ground_vote(parsed, batch, repos_by_family)
+                rows, verr = validate_and_ground_vote(
+                    parsed,
+                    batch,
+                    repos_by_family,
+                    enforce_non_comment_evidence=stage2_comment_gate_and_calibration,
+                )
                 if rows is not None:
                     grounded_rows = rows
                     last_err = None
                     break
                 last_err = verr or "validation_failed"
-                messages = messages + [
-                    {"role": "assistant", "content": content},
-                    {
-                        "role": "user",
-                        "content": (
-                            f"上一次输出未通过格式校验（原因：{last_err}）。"
-                            "请严格仅输出一个合法 JSON 对象，包含 `reviews` 数组并覆盖本批全部 item_id。"
-                        ),
-                    },
-                ]
+                if stage2_clean_retry:
+                    # U6: Stateless clean-context retry — NEVER append failed/truncated assistant output back into messages!
+                    messages = [
+                        {"role": "system", "content": system_prompt},
+                        {
+                            "role": "user",
+                            "content": (
+                                user_prompt
+                                + f"\n\n【干净重试长度与格式硬约束：前次输出未能解析（{last_err}）。"
+                                "请严格仅输出一个闭合合法的 JSON 对象（严禁任何 Markdown 围栏或前后散文），"
+                                "将 `trace_summary` 精简控制在 100 字以内，覆盖全部 item_id！】"
+                            ),
+                        },
+                    ]
+                else:
+                    messages = messages + [
+                        {"role": "assistant", "content": content},
+                        {
+                            "role": "user",
+                            "content": (
+                                f"上一次输出未通过格式校验（原因：{last_err}）。"
+                                "请严格仅输出一个合法 JSON 对象，包含 `reviews` 数组并覆盖本批全部 item_id。"
+                            ),
+                        },
+                    ]
 
             # 1-Hop On-Demand Symbol Rescue on Vote #1 `insufficient` (fully budget- & abort-governed)!
             if (
@@ -1107,11 +1257,20 @@ def run_stage2_adjudication(
                     fam0 = it0["family"]
                     msym = str(grounded_rows[0]["missing_symbol"])
                     new_sb, added_sp = augment_slice_for_missing_symbol(
-                        repos_by_family[fam0], it0["host_supplied_source_slices"], repo_index_by_family[fam0], msym
+                        repos_by_family[fam0],
+                        it0["host_supplied_source_slices"],
+                        repo_index_by_family[fam0],
+                        msym,
+                        enable_dual_window_slicing=enable_dual_window_slicing,
                     )
                     if added_sp:
                         it0["host_supplied_source_slices"] = new_sb
-                        user_prompt = build_stage2_batch_prompt(batch, repos_by_family, legacy_finding_mode=legacy_finding_mode)
+                        user_prompt = build_stage2_batch_prompt(
+                            batch,
+                            repos_by_family,
+                            legacy_finding_mode=legacy_finding_mode,
+                            stage2_schema_mode=stage2_schema_mode,
+                        )
                         rlbl = f"stage2-{bid}-v1-rescue"
                         rpayload: dict[str, Any] = {
                             "model": model,
@@ -1145,7 +1304,10 @@ def run_stage2_adjudication(
                                 budget_exhausted_items.append(it0["item_id"])
                         if not rcomp.get("error"):
                             rrows, _ = validate_and_ground_vote(
-                                extract_json_object(str(rcomp.get("content") or "")), batch, repos_by_family
+                                extract_json_object(str(rcomp.get("content") or "")),
+                                batch,
+                                repos_by_family,
+                                enforce_non_comment_evidence=stage2_comment_gate_and_calibration,
                             )
                             if rrows is not None:
                                 grounded_rows = rrows
@@ -1208,6 +1370,8 @@ def run_stage2_adjudication(
             candidate=it.get("candidate"),
             alpha_fp=msprt_alpha_fp,
             beta_fn=msprt_beta_fn,
+            min_refute_votes=msprt_min_refute_votes,
+            single_pass_prior=msprt_single_pass_prior,
         )
         counts_v = Counter(v.get("verdict") for v in vlist)
         maj_need = (k_votes // 2) + 1
@@ -1262,6 +1426,8 @@ def run_stage2_adjudication(
                 beta_fn=msprt_beta_fn,
                 candidate=it.get("candidate"),
                 expected_k=k_votes,
+                min_refute_votes=msprt_min_refute_votes,
+                single_pass_prior=msprt_single_pass_prior,
             ),
         }
         exec_inc = (len(vlist) < k_votes) and (not is_early_k2)
@@ -1287,6 +1453,7 @@ def run_stage2_adjudication(
             "vote_counts": agg_primary["vote_counts"],
             "unanimous": agg_primary["unanimous"],
             "reason": agg_primary["reason"],
+            "calibrated_class": agg_primary.get("calibrated_class", ""),
             "verified_spans": agg_primary["verified_spans"],
             "verified_counterevidence_spans": agg_primary["verified_counterevidence_spans"],
             "policy_aggregations": agg_all,

@@ -13,9 +13,11 @@ from typing import Any
 
 from oskernel_agent.analysis.repo_coverage import (
     _CODE_SUFFIXES,
+    _HEADER_SUFFIXES,
     _IMPL_SUFFIXES,
     _RUST_COMMON_METHODS,
     build_repo_symbol_graph,
+    header_has_executable_logic,
 )
 
 _C_CONTROL_WORDS = frozenset({
@@ -358,6 +360,7 @@ def build_audit_symbol_graph(
         clean = _strip_comments_and_strings_preserve_lines(text)
         parsed_fns = _parse_rust_functions(clean) if is_rust else _parse_c_functions(clean)
 
+        is_header = suffix in _HEADER_SUFFIXES
         files[rel] = {
             **finfo,
             "sha256": sha,
@@ -365,6 +368,8 @@ def build_audit_symbol_graph(
             "status": "python_fallback_parsed",
             "function_count": len(parsed_fns),
             "is_impl": suffix in _IMPL_SUFFIXES,
+            "is_header": is_header,
+            "has_executable_header_logic": is_header and header_has_executable_logic(text, len(parsed_fns)),
             "language": "rust" if is_rust else "c_family",
         }
         for f in parsed_fns:

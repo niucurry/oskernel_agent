@@ -123,9 +123,17 @@ def post_chat_completion(
 
 
 def is_local_request_budget_denial(err_msg: str) -> bool:
-    """Return True iff `err_msg` came from the local RecordingProxy RequestBudget refusal."""
+    """Return True iff `err_msg` came from a local proxy / RequestBudget refusal (never an upstream provider billing error)."""
     low = str(err_msg or "").lower()
-    return ("request budget unavailable or exhausted" in low) or ("local_request_budget_refused" in low)
+    return (
+        ("request budget unavailable or exhausted" in low)
+        or ("local_request_budget_refused" in low)
+        or ("local_proxy_budget_exceeded" in low)
+        or ("cell_max_requests_reached" in low)
+        or ("cell_rmb_cap_reached" in low)
+        or ("phase_rmb_cap_reached" in low)
+        or ("global_rmb_cap_reached" in low)
+    )
 
 
 def is_provider_billing_402(err_msg: str) -> bool:
@@ -460,11 +468,11 @@ def build_stage1_system_prompt(
                 "【仓库级多视角采集准则（精准存疑 + 严防输出截断）】\n"
                 "1. **三类核心缺陷并重核查**：\n"
                 "   - `S1`（重大功能与契约缺口）：面向测试硬编码/路径特判（S1-A）、伪实现/空桩/哑句柄/忽略关键标志或参数（S1-B）、严重算法或协议语义退化（S1-C）、对外语义或注释与实际实现背离（S1-D）；\n"
-                "   - `S2`（安全与内核崩溃漏洞）：缺失特权/权限位清理检查（如 `chroot`/suid/sgid 等）、未受控用户态长度分配或越界写、持自旋锁/关抢占锁期间执行可能触发缺页的用户态内存拷贝、用户态可达的 `todo!()`/`unreachable!()`/下标失配内核 panic、竞态与生命周期悬挂（S2-Mem/S2-Race/S2-Input）；\n"
+                "   - `S2`（安全与内核崩溃漏洞）：缺失特权/权限位清理检查（如 `chroot`/suid/sgid 等）、未受控用户态长度分配或越界写、持自旋锁/关中断锁期间调用经底层实现核实确实可能休眠或触发阻塞缺页的原语、用户态可达的 `todo!()`/`unreachable!()`/下标失配内核 panic、竞态与生命周期悬挂（S2-Mem/S2-Race/S2-Input）；\n"
                 "   - `S3`（跨层逻辑与资源泄漏缺陷）：系统调用分派参数位宽掩码或用户指针宽度（如 `u8` vs `c_int`）失配、同级实现间错误码/阻塞/缓存/粘滞位语义不一致、全局表/伪终端槽位/后台任务获取后未对称释放导致永久泄漏、行规程或作业控制状态机逻辑错误（S3-Logic/S3-Leak/S3-Error）。\n"
-                "2. **有真实源码异常迹象即入池，但严禁对未展示外部被调函数做空想猜测**：凡在本单元内观察到具体代码异常但需跨文件核实调用方/消费方/Drop 路径者，必须入池并标 `harvester_confidence: \"uncertain\"`，在 `doubt_note` 中指明待核实点；反之，若当前代码只是正常透传参数且无任何具体异常信号，**严禁**凭空猜测未展示的外部函数未做校验而刷屏。\n"
+                "2. **锚定具体源码异常迹象入池，严禁空想凑数**：仅当当前单元内存在具体可定位的代码异常（如缺失边界/长度/空指针守卫、未校验算术溢出或越界下标、持锁/关中断临界区调用阻塞原语、资源/链表获取后错误路径未对称释放、或明确的返回值/状态机契约失配）且需跨文件核实调用方/消费方/释放路径时，才标 `harvester_confidence: \"uncertain\"` 入池并在 `doubt_note` 中指明待核实点；严禁为凑条数对正常内部辅助函数、无异常迹象的设计风格假设、或已被本单元只读头文件附录/一跳上下文直接解释的合法不变式刷屏入池。\n"
                 "3. **跨文件多区间联合举证（关键）**：若某缺陷由本单元内多个文件或区间共同揭示（如入口分派 + 后端实现、同级实现 A vs B、获取路径 + 释放路径），请将主缺陷位置填在 `location`，并在 `evidence_spans` 中**同时列出本单元内所有关键佐证区间**（以便第二阶段完整继承多视角证据链）！\n"
-                "4. **精选高置信候选、兼顾高密度缺陷文件**：每单元输出证据扎实的 **≤ 12 条**缺陷候选，`M1` 仅收录本单元最突出的 **≤ 1 条**真正超越 Tier-0 基线的高级机制（无突出 M1 则不报）。引用方法时务必核对其所属 `struct/impl` 类型（勿将 `File` 与 `Directory` 混淆），切勿凭错误臆造的 Linux 规则（如误以为 `/dev/full` 读返 EOF 或只读目录 `write` 不返 `EBADF`）产生误报。\n"
+                "4. **精选高信号缺陷候选、允许干净代码零上报**：每单元精选证据扎实的 **≤ 8 条**高信号缺陷候选（若本单元确无真实缺陷迹象，必须直接返回空数组 `{\"candidates\": []}`）；`M1` 仅收录本单元最突出的 **≤ 1 条**真正超越 Tier-0 基线的高级机制（无突出 M1 则不报）。引用方法时务必核对其所属 `struct/impl` 类型（勿将 `File` 与 `Directory` 混淆），切勿凭错误臆造的 Linux 规则（如误以为 `/dev/full` 读返 EOF 或只读目录 `write` 不返 `EBADF`）产生误报。\n"
                 "5. 每条候选的 `location` 与 `evidence_spans` 必须精确落在当前单元已交付源码行号范围内（`相对路径:起始行-结束行`）；对 `M1` 必填 `capability` 与 `baseline_exceeded`（缺陷类留空字符串）。\n"
                 "6. 仅输出一个合法完整的 JSON 对象，严禁输出 JSON 之外的任何说明；字符串内引用代码请用单引号或中文引号『』。"
             )
@@ -555,23 +563,20 @@ def build_stage1_user_prompt(
     )
 
 
-def _location_in_shard(location: str, shard: dict[str, Any]) -> bool:
-    """Strictly verify full containment of `[lo, hi]` in the union of delivered shard chunks."""
+def _span_in_range_list(location: str, ranges: list[dict[str, Any]]) -> bool:
     parsed = parse_span(location)
     if parsed is None:
         return False
     rel, lo, hi = parsed
     if hi - lo + 1 > 160:
         return False
-    chunks = shard.get("chunks") or shard.get("file_ranges") or []
     intervals = sorted(
         (int(ch["start_line"]), int(ch["end_line"]))
-        for ch in chunks
+        for ch in ranges
         if isinstance(ch, dict) and ch.get("path") == rel
     )
     if not intervals:
         return False
-    # Merge adjacent/overlapping delivered intervals for this file and require full containment.
     merged: list[tuple[int, int]] = []
     for s, e in intervals:
         if not merged or s > merged[-1][1] + 1:
@@ -579,6 +584,24 @@ def _location_in_shard(location: str, shard: dict[str, Any]) -> bool:
         else:
             merged[-1] = (merged[-1][0], max(merged[-1][1], e))
     return any(s <= lo and hi <= e for s, e in merged)
+
+
+def _location_in_shard(location: str, shard: dict[str, Any]) -> bool:
+    """Strictly verify full containment of `[lo, hi]` in the union of delivered PRIMARY manifest shard chunks.
+
+    Read-only supplementary sections (`readonly_context_ranges`, `readonly_header_appendix`) are
+    intentionally excluded here so primary `location` anchors strictly inside `manifest_files`.
+    """
+    chunks = shard.get("chunks") or shard.get("file_ranges") or []
+    return _span_in_range_list(location, list(chunks))
+
+
+def _evidence_span_in_shard_or_readonly(span: str, shard: dict[str, Any]) -> bool:
+    """Verify corroborating `evidence_spans` fall inside primary chunks OR delivered read-only context."""
+    if _location_in_shard(span, shard):
+        return True
+    ro = list(shard.get("readonly_context_ranges") or []) + list(shard.get("readonly_header_appendix") or [])
+    return _span_in_range_list(span, ro)
 
 
 def validate_stage1_response_with_stats(
@@ -624,7 +647,7 @@ def validate_stage1_response_with_stats(
         ev_spans = [
             str(s).strip()
             for s in (row.get("evidence_spans") or [loc])
-            if isinstance(s, str) and _location_in_shard(s, shard)
+            if isinstance(s, str) and _evidence_span_in_shard_or_readonly(s, shard)
         ] or [loc]
         accepted.append({
             "taxonomy_class": cls,
@@ -687,6 +710,7 @@ def run_stage1_harvest(
     guides: dict[str, dict[str, Any]] | None = None,
     dollar_budget: Any | None = None,
     repo_index: Any | None = None,
+    clean_truncation_retry: bool = False,
 ) -> dict[str, Any]:
     """Execute Stage-1 harvesting across all deterministic coverage shards through RecordingProxy.
 
@@ -828,16 +852,29 @@ def run_stage1_harvest(
                     last_err = None
                     break
                 last_err = verr or "validation_failed"
-                messages = messages + [
-                    {"role": "assistant", "content": content},
-                    {
-                        "role": "user",
-                        "content": (
-                            f"上一次输出未通过格式校验（原因：{last_err}）。"
-                            "请严格仅输出一个合法 JSON 对象，顶层包含 `candidates` 数组，且每条 location 必须落在当前分片行范围内。"
-                        ),
-                    },
-                ]
+                if clean_truncation_retry:
+                    messages = [
+                        {"role": "system", "content": system_prompt},
+                        {
+                            "role": "user",
+                            "content": (
+                                user_prompt
+                                + f"\n\n【重试格式与长度硬约束：上一次输出因 `{last_err}` 未通过 JSON 校验（可能发生输出截断）。"
+                                "请仅保留高确信核心候选（≤ 8 条）、每条 description 控制在 80 字内，严格仅输出一个完整闭合的 JSON 对象！】"
+                            ),
+                        },
+                    ]
+                else:
+                    messages = messages + [
+                        {"role": "assistant", "content": content},
+                        {
+                            "role": "user",
+                            "content": (
+                                f"上一次输出未通过格式校验（原因：{last_err}）。"
+                                "请严格仅输出一个合法 JSON 对象，顶层包含 `candidates` 数组，且每条 location 必须落在当前分片行范围内。"
+                            ),
+                        },
+                    ]
             if parsed_items is not None:
                 for it in parsed_items:
                     it["stage1_pass_index"] = pass_idx

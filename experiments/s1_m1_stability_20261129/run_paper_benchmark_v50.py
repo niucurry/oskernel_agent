@@ -1,0 +1,3174 @@
+"""Formal Prospective Two-Tier Paper Benchmark Runner for OS Kernel Static Defect Audit (v5.0).
+
+Implements the Codex 6.3 (`gpt-6.3-astra`) locked evaluation protocol across:
+  - Tier-1 (`dev20`): Historical 20-snapshot longitudinal & calibration baseline (100% read-only archive preserved).
+  - Tier-2 (`fresh_holdout_v5`): 22 unseen target-disjoint snapshots constructed and SHA-256-sealed strictly
+    AFTER Phase 1 code freeze (`v50_code_freeze_seal.json`), loaded dynamically from
+    `<out_root>/sealed_manifests/fresh_holdout_v5_specs.json` so zero code edits occur post-freeze.
+
+Seven Dynamic Arms (under an identical outer resource envelope: `max_requests=64`, `timeout_s=540`,
+`max_output_tokens_cap=6144`, `disable_thinking=True`, `cell_cap_rmb=5.00` [flash] / `15.00` [flagship])
++ Zero-Cost Static Comparators:
+  1. `v50_full`: Canonical `AuditPipelineConfig.v5_default()` (Pillars A + B + C enabled).
+  2. `v42_full`: Frozen `v4.2` library baseline executed in an isolated child Python subprocess importing
+     `oskernel_agent` strictly from a read-only git worktree @ `7493d7f7e66b324ec30662dfa536d042f20fd5c5`.
+  3. `v50_ablation_no_gapverify_reach`: RQ3-A Pillar B ablation (Pillars A & C identical to `v50_full`).
+  4. `v50_ablation_unsym_stage2`: RQ3-B Pillar C package ablation (Pillars A & B identical to `v50_full`).
+  5. `claudecode_native`: Claude Code 2.1.337 safe-mode restricted read-only (`Read,Grep,Glob`, no `--bare`).
+  6. `opencode_mcp_nav8`: OpenCode 1.14.48 + 8 read-only navigation MCP tools (`OSKERNEL_MCP_NAVIGATION_ONLY=1`).
+  7. `opencode_native`: OpenCode 1.14.48 native read-only baseline.
+  8. `static_baselines`: Zero-cost GCC 16 `-fanalyzer` (C) & Cargo Clippy (Rust), plus `RepoAudit` status.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import dataclasses
+import hashlib
+import json
+import math
+import os
+import random
+import re
+import secrets
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import tomllib
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Iterator
+
+AGENT_DIR = Path(__file__).resolve().parents[2]
+WORKSPACE_ROOT = AGENT_DIR.parent
+KERNELS_ROOT = WORKSPACE_ROOT / "benchmarks" / "kernels"
+RESULTS_ROOT = WORKSPACE_ROOT / "benchmarks" / "results" / "s1-m1-stability-20261129"
+HISTORICAL_DEV20_ROOT = RESULTS_ROOT / "phase8_paper_benchmark_20261210"
+DEFAULT_OUT_ROOT = RESULTS_ROOT / "phase9_paper_benchmark_v50_20261213"
+DEFAULT_V42_WORKTREE_DIR = RESULTS_ROOT / "_v42_frozen_worktree_7493d7f7"
+
+PYVENV_PYTHON = Path("/home/niu/.cache/oskernel_pilot_env/pyvenv/bin/python")
+OPENCODE_BIN = Path("/home/niu/.cache/oskernel_pilot_env/npm/node_modules/.bin/opencode")
+CLAUDE_BIN = Path("/home/niu/.cache/oskernel_pilot_env/npm/node_modules/.bin/claude")
+CARGO_BIN = Path.home() / ".cargo" / "bin" / "cargo"
+
+SRC_DIR = AGENT_DIR / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+EXP_DIR = Path(__file__).resolve().parent
+if str(EXP_DIR) not in sys.path:
+    sys.path.insert(0, str(EXP_DIR))
+
+from oskernel_agent.audit.pipeline import AuditPipelineConfig, semantic_pipeline_config_diff
+import run_paper_benchmark_v42 as legacy_v42
+
+# Conservative upper-bound Bailian RMB tariffs (RMB per 1M tokens, strictly >= pay-as-you-go rates).
+BAILIAN_CONSERVATIVE_RMB_PER_M: dict[str, dict[str, float]] = {
+    "deepseek-v4.1-flash": {"uncached_in": 2.00, "cached_in": 0.40, "out": 8.00},
+    "qwen3.8-flash": {"uncached_in": 1.20, "cached_in": 0.25, "out": 4.80},
+    "qwen3.7-plus": {"uncached_in": 2.40, "cached_in": 0.48, "out": 9.60},
+    "deepseek-v4-pro": {"uncached_in": 12.00, "cached_in": 2.40, "out": 24.00},
+    "qwen4-max": {"uncached_in": 10.00, "cached_in": 2.00, "out": 30.00},
+    "qwen3.8-max": {"uncached_in": 12.00, "cached_in": 2.40, "out": 36.00},
+}
+
+DEFAULT_GLOBAL_CAP_RMB = 600.0
+FLASH_CELL_CAP_RMB = 5.00
+FLAGSHIP_CELL_CAP_RMB = 15.00
+UNIFORM_MAX_REQUESTS = 64
+UNIFORM_MAX_OUTPUT_TOKENS = 6144
+INTERNAL_STAGE2_MAX_COMPLETION_TOKENS = 2048
+UNIFORM_CELL_WALL_TIMEOUT_S = 540
+PROXY_UPSTREAM_SOCKET_TIMEOUT_S = 210
+
+BAILIAN_OPENAI_UPSTREAM = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+BAILIAN_ANTHROPIC_UPSTREAM = "https://dashscope.aliyuncs.com/apps/anthropic/v1"
+
+FROZEN_V42_GIT_COMMIT = "7493d7f7e66b324ec30662dfa536d042f20fd5c5"
+FORBIDDEN_HINT_TOKENS = ("SEED", "BUG", "TODO", "FIXME", "INJECT", "CVE")
+
+CANONICAL_CELL_STATUSES: frozenset[str] = frozenset({
+    "completed",
+    "capped_requests",
+    "capped_rmb",
+    "timeout",
+    "parse_failed",
+    "cli_error",
+    "partial_shard_failure",
+    "partial_stage2_failure",
+    "provider_billing_error",
+    "compile_unavailable",
+})
+
+REPOAUDIT_STATUS = dict(legacy_v42.REPOAUDIT_STATUS)
+SKIP_DIR_NAMES = legacy_v42.SKIP_DIR_NAMES
+
+ALL_DYNAMIC_ARMS: tuple[str, ...] = (
+    "v50_full",
+    "v42_full",
+    "v50_ablation_no_gapverify_reach",
+    "v50_ablation_unsym_stage2",
+    "claudecode_native",
+    "opencode_mcp_nav8",
+    "opencode_native",
+)
+PRIMARY_6_DYNAMIC_ARMS: tuple[str, ...] = (
+    "v50_full",
+    "v42_full",
+    "v50_ablation_no_gapverify_reach",
+    "claudecode_native",
+    "opencode_mcp_nav8",
+    "opencode_native",
+)
+ALL_ARMS: tuple[str, ...] = ALL_DYNAMIC_ARMS + ("static_baselines",)
+INTERNAL_PIPELINE_ARMS: tuple[str, ...] = (
+    "v50_full",
+    "v42_full",
+    "v50_ablation_no_gapverify_reach",
+    "v50_ablation_unsym_stage2",
+)
+
+DEV20_CALIBRATION_5_SNAPSHOTS: tuple[str, ...] = (
+    "C1_c_beta",
+    "C2_rust_alpha",
+    "B3_beta",
+    "B3_alpha",
+    "A5_sc7_slab_loop",
+)
+
+
+# ---------------------------------------------------------------------------
+# Low-level IO, Hashing & Zero-Secret Bailian Config Utilities
+# ---------------------------------------------------------------------------
+
+
+def _write_json(path: Path, data: Any, *, mode: int | None = None) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(f"{path.suffix}.{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+    if mode is not None:
+        try:
+            path.chmod(mode)
+        except OSError:
+            pass
+
+
+def _sha256_bytes(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _sha256_file(path: Path) -> str:
+    return _sha256_bytes(path.read_bytes())
+
+
+def _canonical_json_sha256(obj: Any) -> str:
+    raw = json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return _sha256_bytes(raw)
+
+
+def _append_jsonl(path: Path, lock: threading.Lock, record: dict[str, Any], secret: str = "") -> None:
+    text = json.dumps(record, ensure_ascii=False)
+    if secret:
+        text = text.replace(secret, "[REDACTED]")
+    with lock:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fresh = not path.exists()
+        with path.open("a", encoding="utf-8") as f:
+            f.write(text + "\n")
+        if fresh:
+            try:
+                path.chmod(0o600)
+            except OSError:
+                pass
+
+
+def _is_allowed_bailian_url(url: str) -> bool:
+    low = url.lower()
+    return (
+        ("dashscope.aliyuncs.com" in low or "maas.aliyuncs.com" in low)
+        and "api.deepseek.com" not in low
+    )
+
+
+def _load_bailian_upstreams(config_path: Path | None = None) -> tuple[str, str]:
+    p = config_path or (AGENT_DIR / "config.toml")
+    if not p.exists():
+        return BAILIAN_OPENAI_UPSTREAM, BAILIAN_ANTHROPIC_UPSTREAM
+    cfg = tomllib.loads(p.read_text(encoding="utf-8"))
+    api = cfg.get("api") or {}
+    base_url = str(api.get("base_url") or BAILIAN_OPENAI_UPSTREAM).strip().rstrip("/")
+    if not _is_allowed_bailian_url(base_url):
+        raise RuntimeError(f"Refusing non-Bailian endpoint: {base_url}")
+    parsed = urllib.parse.urlsplit(base_url)
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    return base_url, f"{origin}/apps/anthropic/v1"
+
+
+def _load_bailian_key_and_channel(config_path: Path | None = None) -> tuple[str, str]:
+    """Load Bailian key & sanitized billing channel label (`bailian_token_plan` or `bailian_payg`)."""
+    p = config_path or (AGENT_DIR / "config.toml")
+    cfg = tomllib.loads(p.read_text(encoding="utf-8"))
+    api = cfg["api"]
+    base_url = str(api.get("base_url") or "")
+    key = str(api.get("key") or "").strip()
+    if not _is_allowed_bailian_url(base_url):
+        raise RuntimeError(f"Refusing non-Bailian endpoint: {base_url}")
+    if not key:
+        raise RuntimeError(f"Missing Bailian API credential in {p}")
+    # Classify channel without ever logging or storing any credential substring/prefix.
+    channel = "bailian_token_plan" if "coding" in base_url.lower() or len(key) >= 24 else "bailian_payg"
+    return key, channel
+
+
+def default_cell_cap_rmb_for_model(model: str) -> float:
+    return FLASH_CELL_CAP_RMB if "flash" in model.lower() else FLAGSHIP_CELL_CAP_RMB
+
+
+def _rmb_cost_for_tokens(model: str, uncached_in: int, cached_in: int, out_tokens: int) -> float:
+    rates = BAILIAN_CONSERVATIVE_RMB_PER_M.get(
+        model, {"uncached_in": 12.00, "cached_in": 2.40, "out": 36.00}
+    )
+    return (
+        max(0, uncached_in) * rates["uncached_in"] / 1_000_000.0
+        + max(0, cached_in) * rates["cached_in"] / 1_000_000.0
+        + max(0, out_tokens) * rates["out"] / 1_000_000.0
+    )
+
+
+# ---------------------------------------------------------------------------
+# Fail-Fast GlobalRmbLedger & In-Flight Reservation BailianRmbMeteringProxy (U7)
+# ---------------------------------------------------------------------------
+
+
+class GlobalRmbLedger:
+    """Thread-safe persistent global and per-phase RMB spend & reservation tracker (single-process only)."""
+
+    def __init__(
+        self,
+        path: Path,
+        *,
+        global_cap_rmb: float = DEFAULT_GLOBAL_CAP_RMB,
+        phase_name: str = "dev_calibration",
+        phase_cap_rmb: float | None = None,
+        billing_channel: str = "bailian_token_plan",
+    ) -> None:
+        self.path = path
+        self.global_cap_rmb = float(global_cap_rmb)
+        self.phase_name = str(phase_name)
+        self.phase_cap_rmb = float(phase_cap_rmb) if phase_cap_rmb is not None else None
+        self.billing_channel = str(billing_channel)
+        self._lock = threading.Lock()
+        self.inflight_reserved_rmb: float = 0.0
+        self.data = self._load()
+
+    def _load(self) -> dict[str, Any]:
+        if self.path.exists():
+            try:
+                raw_txt = self.path.read_text(encoding="utf-8")
+                d = json.loads(raw_txt)
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Corrupt existing GlobalRmbLedger JSON at {self.path}; refusing silent reset to 0.0: {exc}"
+                ) from exc
+            if not isinstance(d, dict):
+                raise RuntimeError(
+                    f"Corrupt existing GlobalRmbLedger root type at {self.path}: expected dict, got {type(d).__name__}"
+                )
+            d.setdefault("billing_channel", self.billing_channel)
+            d.setdefault("global_cap_rmb", self.global_cap_rmb)
+            d.setdefault("phase_caps_rmb", {})
+            d.setdefault("total_rmb", 0.0)
+            d.setdefault("phase_totals_rmb", {})
+            d.setdefault("cells", {})
+            d.setdefault("events", [])
+            return d
+        return {
+            "billing_channel": self.billing_channel,
+            "global_cap_rmb": self.global_cap_rmb,
+            "phase_caps_rmb": {},
+            "total_rmb": 0.0,
+            "phase_totals_rmb": {},
+            "cells": {},
+            "events": [],
+        }
+
+    def _total_rmb_unlocked(self) -> float:
+        return float(self.data.get("total_rmb") or 0.0)
+
+    def _phase_rmb_unlocked(self, phase_name: str | None = None) -> float:
+        pname = phase_name or self.phase_name
+        return float((self.data.get("phase_totals_rmb") or {}).get(pname) or 0.0)
+
+    def total_rmb(self) -> float:
+        with self._lock:
+            return self._total_rmb_unlocked()
+
+    def phase_rmb(self, phase_name: str | None = None) -> float:
+        with self._lock:
+            return self._phase_rmb_unlocked(phase_name)
+
+    def remaining_rmb(self) -> float:
+        with self._lock:
+            rem_global = max(0.0, self.global_cap_rmb - self._total_rmb_unlocked() - self.inflight_reserved_rmb)
+            if self.phase_cap_rmb is not None:
+                rem_phase = max(0.0, self.phase_cap_rmb - self._phase_rmb_unlocked() - self.inflight_reserved_rmb)
+                return min(rem_global, rem_phase)
+            return rem_global
+
+    def _record_spend_unlocked(
+        self,
+        cell_id: str,
+        model: str,
+        uncached_in: int,
+        cached_in: int,
+        out_tokens: int,
+        rmb: float,
+        *,
+        usage_unresolved: bool = False,
+        settlement_overrun_rmb: float = 0.0,
+    ) -> float:
+        self.data["billing_channel"] = self.billing_channel
+        self.data["global_cap_rmb"] = self.global_cap_rmb
+        if self.phase_cap_rmb is not None:
+            self.data.setdefault("phase_caps_rmb", {})[self.phase_name] = self.phase_cap_rmb
+        self.data["total_rmb"] = round(self._total_rmb_unlocked() + float(rmb), 6)
+        ptot = self.data.setdefault("phase_totals_rmb", {})
+        ptot[self.phase_name] = round(float(ptot.get(self.phase_name) or 0.0) + float(rmb), 6)
+        c = self.data["cells"].setdefault(
+            cell_id,
+            {
+                "phase": self.phase_name,
+                "model": model,
+                "requests": 0,
+                "uncached_in": 0,
+                "cached_in": 0,
+                "out_tokens": 0,
+                "rmb": 0.0,
+                "unresolved_usage_requests": 0,
+                "settlement_overrun_rmb": 0.0,
+            },
+        )
+        c["requests"] += 1
+        c["uncached_in"] += int(uncached_in)
+        c["cached_in"] += int(cached_in)
+        c["out_tokens"] += int(out_tokens)
+        c["rmb"] = round(float(c["rmb"]) + float(rmb), 6)
+        if usage_unresolved:
+            c["unresolved_usage_requests"] = int(c.get("unresolved_usage_requests") or 0) + 1
+        if settlement_overrun_rmb > 0.0:
+            c["settlement_overrun_rmb"] = round(
+                float(c.get("settlement_overrun_rmb") or 0.0) + float(settlement_overrun_rmb), 6
+            )
+        _write_json(self.path, self.data)
+        return float(self.data["total_rmb"])
+
+    def record_spend(
+        self,
+        cell_id: str,
+        model: str,
+        uncached_in: int,
+        cached_in: int,
+        out_tokens: int,
+        rmb: float,
+        *,
+        usage_unresolved: bool = False,
+        settlement_overrun_rmb: float = 0.0,
+    ) -> float:
+        with self._lock:
+            return self._record_spend_unlocked(
+                cell_id,
+                model,
+                uncached_in,
+                cached_in,
+                out_tokens,
+                rmb,
+                usage_unresolved=usage_unresolved,
+                settlement_overrun_rmb=settlement_overrun_rmb,
+            )
+
+
+_parse_openai_usage_from_body = legacy_v42._parse_openai_usage_from_body
+_parse_anthropic_usage_from_body = legacy_v42._parse_anthropic_usage_from_body
+
+
+class BailianRmbMeteringProxy:
+    """Authoritative equal-budget dual-protocol proxy with atomic pre-admission RMB reservation (U7)."""
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        model: str,
+        cell_id: str,
+        log_dir: Path,
+        global_ledger: GlobalRmbLedger,
+        cell_cap_rmb: float | None = None,
+        max_requests: int = UNIFORM_MAX_REQUESTS,
+        max_output_tokens_cap: int = UNIFORM_MAX_OUTPUT_TOKENS,
+        timeout_s: int = PROXY_UPSTREAM_SOCKET_TIMEOUT_S,
+        disable_thinking: bool = True,
+        openai_upstream: str | None = None,
+        anthropic_upstream: str | None = None,
+    ) -> None:
+        default_oai, default_ant = _load_bailian_upstreams()
+        eff_oai = openai_upstream if openai_upstream is not None else default_oai
+        eff_ant = anthropic_upstream if anthropic_upstream is not None else default_ant
+        if "api.deepseek.com" in eff_oai.lower() or "api.deepseek.com" in eff_ant.lower():
+            raise RuntimeError("DeepSeek direct endpoint is strictly forbidden.")
+        self.api_key = api_key
+        self.model = model
+        self.cell_id = cell_id
+        self.log_dir = log_dir
+        self.global_ledger = global_ledger
+        self.cell_cap_rmb = float(cell_cap_rmb if cell_cap_rmb is not None else default_cell_cap_rmb_for_model(model))
+        self._max_requests = int(max_requests)
+        self.max_output_tokens_cap = int(max_output_tokens_cap)
+        self.timeout_s = int(timeout_s)
+        self.disable_thinking = bool(disable_thinking)
+        self.openai_upstream = eff_oai.rstrip("/")
+        self.anthropic_upstream = eff_ant.rstrip("/")
+
+        self.requests_log = log_dir / "proxy_requests.jsonl"
+        self.responses_log = log_dir / "proxy_responses.jsonl"
+        self._lock = threading.Lock()
+        self._handler_cv = threading.Condition(self._lock)
+        self._active_handlers = 0
+        self._seq = 0
+        self.forwarded_requests = 0
+        self.refused_requests = 0
+        self.refusal_reasons: list[str] = []
+        self.refusal_codes: list[str] = []
+        self.provider_billing_402_count = 0
+        self.unresolved_usage_retained_count = 0
+        self.settlement_overrun_rmb = 0.0
+        self.inflight_reserved_rmb = 0.0
+        self.cell_spent_rmb = 0.0
+        self.uncached_in_tokens = 0
+        self.cached_in_tokens = 0
+        self.out_tokens = 0
+        self.observed_tool_names: list[str] = []
+        self.invoked_tool_names: list[str] = []
+        self._server: ThreadingHTTPServer | None = None
+        self._thread: threading.Thread | None = None
+        self._closed = False
+        self.base_url = ""
+        self.openai_base_url = ""
+
+    @property
+    def max_requests(self) -> int:
+        return self._max_requests
+
+    def compute_worst_case_reservation(self, req_bytes_len: int, eff_max_out: int) -> tuple[int, float]:
+        worst_in = max(64, int(math.ceil(max(1, req_bytes_len) * 1.15)))
+        worst_rmb = _rmb_cost_for_tokens(self.model, worst_in, 0, max(1, eff_max_out))
+        return worst_in, worst_rmb
+
+    def __enter__(self) -> "BailianRmbMeteringProxy":
+        proxy = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args: Any) -> None:
+                pass
+
+            def _send_json(self, code: int, obj: dict[str, Any]) -> None:
+                raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+                try:
+                    self.send_response(code)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(raw)
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
+
+            def do_GET(self) -> None:
+                p = urllib.parse.urlsplit(self.path).path
+                if p.endswith("/models"):
+                    self._send_json(200, {"object": "list", "data": [{"id": proxy.model, "object": "model"}]})
+                    return
+                self._send_json(200, {"status": "ok"})
+
+            def do_POST(self) -> None:
+                with proxy._lock:
+                    proxy._active_handlers += 1
+                try:
+                    self._handle_post_inner()
+                finally:
+                    with proxy._handler_cv:
+                        proxy._active_handlers = max(0, proxy._active_handlers - 1)
+                        if proxy._active_handlers == 0:
+                            proxy._handler_cv.notify_all()
+
+            def _handle_post_inner(self) -> None:
+                url_path = urllib.parse.urlsplit(self.path).path
+                raw_len = int(self.headers.get("Content-Length") or 0)
+                if raw_len > 0:
+                    body_bytes = self.rfile.read(raw_len)
+                elif (self.headers.get("Transfer-Encoding") or "").lower() == "chunked":
+                    chunks = []
+                    while True:
+                        line = self.rfile.readline().strip()
+                        if not line:
+                            break
+                        sz = int(line.split(b";")[0], 16)
+                        if sz == 0:
+                            self.rfile.readline()
+                            break
+                        chunks.append(self.rfile.read(sz))
+                        self.rfile.readline()
+                    body_bytes = b"".join(chunks)
+                else:
+                    body_bytes = b""
+
+                if url_path.endswith("/count_tokens"):
+                    self._send_json(200, {"input_tokens": max(1, len(body_bytes) // 3)})
+                    return
+                if "/event_logging" in url_path or "/telemetry" in url_path:
+                    self._send_json(200, {"ok": True})
+                    return
+
+                is_anthropic = url_path.endswith("/messages")
+                is_openai = url_path.endswith("/chat/completions")
+                if not (is_anthropic or is_openai):
+                    self._send_json(404, {"error": {"type": "not_found", "message": f"Unsupported path: {url_path}"}})
+                    return
+
+                try:
+                    payload = json.loads(body_bytes.decode("utf-8"))
+                except Exception:
+                    self._send_json(400, {"error": {"type": "invalid_request_error", "message": "Invalid JSON body"}})
+                    return
+
+                tools = payload.get("tools") or []
+                t_names: list[str] = []
+                for t in tools:
+                    if isinstance(t, dict):
+                        if isinstance(t.get("function"), dict) and t["function"].get("name"):
+                            t_names.append(str(t["function"]["name"]))
+                        elif t.get("name"):
+                            t_names.append(str(t["name"]))
+
+                payload["model"] = proxy.model
+                if proxy.disable_thinking:
+                    payload["thinking"] = {"type": "disabled"}
+                    if is_openai:
+                        payload["enable_thinking"] = False
+                if is_openai:
+                    if payload.get("stream"):
+                        payload["stream_options"] = {"include_usage": True}
+                    cur_max_raw = payload.get("max_completion_tokens") or payload.get("max_tokens")
+                    eff_max_out = min(
+                        proxy.max_output_tokens_cap,
+                        int(cur_max_raw) if cur_max_raw is not None else proxy.max_output_tokens_cap,
+                    )
+                    if "max_completion_tokens" in payload:
+                        payload["max_completion_tokens"] = eff_max_out
+                    else:
+                        payload["max_tokens"] = eff_max_out
+                else:
+                    cur_max = int(payload.get("max_tokens") or 4096)
+                    eff_max_out = min(cur_max, proxy.max_output_tokens_cap)
+                    payload["max_tokens"] = eff_max_out
+                    payload.pop("context_management", None)
+
+                out_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                worst_case_in_tok, worst_case_rmb = proxy.compute_worst_case_reservation(len(out_bytes), eff_max_out)
+
+                refusal_code: str | None = None
+                refusal_reason: str | None = None
+                # Fixed lock order: global_ledger._lock -> proxy._lock (atomic check + reservation, including Request #1!)
+                with proxy.global_ledger._lock:
+                    with proxy._lock:
+                        proxy._seq += 1
+                        seq = proxy._seq
+                        for tn in t_names:
+                            if tn not in proxy.observed_tool_names:
+                                proxy.observed_tool_names.append(tn)
+
+                        if proxy.forwarded_requests >= proxy.max_requests:
+                            refusal_code = "capped_requests"
+                            refusal_reason = (
+                                f"local_request_budget_refused:local_proxy_budget_exceeded:"
+                                f"cell_max_requests_reached({proxy.forwarded_requests}/{proxy.max_requests})"
+                            )
+                        elif proxy.cell_spent_rmb + proxy.inflight_reserved_rmb + worst_case_rmb > proxy.cell_cap_rmb + 1e-9:
+                            refusal_code = "capped_rmb"
+                            refusal_reason = (
+                                f"local_request_budget_refused:local_proxy_budget_exceeded:"
+                                f"cell_rmb_cap_reached(spent={proxy.cell_spent_rmb:.6f},"
+                                f"inflight={proxy.inflight_reserved_rmb:.6f},"
+                                f"reserve={worst_case_rmb:.6f},cap={proxy.cell_cap_rmb:.2f})"
+                            )
+                        elif (
+                            proxy.global_ledger.phase_cap_rmb is not None
+                            and (
+                                proxy.global_ledger._phase_rmb_unlocked()
+                                + proxy.global_ledger.inflight_reserved_rmb
+                                + worst_case_rmb
+                                > proxy.global_ledger.phase_cap_rmb + 1e-9
+                            )
+                        ):
+                            refusal_code = "capped_rmb"
+                            refusal_reason = (
+                                f"local_request_budget_refused:local_proxy_budget_exceeded:"
+                                f"phase_rmb_cap_reached(phase={proxy.global_ledger.phase_name},"
+                                f"spent={proxy.global_ledger._phase_rmb_unlocked():.6f},"
+                                f"inflight={proxy.global_ledger.inflight_reserved_rmb:.6f},"
+                                f"reserve={worst_case_rmb:.6f},cap={proxy.global_ledger.phase_cap_rmb:.2f})"
+                            )
+                        elif (
+                            proxy.global_ledger._total_rmb_unlocked()
+                            + proxy.global_ledger.inflight_reserved_rmb
+                            + worst_case_rmb
+                            > proxy.global_ledger.global_cap_rmb + 1e-9
+                        ):
+                            refusal_code = "capped_rmb"
+                            refusal_reason = (
+                                f"local_request_budget_refused:local_proxy_budget_exceeded:"
+                                f"global_rmb_cap_reached(global={proxy.global_ledger._total_rmb_unlocked():.6f},"
+                                f"inflight={proxy.global_ledger.inflight_reserved_rmb:.6f},"
+                                f"reserve={worst_case_rmb:.6f},cap={proxy.global_ledger.global_cap_rmb:.2f})"
+                            )
+
+                        if refusal_reason is not None and refusal_code is not None:
+                            proxy.refused_requests += 1
+                            proxy.refusal_reasons.append(refusal_reason)
+                            proxy.refusal_codes.append(refusal_code)
+                        else:
+                            proxy.forwarded_requests += 1
+                            proxy.inflight_reserved_rmb = round(proxy.inflight_reserved_rmb + worst_case_rmb, 6)
+                            proxy.global_ledger.inflight_reserved_rmb = round(
+                                proxy.global_ledger.inflight_reserved_rmb + worst_case_rmb, 6
+                            )
+
+                _append_jsonl(
+                    proxy.requests_log,
+                    proxy._lock,
+                    {
+                        "seq": seq,
+                        "time": time.time(),
+                        "protocol": "anthropic" if is_anthropic else "openai",
+                        "model": proxy.model,
+                        "stream": bool(payload.get("stream")),
+                        "tools_count": len(t_names),
+                        "tools": t_names,
+                        "req_bytes": len(out_bytes),
+                        "eff_max_output_tokens": eff_max_out,
+                        "worst_case_reserved_rmb": round(worst_case_rmb, 6) if refusal_reason is None else 0.0,
+                        "refused": refusal_reason,
+                        "refusal_code": refusal_code,
+                    },
+                    secret=proxy.api_key,
+                )
+
+                if refusal_reason is not None:
+                    self._send_json(
+                        402,
+                        {
+                            "type": "error",
+                            "error": {
+                                "type": "local_proxy_budget_exceeded",
+                                "code": refusal_code,
+                                "message": refusal_reason,
+                            },
+                        },
+                    )
+                    return
+
+                # Guaranteed settlement of `worst_case_rmb` reservation in `finally`!
+                status = 502
+                resp_ctype = "application/json"
+                resp_bytes = b""
+                err_msg = ""
+                t0 = time.perf_counter()
+                try:
+                    upstream_url = (
+                        proxy.anthropic_upstream + "/messages"
+                        if is_anthropic
+                        else proxy.openai_upstream + "/chat/completions"
+                    )
+                    if "api.deepseek.com" in upstream_url.lower():
+                        status = 403
+                        err_msg = "DeepSeek direct endpoint forbidden"
+                        self._send_json(403, {"error": {"message": err_msg}})
+                        return
+
+                    headers = {"Content-Type": "application/json", "Accept": self.headers.get("Accept") or "*/*"}
+                    if is_anthropic:
+                        headers["x-api-key"] = proxy.api_key
+                        headers["anthropic-version"] = self.headers.get("anthropic-version") or "2023-06-01"
+                    else:
+                        headers["Authorization"] = f"Bearer {proxy.api_key}"
+
+                    req = urllib.request.Request(upstream_url, data=out_bytes, method="POST", headers=headers)
+                    try:
+                        with urllib.request.urlopen(req, timeout=proxy.timeout_s) as resp:
+                            status = int(resp.status)
+                            resp_ctype = resp.headers.get("Content-Type") or "application/json"
+                            is_sse = "text/event-stream" in resp_ctype.lower() or bool(payload.get("stream"))
+                            if is_sse:
+                                try:
+                                    self.send_response(status)
+                                    self.send_header("Content-Type", resp_ctype)
+                                    self.send_header("Cache-Control", "no-cache")
+                                    self.send_header("Connection", "close")
+                                    self.end_headers()
+                                except (BrokenPipeError, ConnectionResetError, OSError):
+                                    pass
+                                buf = bytearray()
+                                while True:
+                                    chunk = resp.read(4096)
+                                    if not chunk:
+                                        break
+                                    buf.extend(chunk)
+                                    try:
+                                        self.wfile.write(chunk)
+                                        self.wfile.flush()
+                                    except (BrokenPipeError, ConnectionResetError, OSError):
+                                        # Keep draining upstream stream so authoritative usage trailer is captured if sent!
+                                        continue
+                                resp_bytes = bytes(buf)
+                            else:
+                                resp_bytes = resp.read()
+                                try:
+                                    self.send_response(status)
+                                    self.send_header("Content-Type", resp_ctype)
+                                    self.send_header("Content-Length", str(len(resp_bytes)))
+                                    self.send_header("Connection", "close")
+                                    self.end_headers()
+                                    self.wfile.write(resp_bytes)
+                                except (BrokenPipeError, ConnectionResetError, OSError):
+                                    pass
+                    except urllib.error.HTTPError as exc:
+                        status = int(exc.code)
+                        resp_bytes = exc.read()
+                        err_msg = resp_bytes[:400].decode("utf-8", errors="replace")
+                        if status == 402:
+                            err_msg = f"provider_billing_402: HTTP 402 {err_msg}"
+                        try:
+                            self.send_response(status)
+                            self.send_header("Content-Type", exc.headers.get("Content-Type") or "application/json")
+                            self.send_header("Content-Length", str(len(resp_bytes)))
+                            self.send_header("Connection", "close")
+                            self.end_headers()
+                            self.wfile.write(resp_bytes)
+                        except (BrokenPipeError, ConnectionResetError, OSError):
+                            pass
+                    except Exception as exc:
+                        err_msg = f"{type(exc).__name__}: {exc}"
+                        self._send_json(502, {"type": "error", "error": {"type": "upstream_error", "message": err_msg}})
+                finally:
+                    is_sse = "text/event-stream" in resp_ctype.lower() or bool(payload.get("stream"))
+                    parsed_usage = (
+                        _parse_anthropic_usage_from_body(resp_bytes, is_sse)
+                        if is_anthropic
+                        else _parse_openai_usage_from_body(resp_bytes, is_sse)
+                    )
+                    usage_unresolved_retained = False
+                    if parsed_usage is not None:
+                        settled_usage = parsed_usage
+                        settled_rmb = _rmb_cost_for_tokens(
+                            proxy.model,
+                            settled_usage["uncached_in"],
+                            settled_usage["cached_in"],
+                            settled_usage["out"],
+                        )
+                    elif status in (400, 401, 402, 403, 404, 422):
+                        # Upstream pre-execution HTTP 4xx rejection (0 completion tokens generated)
+                        settled_usage = {"uncached_in": 0, "cached_in": 0, "out": 0}
+                        settled_rmb = 0.0
+                    else:
+                        # U7 Mandatory Conservative Accounting:
+                        # Any forwarded request lacking authoritative provider usage (HTTP 200 without usage,
+                        # truncated stream, upstream 5xx/429, or socket timeout) retains 100% of worst_case_rmb!
+                        usage_unresolved_retained = True
+                        settled_usage = {
+                            "uncached_in": worst_case_in_tok,
+                            "cached_in": 0,
+                            "out": eff_max_out,
+                        }
+                        settled_rmb = worst_case_rmb
+
+                    overrun_rmb = max(0.0, settled_rmb - worst_case_rmb)
+                    resp_txt_preview = resp_bytes.decode("utf-8", errors="replace")
+                    matched_tools = [
+                        m.group(1) for m in re.finditer(r'"name"\s*:\s*"([A-Za-z0-9_\-]+)"', resp_txt_preview)
+                    ]
+
+                    with proxy.global_ledger._lock:
+                        with proxy._lock:
+                            proxy.inflight_reserved_rmb = max(
+                                0.0, round(proxy.inflight_reserved_rmb - worst_case_rmb, 6)
+                            )
+                            proxy.global_ledger.inflight_reserved_rmb = max(
+                                0.0, round(proxy.global_ledger.inflight_reserved_rmb - worst_case_rmb, 6)
+                            )
+                            if status == 402:
+                                proxy.provider_billing_402_count += 1
+                            if usage_unresolved_retained:
+                                proxy.unresolved_usage_retained_count += 1
+                            if overrun_rmb > 0.0:
+                                proxy.settlement_overrun_rmb = round(proxy.settlement_overrun_rmb + overrun_rmb, 6)
+                            for tn in matched_tools:
+                                if tn in proxy.observed_tool_names:
+                                    proxy.invoked_tool_names.append(tn)
+
+                            proxy.uncached_in_tokens += int(settled_usage["uncached_in"])
+                            proxy.cached_in_tokens += int(settled_usage["cached_in"])
+                            proxy.out_tokens += int(settled_usage["out"])
+                            proxy.cell_spent_rmb = round(proxy.cell_spent_rmb + settled_rmb, 6)
+                            if settled_rmb > 0.0 or status == 200 or usage_unresolved_retained:
+                                proxy.global_ledger._record_spend_unlocked(
+                                    proxy.cell_id,
+                                    proxy.model,
+                                    int(settled_usage["uncached_in"]),
+                                    int(settled_usage["cached_in"]),
+                                    int(settled_usage["out"]),
+                                    settled_rmb,
+                                    usage_unresolved=usage_unresolved_retained,
+                                    settlement_overrun_rmb=overrun_rmb,
+                                )
+                            cell_cum = proxy.cell_spent_rmb
+                            glob_cum = proxy.global_ledger._total_rmb_unlocked()
+
+                    _append_jsonl(
+                        proxy.responses_log,
+                        proxy._lock,
+                        {
+                            "seq": seq,
+                            "status": status,
+                            "elapsed_s": round(time.perf_counter() - t0, 3),
+                            "usage": settled_usage,
+                            "usage_unresolved_retained_liability": usage_unresolved_retained,
+                            "worst_case_reserved_rmb": round(worst_case_rmb, 6),
+                            "settlement_overrun_rmb": round(overrun_rmb, 6),
+                            "rmb": round(settled_rmb, 6),
+                            "cell_rmb_cum": cell_cum,
+                            "global_rmb_cum": glob_cum,
+                            "provider_billing_402": status == 402,
+                            "error": err_msg[:300] if err_msg else "",
+                        },
+                        secret=proxy.api_key,
+                    )
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._server.daemon_threads = True
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+        port = self._server.server_port
+        self.base_url = f"http://127.0.0.1:{port}"
+        self.openai_base_url = f"http://127.0.0.1:{port}/v1"
+        return self
+
+    def close_and_drain(self, drain_timeout_s: float = 15.0) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
+        if self._thread is not None:
+            self._thread.join(timeout=5.0)
+        deadline = time.monotonic() + max(0.5, drain_timeout_s)
+        with self._handler_cv:
+            while self._active_handlers > 0:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    break
+                self._handler_cv.wait(timeout=rem)
+
+    def __exit__(self, *args: Any) -> None:
+        self.close_and_drain()
+
+    def summary(self) -> dict[str, Any]:
+        with self._lock:
+            active = self._active_handlers
+            inflight = self.inflight_reserved_rmb
+            return {
+                "model": self.model,
+                "max_requests_cap": self.max_requests,
+                "cell_cap_rmb": self.cell_cap_rmb,
+                "max_output_tokens_cap": self.max_output_tokens_cap,
+                "forwarded_requests": self.forwarded_requests,
+                "refused_requests": self.refused_requests,
+                "refusal_codes": list(self.refusal_codes),
+                "refusal_reasons": list(self.refusal_reasons),
+                "provider_billing_402_count": self.provider_billing_402_count,
+                "unresolved_usage_retained_count": self.unresolved_usage_retained_count,
+                "settlement_overrun_rmb": round(self.settlement_overrun_rmb, 6),
+                "active_handlers_at_summary": active,
+                "inflight_reserved_rmb_at_summary": round(inflight, 6),
+                "uncached_in_tokens": self.uncached_in_tokens,
+                "cached_in_tokens": self.cached_in_tokens,
+                "total_in_tokens": self.uncached_in_tokens + self.cached_in_tokens,
+                "out_tokens": self.out_tokens,
+                "cell_rmb": round(self.cell_spent_rmb, 6),
+                "global_rmb_after": round(self.global_ledger.total_rmb(), 6),
+                "observed_tool_names": list(self.observed_tool_names),
+                "invoked_tool_counts": {
+                    k: self.invoked_tool_names.count(k) for k in sorted(set(self.invoked_tool_names))
+                },
+            }
+
+
+# ---------------------------------------------------------------------------
+# Arm Configurations, Orthogonality Verifier & Read-Only v4.2 Worktree Manager
+# ---------------------------------------------------------------------------
+
+
+def build_pipeline_config_for_arm(arm: str) -> AuditPipelineConfig:
+    if arm == "v50_full":
+        return AuditPipelineConfig.v5_default()
+    if arm == "v42_full":
+        return AuditPipelineConfig.v4_default()
+    if arm == "v50_ablation_no_gapverify_reach":
+        return AuditPipelineConfig.v5_ablation_no_gapverify_reach()
+    if arm == "v50_ablation_unsym_stage2":
+        return AuditPipelineConfig.v5_ablation_unsym_stage2()
+    raise ValueError(f"Not an internal pipeline arm: {arm}")
+
+
+def get_arm_config(arm: str) -> dict[str, Any]:
+    """Return canonical v5.0 experimental arm dictionary + verifiable `arm_config_sha256`."""
+    if arm in INTERNAL_PIPELINE_ARMS:
+        pcfg = build_pipeline_config_for_arm(arm)
+        is_v42 = arm == "v42_full"
+        cfg: dict[str, Any] = {
+            "arm": arm,
+            "codebase_origin": (
+                f"readonly_git_worktree@{FROZEN_V42_GIT_COMMIT}" if is_v42 else "v50_prospective_frozen_branch"
+            ),
+            "pipeline_config": dataclasses.asdict(pcfg),
+            "pipeline_config_sha256": pcfg.config_sha256(),
+            "stage1_passes": 1,
+            "stage1_temperature": 0.0,
+            "stage1_max_completion_tokens": UNIFORM_MAX_OUTPUT_TOKENS,
+            "stage2_k_votes": 3,
+            "stage2_temperature": 0.35,
+            "stage2_batch_size": 1,
+            "stage2_max_completion_tokens": INTERNAL_STAGE2_MAX_COMPLETION_TOKENS,
+            "use_plugins": True,
+            "include_builtin_s2s3": True,
+            "candidate_pool_truncation": None,
+            "max_requests": UNIFORM_MAX_REQUESTS,
+            "cell_wall_timeout_s": UNIFORM_CELL_WALL_TIMEOUT_S,
+            "max_output_tokens_cap": UNIFORM_MAX_OUTPUT_TOKENS,
+            "disable_thinking": True,
+        }
+    elif arm == "opencode_native":
+        cfg = {
+            "arm": arm,
+            "cli_binary": "opencode",
+            "cli_version": "1.14.48",
+            "cli_flags": ["run", "--pure", "--dir", "<sandbox>", "--agent", "audit", "--format", "json"],
+            "permissions": {"*": "deny", "read": "allow", "grep": "allow", "glob": "allow", "list": "allow"},
+            "mcp_enabled": False,
+            "max_requests": UNIFORM_MAX_REQUESTS,
+            "cell_wall_timeout_s": UNIFORM_CELL_WALL_TIMEOUT_S,
+            "max_output_tokens_cap": UNIFORM_MAX_OUTPUT_TOKENS,
+            "output_language": "zh-CN",
+            "disable_thinking": True,
+        }
+    elif arm == "opencode_mcp_nav8":
+        cfg = {
+            "arm": arm,
+            "cli_binary": "opencode",
+            "cli_version": "1.14.48",
+            "cli_flags": ["run", "--pure", "--dir", "<sandbox>", "--agent", "audit", "--format", "json"],
+            "permissions": {
+                "*": "deny",
+                "read": "allow",
+                "grep": "allow",
+                "glob": "allow",
+                "list": "allow",
+                "os-kernel-tools_*": "allow",
+            },
+            "mcp_enabled": True,
+            "mcp_server": "oskernel_agent.cli.mcp_server",
+            "mcp_max_steps": 20,
+            "mcp_env": {"OSKERNEL_MCP_NAVIGATION_ONLY": "1"},
+            "mcp_nav8_tools": [
+                "read_file",
+                "search_code",
+                "find_symbol_definition",
+                "find_symbol_references",
+                "find_entry_symbol",
+                "expand_callees",
+                "get_subsystem_call_chain",
+                "analyze_subtree",
+            ],
+            "max_requests": UNIFORM_MAX_REQUESTS,
+            "cell_wall_timeout_s": UNIFORM_CELL_WALL_TIMEOUT_S,
+            "max_output_tokens_cap": UNIFORM_MAX_OUTPUT_TOKENS,
+            "output_language": "zh-CN",
+            "disable_thinking": True,
+        }
+    elif arm == "claudecode_native":
+        cfg = {
+            "arm": arm,
+            "cli_binary": "claude",
+            "cli_version": "2.1.337",
+            "cli_flags": [
+                "--safe-mode",
+                "--restricted",
+                "--strict-mcp-config",
+                "--tools",
+                "Read,Grep,Glob",
+                "--allowedTools",
+                "Read,Grep,Glob",
+                "--disallowedTools",
+                "Bash,Edit,Write,WebFetch,WebSearch,NotebookEdit",
+                "--permission-mode",
+                "dontAsk",
+                "--no-session-persistence",
+                "--output-format",
+                "json",
+            ],
+            "bare_flag_forbidden": True,
+            "protocol": "anthropic_messages",
+            "max_requests": UNIFORM_MAX_REQUESTS,
+            "cell_wall_timeout_s": UNIFORM_CELL_WALL_TIMEOUT_S,
+            "max_output_tokens_cap": UNIFORM_MAX_OUTPUT_TOKENS,
+            "output_language": "zh-CN",
+            "disable_thinking": True,
+        }
+    elif arm == "static_baselines":
+        cfg = {
+            "arm": arm,
+            "c_analyzer": "gcc -c -o /dev/null -fanalyzer -Wall -Wextra -fdiagnostics-format=sarif-stderr",
+            "syntax_only_forbidden": True,
+            "rust_analyzer": "cargo clippy --offline --message-format=json",
+            "repoaudit_status": REPOAUDIT_STATUS["status"],
+            "api_cost_rmb": 0.0,
+        }
+    else:
+        raise ValueError(f"Unknown arm: {arm}")
+
+    sha = _canonical_json_sha256(cfg)
+    return {**cfg, "arm_config_sha256": sha}
+
+
+def verify_arm_treatment_orthogonality() -> dict[str, Any]:
+    """Deterministically verify unique `arm_config_sha256`, equal 64-req envelope, and unconfounded RQ3-A/RQ3-B diffs."""
+    arm_configs = {a: get_arm_config(a) for a in ALL_ARMS}
+    hashes = {a: c["arm_config_sha256"] for a, c in arm_configs.items()}
+    if len(set(hashes.values())) != len(ALL_ARMS):
+        raise AssertionError(f"Duplicate arm_config_sha256 detected: {hashes}")
+
+    for dyn_arm in ALL_DYNAMIC_ARMS:
+        dc = arm_configs[dyn_arm]
+        if dc.get("max_requests") != UNIFORM_MAX_REQUESTS:
+            raise AssertionError(f"{dyn_arm} max_requests={dc.get('max_requests')} != {UNIFORM_MAX_REQUESTS}")
+        if dc.get("cell_wall_timeout_s") != UNIFORM_CELL_WALL_TIMEOUT_S:
+            raise AssertionError(f"{dyn_arm} cell_wall_timeout_s != {UNIFORM_CELL_WALL_TIMEOUT_S}")
+        if dc.get("max_output_tokens_cap") != UNIFORM_MAX_OUTPUT_TOKENS:
+            raise AssertionError(f"{dyn_arm} max_output_tokens_cap != {UNIFORM_MAX_OUTPUT_TOKENS}")
+        if dc.get("disable_thinking") is not True:
+            raise AssertionError(f"{dyn_arm} disable_thinking must be True")
+
+    c_full = build_pipeline_config_for_arm("v50_full")
+    c_rq3a = build_pipeline_config_for_arm("v50_ablation_no_gapverify_reach")
+    c_rq3b = build_pipeline_config_for_arm("v50_ablation_unsym_stage2")
+
+    diff_rq3a = semantic_pipeline_config_diff(c_full, c_rq3a)
+    expected_rq3a_keys = {
+        "enable_dual_window_slicing",
+        "enable_reachability_census",
+        "enable_symbol_rescue",
+        "gapverify_extra_lines",
+        "slicing_mode",
+    }
+    if set(diff_rq3a.keys()) != expected_rq3a_keys:
+        raise AssertionError(f"RQ3-A semantic config diff mismatch: got {set(diff_rq3a.keys())} != {expected_rq3a_keys}")
+
+    diff_rq3b = semantic_pipeline_config_diff(c_full, c_rq3b)
+    expected_rq3b_keys = {
+        "msprt_min_refute_votes",
+        "msprt_single_pass_prior",
+        "stage2_clean_retry",
+        "stage2_comment_gate_and_calibration",
+        "stage2_schema_mode",
+    }
+    if set(diff_rq3b.keys()) != expected_rq3b_keys:
+        raise AssertionError(f"RQ3-B semantic config diff mismatch: got {set(diff_rq3b.keys())} != {expected_rq3b_keys}")
+
+    # Preserve historical v4.0 pipeline config hash invariant on v42_full
+    v42_pcfg = build_pipeline_config_for_arm("v42_full")
+    if v42_pcfg.config_sha256() != "a82f2b4eeb784e555b5142271a427bfa87ff96453503e136556f47e2f709b9e7":
+        raise AssertionError(f"Historical v4.0 pipeline_config_sha256 drifted: {v42_pcfg.config_sha256()}")
+
+    return {
+        "arm_config_sha256_table": hashes,
+        "uniform_envelope": {
+            "max_requests": UNIFORM_MAX_REQUESTS,
+            "cell_wall_timeout_s": UNIFORM_CELL_WALL_TIMEOUT_S,
+            "max_output_tokens_cap": UNIFORM_MAX_OUTPUT_TOKENS,
+            "flash_cell_cap_rmb": FLASH_CELL_CAP_RMB,
+            "flagship_cell_cap_rmb": FLAGSHIP_CELL_CAP_RMB,
+            "disable_thinking": True,
+        },
+        "rq3a_pillar_b_diff": {k: list(v) for k, v in diff_rq3a.items()},
+        "rq3b_pillar_c_diff": {k: list(v) for k, v in diff_rq3b.items()},
+    }
+
+
+def ensure_readonly_v42_worktree(worktree_dir: Path = DEFAULT_V42_WORKTREE_DIR) -> Path:
+    """Mount and verify a clean read-only git worktree @ `7493d7f7e66b324ec30662dfa536d042f20fd5c5`."""
+    wt = worktree_dir.resolve()
+    need_create = not (wt / "src" / "oskernel_agent").is_dir()
+    if not need_create:
+        chk = subprocess.run(
+            ["git", "-C", str(wt), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if chk.returncode != 0 or chk.stdout.strip() != FROZEN_V42_GIT_COMMIT:
+            need_create = True
+
+    if need_create:
+        if wt.exists():
+            # Restore write perms before removal if an incomplete directory exists
+            for p in wt.rglob("*"):
+                with contextlib.suppress(OSError):
+                    p.chmod(0o700 if p.is_dir() else 0o600)
+            shutil.rmtree(wt, ignore_errors=True)
+        subprocess.run(["git", "-C", str(AGENT_DIR), "worktree", "prune"], check=False, capture_output=True)
+        wt.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            ["git", "-C", str(AGENT_DIR), "worktree", "add", "--detach", str(wt), FROZEN_V42_GIT_COMMIT],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+    head = subprocess.run(
+        ["git", "-C", str(wt), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    if head != FROZEN_V42_GIT_COMMIT:
+        raise RuntimeError(f"v42 worktree HEAD mismatch: {head} != {FROZEN_V42_GIT_COMMIT}")
+    status_out = subprocess.run(
+        ["git", "-C", str(wt), "status", "--porcelain"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    if status_out:
+        # Restore write bits if a prior chmod altered +x filemode, reset cleanly to HEAD, and re-verify
+        wt_src_fix = wt / "src"
+        for p in wt_src_fix.rglob("*"):
+            with contextlib.suppress(OSError):
+                p.chmod(p.stat().st_mode | 0o200)
+        with contextlib.suppress(OSError):
+            wt_src_fix.chmod(wt_src_fix.stat().st_mode | 0o200)
+        subprocess.run(["git", "-C", str(wt), "checkout", "--", "."], check=True, capture_output=True)
+        status_out = subprocess.run(
+            ["git", "-C", str(wt), "status", "--porcelain"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        if status_out:
+            raise RuntimeError(f"v42 worktree is dirty: {status_out}")
+
+    # Enforce read-only permissions on `src/` by stripping ONLY write bits (`~0o222`),
+    # preserving git-tracked executable bits (`+x`) so `git status --porcelain` stays 100% clean!
+    wt_src = wt / "src"
+    for p in sorted(wt_src.rglob("*"), reverse=True):
+        with contextlib.suppress(OSError):
+            p.chmod(p.stat().st_mode & ~0o222)
+    with contextlib.suppress(OSError):
+        wt_src.chmod(wt_src.stat().st_mode & ~0o222)
+    return wt
+
+
+def counterbalanced_arms_for_snapshot(arms: list[str], snapshot_index: int) -> list[str]:
+    """Deterministically rotate dynamic arm order across snapshots to prevent ordering bias."""
+    if len(arms) <= 1:
+        return list(arms)
+    offset = int(snapshot_index) % len(arms)
+    return list(arms[offset:]) + list(arms[:offset])
+
+
+# ---------------------------------------------------------------------------
+# Snapshot Registry Loader (`dev20` vs Post-Freeze `fresh_holdout_v5`) & Sandbox Isolation
+# ---------------------------------------------------------------------------
+
+
+def load_tier_registry(out_root: Path, tier: str) -> dict[str, Any]:
+    """Load snapshot specs, patches, and duplicate-prune rules for `dev20` or `fresh_holdout_v5`."""
+    if tier == "dev20":
+        pub_path = HISTORICAL_DEV20_ROOT / "sealed_manifests" / "public_snapshots_manifest.json"
+        expected_hashes: dict[str, dict[str, str]] = {}
+        if pub_path.exists():
+            pub = json.loads(pub_path.read_text(encoding="utf-8"))
+            for sid, info in (pub.get("snapshots") or {}).items():
+                expected_hashes[sid] = dict(info["manifest_sha256"])
+        return {
+            "tier": "dev20",
+            "specs": dict(legacy_v42.SNAPSHOT_SPECS),
+            "patches": {
+                sid: [list(h) for h in hunks] for sid, hunks in legacy_v42.SNAPSHOT_PATCHES.items()
+            },
+            "prune_paths": {
+                sid: list(paths) for sid, paths in legacy_v42.SNAPSHOT_SANDBOX_PRUNE_PATHS.items()
+            },
+            "auto_prune_duplicate_basenames": False,
+            "expected_manifest_sha256": expected_hashes,
+        }
+
+    if tier == "fresh_holdout_v5":
+        sealed_dir = out_root / "sealed_manifests"
+        specs_path = sealed_dir / "fresh_holdout_v5_specs.json"
+        master_path = sealed_dir / "fresh_holdout_v5_master_seal.json"
+        freeze_path = out_root / "v50_code_freeze_seal.json"
+        if not freeze_path.exists():
+            raise RuntimeError(
+                f"Temporal gate violation: v50_code_freeze_seal.json missing at {freeze_path}"
+            )
+        if not specs_path.exists() or not master_path.exists():
+            raise RuntimeError(
+                f"Fresh-Holdout-v5 manifests not yet sealed in {sealed_dir}; complete Phase 2 sealing after Phase 1 freeze."
+            )
+        freeze_sha = _sha256_file(freeze_path)
+        freeze_doc = json.loads(freeze_path.read_text(encoding="utf-8"))
+        master_doc = json.loads(master_path.read_text(encoding="utf-8"))
+        if master_doc.get("v50_code_freeze_seal_sha256") != freeze_sha:
+            raise RuntimeError(
+                "Temporal provenance mismatch: fresh_holdout_v5_master_seal.json does not embed current v50_code_freeze_seal_sha256!"
+            )
+        if float(master_doc.get("sealed_at_epoch") or 0.0) <= float(freeze_doc.get("frozen_at_epoch") or 0.0):
+            raise RuntimeError(
+                "Temporal ordering violation: fresh_holdout_v5_master_seal.json timestamp must be strictly after v50_code_freeze_seal.json!"
+            )
+        raw_specs = json.loads(specs_path.read_text(encoding="utf-8"))
+        expected_specs_sha = (master_doc.get("manifest_files_sha256") or {}).get("fresh_holdout_v5_specs.json")
+        if expected_specs_sha and _sha256_file(specs_path) != expected_specs_sha:
+            raise RuntimeError("SHA-256 drift detected on fresh_holdout_v5_specs.json!")
+        pub_path = sealed_dir / "public_snapshots_manifest.json"
+        expected_hashes = {}
+        if pub_path.exists():
+            pub = json.loads(pub_path.read_text(encoding="utf-8"))
+            for sid, info in (pub.get("snapshots") or {}).items():
+                expected_hashes[sid] = dict(info["manifest_sha256"])
+        return {
+            "tier": "fresh_holdout_v5",
+            "specs": dict(raw_specs["snapshots"]),
+            "patches": dict(raw_specs.get("patches") or {}),
+            "prune_paths": dict(raw_specs.get("prune_paths") or {}),
+            "auto_prune_duplicate_basenames": True,
+            "expected_manifest_sha256": expected_hashes,
+        }
+
+    raise ValueError(f"Unsupported tier: {tier!r}")
+
+
+_GENERIC_NON_PRUNABLE_BASENAMES = frozenset({"mod.rs", "lib.rs", "main.rs"})
+
+
+def _apply_patches_and_prune_sandbox(
+    snapshot_id: str,
+    sandbox: Path,
+    *,
+    spec: dict[str, Any],
+    patches: list[list[str] | tuple[str, str, str]],
+    explicit_prune_paths: list[str],
+    auto_prune_duplicate_basenames: bool,
+) -> dict[str, Any]:
+    """Apply deterministic patches (checking zero hint tokens) and strip cross-port duplicate copies."""
+    applied: list[dict[str, Any]] = []
+    for rel, old, new in patches:
+        fp = sandbox / rel
+        if not fp.exists():
+            raise FileNotFoundError(f"Patch target missing in sandbox: {fp}")
+        txt = fp.read_text(encoding="utf-8")
+        cnt = txt.count(old)
+        if cnt != 1:
+            raise AssertionError(
+                f"Expected exact single match for patch on {snapshot_id}:{rel}, found {cnt}"
+            )
+        old_lines = set(old.splitlines())
+        for ln in new.splitlines():
+            if ln in old_lines:
+                continue
+            upper = ln.upper()
+            for tok in FORBIDDEN_HINT_TOKENS:
+                if re.search(rf"\b{re.escape(tok)}\b", upper):
+                    raise AssertionError(
+                        f"Forbidden hint token `{tok}` detected in patch for {snapshot_id}:{rel}: {ln!r}"
+                    )
+        fp.write_text(txt.replace(old, new, 1), encoding="utf-8")
+        applied.append({"file": rel, "old_len": len(old), "new_len": len(new)})
+
+    pruned: list[str] = []
+    for rel in explicit_prune_paths:
+        fp = sandbox / rel
+        if not fp.exists():
+            raise FileNotFoundError(f"Expected duplicate copy to prune is missing for {snapshot_id}: {rel}")
+        fp.unlink()
+        pruned.append(rel)
+
+    if auto_prune_duplicate_basenames:
+        manifest_set = {str(m).replace("\\", "/").lstrip("./") for m in spec["manifest"]}
+        target_basenames = {
+            Path(m).name for m in manifest_set if Path(m).name not in _GENERIC_NON_PRUNABLE_BASENAMES
+        }
+        if target_basenames:
+            for cand_fp in sorted(sandbox.rglob("*")):
+                if not cand_fp.is_file():
+                    continue
+                rel_cand = cand_fp.relative_to(sandbox).as_posix()
+                if rel_cand in manifest_set or rel_cand.startswith("vendor/"):
+                    continue
+                if cand_fp.name in target_basenames:
+                    cand_fp.unlink()
+                    pruned.append(rel_cand)
+
+    return {"applied_patches": applied, "pruned_duplicates": pruned}
+
+
+@contextlib.contextmanager
+def isolated_snapshot_sandbox(
+    snapshot_id: str,
+    *,
+    registry: dict[str, Any],
+    tmp_base: Path | None = None,
+) -> Iterator[tuple[Path, dict[str, str], dict[str, Any]]]:
+    """Materialize one anonymous snapshot in `/tmp/`, strip duplicate mirrors, verify SHA-256 pre/post, and wipe."""
+    spec = registry["specs"][snapshot_id]
+    src_kernel = KERNELS_ROOT / spec["source_kernel"]
+    if not src_kernel.exists():
+        raise FileNotFoundError(f"Frozen source kernel missing: {src_kernel}")
+
+    iso_parent = Path(
+        tempfile.mkdtemp(
+            prefix=f"oskernel_v50_iso_{os.getpid()}_{secrets.token_hex(4)}_",
+            dir=str(tmp_base) if tmp_base is not None else "/tmp",
+        )
+    )
+    sandbox = iso_parent / spec["sandbox_name"]
+    try:
+        legacy_v42._copy_kernel_clean(src_kernel, sandbox)
+        mat_meta = _apply_patches_and_prune_sandbox(
+            snapshot_id,
+            sandbox,
+            spec=spec,
+            patches=registry["patches"].get(snapshot_id, []),
+            explicit_prune_paths=registry["prune_paths"].get(snapshot_id, []),
+            auto_prune_duplicate_basenames=bool(registry.get("auto_prune_duplicate_basenames", False)),
+        )
+
+        subdirs = list(iso_parent.iterdir())
+        assert len(subdirs) == 1 and subdirs[0] == sandbox, f"Isolation breach in {iso_parent}: {subdirs}"
+        assert not (sandbox / ".git").exists(), f".git leaked into {sandbox}"
+        assert not any(sandbox.glob("*.pdf")), f"PDF leaked into {sandbox}"
+        assert not (sandbox / "seed_manifest.json").exists(), "seed_manifest leaked into sandbox"
+        if spec["source_kernel"] == "mossos":
+            assert (sandbox / "vendor").is_dir(), "mossos/vendor/ must remain intact!"
+
+        pre_hashes = legacy_v42._hash_manifest_files(sandbox, spec["manifest"])
+        expected_sha = (registry.get("expected_manifest_sha256") or {}).get(snapshot_id)
+        if expected_sha is not None and pre_hashes != expected_sha:
+            raise RuntimeError(
+                f"Pre-run manifest SHA-256 mismatch for {snapshot_id}: got {pre_hashes} != expected {expected_sha}"
+            )
+        yield sandbox, pre_hashes, mat_meta
+
+        post_hashes = legacy_v42._hash_manifest_files(sandbox, spec["manifest"])
+        if post_hashes != pre_hashes:
+            raise RuntimeError(
+                f"Post-run manifest mutation detected in read-only sandbox for {snapshot_id}: {post_hashes} != {pre_hashes}"
+            )
+    finally:
+        shutil.rmtree(iso_parent, ignore_errors=True)
+
+
+def _gcc_flags_for_spec(spec: dict[str, Any], sandbox: Path) -> list[str]:
+    if spec.get("gcc_flags"):
+        return [str(f).replace("{sandbox}", str(sandbox)) for f in spec["gcc_flags"]]
+    k = spec["source_kernel"]
+    manifest_join = " ".join(spec.get("manifest") or [])
+    if k == "threadx":
+        if "module_manager" in manifest_join or "common_modules" in manifest_join:
+            return [
+                f"-I{sandbox / 'common/inc'}",
+                f"-I{sandbox / 'common_modules/inc'}",
+                f"-I{sandbox / 'common_modules/module_manager/inc'}",
+                f"-I{sandbox / 'ports/linux/gnu/inc'}",
+                f"-I{sandbox / 'ports_module/cortex_a35_smp/gnu/inc'}",
+            ]
+        return [
+            f"-I{sandbox / 'common/inc'}",
+            f"-I{sandbox / 'ports/linux/gnu/inc'}",
+        ]
+    if k == "contiki_ng":
+        return [
+            "-DCONTIKI=1",
+            "-DCONTIKI_TARGET_NATIVE=1",
+            "-DNETSTACK_CONF_WITH_IPV6=1",
+            "-DROUTING_CONF_RPL_LITE=1",
+            "-DMAC_CONF_WITH_CSMA=1",
+            "-DUIP_CONF_TCP=1",
+            "-DUIP_CONF_TAG_TC_WITH_VARIABLE_RETRANSMISSIONS=1",
+            f"-I{sandbox / 'os'}",
+            f"-I{sandbox / 'os/sys'}",
+            f"-I{sandbox / 'os/lib'}",
+            f"-I{sandbox / 'os/net'}",
+            f"-I{sandbox / 'os/net/ipv6'}",
+            f"-I{sandbox / 'os/net/routing'}",
+            f"-I{sandbox / 'os/net/routing/rpl-lite'}",
+            f"-I{sandbox / 'os/net/mac'}",
+            f"-I{sandbox / 'os/net/mac/csma'}",
+            f"-I{sandbox / 'arch/platform/native'}",
+            f"-I{sandbox / 'arch/cpu/native'}",
+        ]
+    if k == "freertos":
+        flags = [
+            f"-I{sandbox / 'include'}",
+            f"-I{sandbox / 'portable/ThirdParty/GCC/Posix'}",
+            f"-I{sandbox / 'portable/ThirdParty/GCC/Posix/utils'}",
+        ]
+        if "ARMv8M/secure" in manifest_join:
+            flags = [
+                "-DconfigENABLE_MPU=1",
+                "-DconfigENABLE_TRUSTZONE=1",
+                f"-I{sandbox / 'include'}",
+                f"-I{sandbox / 'portable/ARMv8M/secure/context'}",
+                f"-I{sandbox / 'portable/ARMv8M/secure/heap'}",
+                f"-I{sandbox / 'portable/ARMv8M/secure/macros'}",
+            ]
+        return flags
+    if k == "chibios":
+        return [
+            "-DCH_CFG_USE_MESSAGES=TRUE",
+            "-DCH_CFG_USE_MAILBOXES=TRUE",
+            "-DCH_CFG_USE_SEMAPHORES=TRUE",
+            "-DCH_CFG_USE_MUTEXES=TRUE",
+            "-DCH_CFG_USE_CONDVARS=TRUE",
+            "-DCH_CFG_USE_EVENTS=TRUE",
+            "-DCH_CFG_USE_MEMCORE=TRUE",
+            "-DCH_CFG_USE_HEAP=TRUE",
+            "-DCH_CFG_USE_MEMPOOLS=TRUE",
+            "-DCH_CFG_USE_DYNAMIC=TRUE",
+            f"-I{sandbox / 'os/rt/include'}",
+            f"-I{sandbox / 'os/oslib/include'}",
+            f"-I{sandbox / 'os/common/portability/GCC'}",
+            f"-I{sandbox / 'os/common/ports/SIMIA32'}",
+        ]
+    if k == "sc7":
+        return [
+            "-ffreestanding",
+            "-DNUMCPU=1",
+            "-DDEBUG=0",
+            "-DRISCV=1",
+            f"-I{sandbox / 'include'}",
+            f"-I{sandbox / 'include/kernel'}",
+            f"-I{sandbox / 'include/kernel/fs'}",
+            f"-I{sandbox / 'include/hsai'}",
+            f"-I{sandbox / 'include/hal/riscv'}",
+            f"-I{sandbox / 'include/hal/loongarch'}",
+            f"-I{sandbox / 'kernel'}",
+        ]
+    return []
+
+
+# ---------------------------------------------------------------------------
+# Canonical Cell Status Classifiers (U7)
+# ---------------------------------------------------------------------------
+
+
+def classify_internal_cell_status(
+    *,
+    timed_out: bool,
+    worker_rc: int,
+    worker_payload: dict[str, Any] | None,
+    proxy_summary: dict[str, Any],
+) -> str:
+    if timed_out:
+        return "timeout"
+    if int(proxy_summary.get("provider_billing_402_count") or 0) > 0:
+        return "provider_billing_error"
+    ref_codes = list(proxy_summary.get("refusal_codes") or [])
+    if "capped_rmb" in ref_codes:
+        return "capped_rmb"
+    if "capped_requests" in ref_codes or int(proxy_summary.get("refused_requests") or 0) > 0:
+        return "capped_requests"
+    if worker_payload is None or worker_rc != 0:
+        return "cli_error"
+    if bool(worker_payload.get("s1_aborted_on_billing_error")) or bool(worker_payload.get("s2_aborted_on_billing_error")):
+        return "provider_billing_error"
+    if bool(worker_payload.get("s1_aborted_on_dollar_cap")) or bool(worker_payload.get("s2_aborted_on_dollar_cap")):
+        return "capped_rmb"
+    if bool(worker_payload.get("s1_aborted_on_request_budget")) or bool(worker_payload.get("s2_aborted_on_request_budget")):
+        return "capped_requests"
+    planned_shards = int(worker_payload.get("planned_shards") or 0)
+    completed_shards = int(worker_payload.get("completed_shards") or 0)
+    if (not bool(worker_payload.get("s1_all_shards_completed"))) or completed_shards < planned_shards:
+        return "partial_shard_failure"
+    deferred_candidates = int(worker_payload.get("deferred_candidates") or 0)
+    if (
+        (not bool(worker_payload.get("s2_all_batches_completed")))
+        or deferred_candidates > 0
+        or int(worker_payload.get("stage2_incomplete_items_count") or 0) > 0
+    ):
+        return "partial_stage2_failure"
+    return "completed"
+
+
+def classify_cli_cell_status(
+    *,
+    rc: int,
+    timed_out: bool,
+    parsed_ok: bool,
+    proxy_summary: dict[str, Any],
+) -> str:
+    if timed_out:
+        return "timeout"
+    if int(proxy_summary.get("provider_billing_402_count") or 0) > 0:
+        return "provider_billing_error"
+    ref_codes = list(proxy_summary.get("refusal_codes") or [])
+    if "capped_rmb" in ref_codes:
+        return "capped_rmb"
+    if "capped_requests" in ref_codes or int(proxy_summary.get("refused_requests") or 0) > 0:
+        return "capped_requests"
+    if not parsed_ok:
+        return "parse_failed"
+    if rc != 0:
+        return "cli_error"
+    return "completed"
+
+
+# ---------------------------------------------------------------------------
+# Subprocess Worker for Internal Pipeline Arms (`v50_*` & Frozen `v42_full` Worktree)
+# ---------------------------------------------------------------------------
+
+
+def _stage2_corroboration_priority_key(c: dict[str, Any]) -> tuple[int, int, int, int, str]:
+    sk = str(c.get("source_kind") or "")
+    src_rank = 0 if sk == "hybrid_plugin_and_llm" else (1 if bool(c.get("has_plugin_corroboration")) else 2)
+    conf_rank = 0 if str(c.get("harvester_confidence") or "") == "confident" else 1
+    views = int(c.get("stage1_distinct_views_count") or len(c.get("stage1_view_kinds_seen") or []) or 1)
+    hits = int(c.get("stage1_pass_hits") or 1)
+    return (src_rank, conf_rank, -views, -hits, str(c.get("candidate_id") or ""))
+
+
+def _execute_internal_pipeline_worker(job_path: Path) -> int:
+    """Isolated child process executing `(FrozenRepoIndex + Stage-0 + Stage-1 + Stage-1.5 + Stage-2)`.
+
+    Imports `oskernel_agent` strictly from the caller-configured `PYTHONPATH` (either `<AGENT_DIR>/src`
+    for `v50_*` or `<READONLY_V42_WORKTREE>/src` for `v42_full`) and records `oskernel_agent.__file__`.
+    """
+    job = json.loads(job_path.read_text(encoding="utf-8"))
+    expected_src_root = Path(job["expected_src_root"]).resolve()
+
+    import oskernel_agent
+    from oskernel_agent.audit.adjudicator import run_stage2_adjudication
+    from oskernel_agent.audit.free_agent import DollarBudget
+    from oskernel_agent.audit.guides_loader import load_guides
+    from oskernel_agent.audit.harvester import run_stage1_harvest
+    from oskernel_agent.audit.pipeline import AuditPipelineConfig as WorkerPipelineConfig, build_discovery_bundle
+    from oskernel_agent.audit.plugins import default_s1_registry
+    from oskernel_agent.audit.repo_index import FrozenRepoIndex, build_obligation_gap_slice
+    from oskernel_agent.audit.schema import canonical_merge_candidates
+    from oskernel_agent.audit.slicer import build_reserved_quota_slices
+
+    mod_file = Path(oskernel_agent.__file__).resolve()
+    if not mod_file.is_relative_to(expected_src_root):
+        raise RuntimeError(
+            f"Module provenance breach: oskernel_agent loaded from {mod_file}, expected inside {expected_src_root}"
+        )
+
+    arm = str(job["arm"])
+    sandbox = Path(job["sandbox"]).resolve()
+    cell_dir = Path(job["cell_dir"]).resolve()
+    spec = dict(job["spec"])
+    manifest = list(spec["manifest"])
+    model = str(job["model"])
+    openai_base_url = str(job["openai_base_url"])
+    cell_cap_rmb = float(job["cell_cap_rmb"])
+
+    if arm == "v42_full":
+        cfg = WorkerPipelineConfig.v4_default()
+        is_v5_codebase = False
+    elif arm == "v50_full":
+        cfg = WorkerPipelineConfig.v5_default()
+        is_v5_codebase = True
+    elif arm == "v50_ablation_no_gapverify_reach":
+        cfg = WorkerPipelineConfig.v5_ablation_no_gapverify_reach()
+        is_v5_codebase = True
+    elif arm == "v50_ablation_unsym_stage2":
+        cfg = WorkerPipelineConfig.v5_ablation_unsym_stage2()
+        is_v5_codebase = True
+    else:
+        raise ValueError(f"Unsupported internal worker arm: {arm}")
+
+    guides = load_guides()
+    btext = str((guides.get("baseline") or {}).get("text") or "")
+
+    need_repo_idx = (
+        cfg.discovery_mode.startswith("multiview")
+        or cfg.slicing_mode == "gapverify"
+        or cfg.enable_symbol_rescue
+    )
+    repo_idx = FrozenRepoIndex(sandbox) if need_repo_idx else None
+
+    harvest_bundle, repo_idx, _cart = build_discovery_bundle(
+        sandbox,
+        scope_files=manifest,
+        config=cfg,
+        repo_index=repo_idx,
+    )
+    if harvest_bundle.get("multiview_meta"):
+        _write_json(cell_dir / "multiview_units_meta.json", harvest_bundle["multiview_meta"])
+    scope_graph = harvest_bundle["graph"]
+    planned_shards = len(harvest_bundle["shards"])
+
+    # Non-binding generous inner Stage-1/2 RequestBudget & DollarBudget;
+    # authoritative equal-budget enforcement (`64` requests / `cell_cap_rmb`) lives in outer BailianRmbMeteringProxy!
+    non_binding_inner_usd = max(50.0, cell_cap_rmb * 10.0)
+    dollar_fuse = DollarBudget(max_usd=non_binding_inner_usd, model=model)
+
+    s1_kwargs: dict[str, Any] = {
+        "kernel_name": spec["sandbox_name"],
+        "track": spec["track"],
+        "domain_note": spec["domain_note"],
+        "out_dir": cell_dir / "stage1",
+        "upstream": openai_base_url,
+        "api_key": "placeholder",
+        "model": model,
+        "mode": "recall_first_doubt_store",
+        "stage1_passes": 1,
+        "temperature": 0.0,
+        "include_guides": True,
+        "include_s2s3": True,
+        "max_requests": 256,
+        "max_completion_tokens": UNIFORM_MAX_OUTPUT_TOKENS,
+        "extra_body": {"thinking": {"type": "disabled"}},
+        "timeout": 180,
+        "max_workers": 2,
+        "guides": guides,
+        "dollar_budget": dollar_fuse,
+        "repo_index": repo_idx,
+    }
+    if is_v5_codebase:
+        s1_kwargs["clean_truncation_retry"] = True
+
+    s1 = run_stage1_harvest(sandbox, harvest_bundle, **s1_kwargs)
+
+    plug_reg = default_s1_registry(include_builtin_s2s3=True)
+    plug_cands, _plug_counts = plug_reg.run_all(
+        sandbox, scope_graph, scope_files=harvest_bundle["manifest_files"]
+    )
+    merged_all = canonical_merge_candidates(
+        list(s1["candidates"]) + list(plug_cands),
+        graph=scope_graph,
+        total_stage1_passes=1,
+        clustering_mode=cfg.clustering_mode,
+    )
+    _write_json(cell_dir / "stage1_merged_pool_all.json", merged_all)
+
+    defect_pool = [
+        c for c in merged_all if str(c.get("taxonomy_class") or "").upper() in ("S1", "S2", "S3")
+    ]
+    if is_v5_codebase:
+        # Host-only corroboration priority ordering for v5.0 (zero truncation; never exposed in Stage-2 prompts)
+        defect_pool.sort(key=_stage2_corroboration_priority_key)
+    _write_json(cell_dir / "stage1_defect_pool.json", defect_pool)
+    eligible_candidates = len(defect_pool)
+
+    s1_aborted = bool(
+        s1.get("aborted_on_billing_error")
+        or s1.get("aborted_on_dollar_cap")
+        or s1.get("aborted_on_request_budget")
+        or not s1.get("all_shards_completed")
+    )
+
+    retrieval_modes: set[str] = set()
+    census_attached = 0
+    dual_window_count = 0
+
+    if not s1_aborted and eligible_candidates > 0:
+        s2_items: list[dict[str, Any]] = []
+        for idx_i, c in enumerate(defect_pool, start=1):
+            iid = str(c.get("candidate_id") or f"cand-{idx_i:03d}")
+            if cfg.slicing_mode == "gapverify":
+                assert repo_idx is not None
+                gap_kw: dict[str, Any] = {
+                    "scope_graph": scope_graph,
+                    "repo_index": repo_idx,
+                    "baseline_guide_text": btext,
+                    "track": spec["track"],
+                    "base_max_lines": cfg.max_lines_per_slice,
+                    "extra_budget_lines": cfg.gapverify_extra_lines,
+                }
+                if is_v5_codebase:
+                    gap_kw["enable_dual_window_slicing"] = bool(cfg.enable_dual_window_slicing)
+                    gap_kw["enable_reachability_census"] = bool(cfg.enable_reachability_census)
+                sl = build_obligation_gap_slice(sandbox, c, **gap_kw)
+            else:
+                rq_kw: dict[str, Any] = {
+                    "item_id": iid,
+                    "max_lines_per_item": cfg.max_lines_per_slice,
+                }
+                if is_v5_codebase:
+                    rq_kw["enable_dual_window_slicing"] = bool(cfg.enable_dual_window_slicing)
+                sl = build_reserved_quota_slices(sandbox, scope_graph, c, **rq_kw)
+
+            retrieval_modes.add(str(sl.get("retrieval_mode") or "reserved_quota"))
+            if sl.get("whole_repo_census_certificate"):
+                census_attached += 1
+            dual_window_count += len(sl.get("dual_window_truncations") or [])
+            s2_items.append({
+                "item_id": iid,
+                "family": spec["sandbox_name"],
+                "language": spec["language"],
+                "track": spec["track"],
+                "candidate": c,
+                "host_supplied_source_slices": sl,
+            })
+
+        s2_kwargs: dict[str, Any] = {
+            "out_dir": cell_dir / "stage2",
+            "upstream": openai_base_url,
+            "api_key": "placeholder",
+            "model": model,
+            "k_votes": 3,
+            "batch_size": 1,
+            "temperature": 0.35,
+            "include_guides": True,
+            "aggregation_policy": cfg.aggregation_policy,
+            "selective_k2": False,
+            "msprt_early_stop": (cfg.aggregation_policy == "msprt"),
+            "msprt_alpha_fp": cfg.msprt_alpha_fp,
+            "msprt_beta_fn": cfg.msprt_beta_fn,
+            "repo_index_by_family": (
+                {spec["sandbox_name"]: repo_idx} if (cfg.enable_symbol_rescue and repo_idx is not None) else None
+            ),
+            "dollar_budget": dollar_fuse,
+            "max_requests": 256,
+            "max_completion_tokens": INTERNAL_STAGE2_MAX_COMPLETION_TOKENS,
+            "extra_body": {"thinking": {"type": "disabled"}},
+            "timeout": 180,
+            "max_workers": 2,
+            "guides": guides,
+        }
+        if is_v5_codebase:
+            s2_kwargs.update({
+                "msprt_min_refute_votes": cfg.msprt_min_refute_votes,
+                "msprt_single_pass_prior": cfg.msprt_single_pass_prior,
+                "stage2_schema_mode": cfg.stage2_schema_mode,
+                "stage2_clean_retry": cfg.stage2_clean_retry,
+                "stage2_comment_gate_and_calibration": cfg.stage2_comment_gate_and_calibration,
+                "enable_dual_window_slicing": cfg.enable_dual_window_slicing,
+            })
+        s2 = run_stage2_adjudication(s2_items, {spec["sandbox_name"]: sandbox}, **s2_kwargs)
+    else:
+        s2 = {"items": [], "batch_logs": [], "all_batches_completed": not s1_aborted}
+
+    slice_telemetry = {
+        "arm": arm,
+        "slicing_mode": cfg.slicing_mode,
+        "discovery_mode": cfg.discovery_mode,
+        "enable_symbol_rescue": cfg.enable_symbol_rescue,
+        "slicing_retrieval_modes_observed": sorted(retrieval_modes),
+        "census_certificates_attached": census_attached,
+        "dual_window_truncations_count": dual_window_count,
+    }
+    completed_shards = int(s1.get("shards_completed") or 0)
+    s2_summary = legacy_v42.summarize_stage2_outcomes(
+        s2=s2,
+        eligible_candidates=eligible_candidates,
+        s1_aborted=s1_aborted,
+        manifest=manifest,
+    )
+    # Propagate calibrated_class onto confirmed findings if Stage-2 calibrated a defect class
+    cal_by_loc: dict[tuple[str, int], str] = {}
+    for it in s2.get("items") or []:
+        cc = str(it.get("calibrated_class") or "").upper()
+        cand = it.get("candidate") or {}
+        loc = str(cand.get("location") or "")
+        if cc in {"S1", "S2", "S3"} and ":" in loc:
+            f_p = loc.split(":", 1)[0]
+            m_ln = re.search(r":(\d+)", loc)
+            if m_ln:
+                cal_by_loc[(f_p, int(m_ln.group(1)))] = cc
+    for f_row in s2_summary["findings"]:
+        cc = cal_by_loc.get((f_row["file"], int(f_row["start_line"])), "")
+        if cc:
+            f_row["calibrated_class"] = cc
+
+    worker_out = {
+        "resolved_oskernel_agent_file": str(mod_file),
+        "pipeline_config_sha256": cfg.config_sha256(),
+        "exposure_audit": harvest_bundle.get("exposure_audit"),
+        "planned_shards": planned_shards,
+        "completed_shards": completed_shards,
+        "s1_all_shards_completed": bool(s1.get("all_shards_completed")),
+        "s1_aborted_on_billing_error": bool(s1.get("aborted_on_billing_error")),
+        "s1_aborted_on_dollar_cap": bool(s1.get("aborted_on_dollar_cap")),
+        "s1_aborted_on_request_budget": bool(s1.get("aborted_on_request_budget")),
+        "s2_all_batches_completed": bool(s2.get("all_batches_completed")),
+        "s2_aborted_on_billing_error": bool(s2.get("aborted_on_billing_error")),
+        "s2_aborted_on_dollar_cap": bool(s2.get("aborted_on_dollar_cap")),
+        "s2_aborted_on_request_budget": bool(s2.get("aborted_on_request_budget")),
+        "stage1_candidates_all": len(merged_all),
+        "eligible_candidates": eligible_candidates,
+        "adjudicated_candidates": s2_summary["adjudicated_candidates"],
+        "deferred_candidates": s2_summary["deferred_candidates"],
+        "stage2_incomplete_items_count": sum(
+            1 for it in (s2.get("items") or []) if bool(it.get("execution_incomplete"))
+        ),
+        "stage2_confirmed_count": s2_summary["stage2_confirmed_count"],
+        "stage2_needs_review_count": s2_summary["stage2_needs_review_count"],
+        "msprt_needs_human_review_count": s2_summary["msprt_needs_human_review_count"],
+        "stage2_runtime_error_count": s2_summary["stage2_runtime_error_count"],
+        "stage2_failed_vote_batches_count": s2_summary["stage2_failed_vote_batches_count"],
+        "stage2_refuted_count": s2_summary["stage2_refuted_count"],
+        "stage2_rescue_calls": int(s2.get("rescue_calls") or 0),
+        "stage2_early_stopped_items": int(s2.get("early_stopped_k2_items") or 0),
+        "slice_telemetry": slice_telemetry,
+        "findings": s2_summary["findings"],
+        "needs_human_review": s2_summary["needs_human_review"],
+    }
+    _write_json(Path(job["worker_output_path"]), worker_out)
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Dynamic Arm Runners (All 7 Arms Under Identical 64-Req / RMB / 540s Envelope)
+# ---------------------------------------------------------------------------
+
+
+def run_arm_internal_pipeline(
+    *,
+    snapshot_id: str,
+    spec: dict[str, Any],
+    model: str,
+    arm: str,
+    sandbox: Path,
+    cell_dir: Path,
+    api_key: str,
+    global_ledger: GlobalRmbLedger,
+    cell_cap_rmb: float,
+    max_requests: int = UNIFORM_MAX_REQUESTS,
+    timeout_s: int = UNIFORM_CELL_WALL_TIMEOUT_S,
+    v42_worktree_dir: Path = DEFAULT_V42_WORKTREE_DIR,
+    arm_order_index: int = 0,
+) -> dict[str, Any]:
+    arm_cfg_meta = get_arm_config(arm)
+    cell_id = f"{snapshot_id}__{model}__{arm}"
+    cell_dir.mkdir(parents=True, exist_ok=True)
+
+    if arm == "v42_full":
+        wt_root = ensure_readonly_v42_worktree(v42_worktree_dir)
+        target_src_root = (wt_root / "src").resolve()
+    else:
+        target_src_root = (AGENT_DIR / "src").resolve()
+
+    worker_job_tmp = Path(tempfile.mkdtemp(prefix=f"v50_worker_{arm}_"))
+    job_path = worker_job_tmp / "worker_job.json"
+    worker_out_path = cell_dir / "internal_worker_summary.json"
+    if worker_out_path.exists():
+        worker_out_path.unlink()
+
+    rc = -1
+    stdout = ""
+    stderr = ""
+    timed_out = False
+    t_exec_start = 0.0
+    execution_wall_time_s = 0.0
+    t_cleanup_start = 0.0
+
+    try:
+        proxy = BailianRmbMeteringProxy(
+            api_key=api_key,
+            model=model,
+            cell_id=cell_id,
+            log_dir=cell_dir / "proxy",
+            global_ledger=global_ledger,
+            cell_cap_rmb=cell_cap_rmb,
+            max_requests=max_requests,
+            max_output_tokens_cap=UNIFORM_MAX_OUTPUT_TOKENS,
+            timeout_s=PROXY_UPSTREAM_SOCKET_TIMEOUT_S,
+            disable_thinking=True,
+        )
+        with proxy:
+            _write_json(
+                job_path,
+                {
+                    "arm": arm,
+                    "snapshot_id": snapshot_id,
+                    "spec": spec,
+                    "model": model,
+                    "sandbox": str(sandbox),
+                    "cell_dir": str(cell_dir),
+                    "openai_base_url": proxy.openai_base_url,
+                    "cell_cap_rmb": cell_cap_rmb,
+                    "expected_src_root": str(target_src_root),
+                    "worker_output_path": str(worker_out_path),
+                },
+            )
+            env = dict(os.environ)
+            env["PYTHONPATH"] = f"{target_src_root}:{EXP_DIR}"
+            env["PYTHONDONTWRITEBYTECODE"] = "1"
+            cmd = [
+                str(PYVENV_PYTHON),
+                str(Path(__file__).resolve()),
+                "internal_worker",
+                "--worker-job",
+                str(job_path),
+            ]
+            # Start execution wall-clock timer BEFORE spawning worker (includes FrozenRepoIndex + Stage 0/1/1.5/2)
+            t_exec_start = time.perf_counter()
+            rc, stdout, stderr, timed_out = legacy_v42._run_subprocess_clean(
+                cmd, cwd=sandbox, env=env, timeout_s=timeout_s
+            )
+            execution_wall_time_s = round(time.perf_counter() - t_exec_start, 3)
+            t_cleanup_start = time.perf_counter()
+        # Capture proxy summary strictly AFTER `with proxy:` exits (server shutdown + active handler settlement join)!
+        proxy_summary = proxy.summary()
+    finally:
+        shutil.rmtree(worker_job_tmp, ignore_errors=True)
+
+    accounting_and_cleanup_time_s = round(time.perf_counter() - t_cleanup_start, 3) if t_cleanup_start else 0.0
+    if stdout:
+        (cell_dir / "worker_stdout.txt").write_text(stdout, encoding="utf-8")
+    if stderr:
+        (cell_dir / "worker_stderr.txt").write_text(stderr, encoding="utf-8")
+
+    worker_payload: dict[str, Any] | None = None
+    if worker_out_path.exists():
+        with contextlib.suppress(Exception):
+            worker_payload = json.loads(worker_out_path.read_text(encoding="utf-8"))
+
+    status = classify_internal_cell_status(
+        timed_out=timed_out,
+        worker_rc=rc,
+        worker_payload=worker_payload,
+        proxy_summary=proxy_summary,
+    )
+    wp = worker_payload or {}
+    res = {
+        "cell_id": cell_id,
+        "snapshot_id": snapshot_id,
+        "sandbox_name": spec["sandbox_name"],
+        "track_code": spec["track_code"],
+        "model": model,
+        "arm": arm,
+        "arm_execution_order_index": arm_order_index,
+        "arm_config_sha256": arm_cfg_meta["arm_config_sha256"],
+        "resolved_oskernel_agent_file": wp.get("resolved_oskernel_agent_file", ""),
+        "status": status,
+        "returncode": rc,
+        "timed_out": timed_out,
+        "execution_wall_time_s": execution_wall_time_s,
+        "accounting_and_cleanup_time_s": accounting_and_cleanup_time_s,
+        "total_wall_time_s": round(execution_wall_time_s + accounting_and_cleanup_time_s, 3),
+        "wall_time_s": execution_wall_time_s,
+        "planned_shards": int(wp.get("planned_shards") or 0),
+        "completed_shards": int(wp.get("completed_shards") or 0),
+        "eligible_candidates": int(wp.get("eligible_candidates") or 0),
+        "adjudicated_candidates": int(wp.get("adjudicated_candidates") or 0),
+        "deferred_candidates": int(wp.get("deferred_candidates") or 0),
+        "stage1_candidates_all": int(wp.get("stage1_candidates_all") or 0),
+        "stage2_confirmed_count": int(wp.get("stage2_confirmed_count") or 0),
+        "stage2_needs_review_count": int(wp.get("stage2_needs_review_count") or 0),
+        "msprt_needs_human_review_count": int(wp.get("msprt_needs_human_review_count") or 0),
+        "stage2_runtime_error_count": int(wp.get("stage2_runtime_error_count") or 0),
+        "stage2_failed_vote_batches_count": int(wp.get("stage2_failed_vote_batches_count") or 0),
+        "stage2_refuted_count": int(wp.get("stage2_refuted_count") or 0),
+        "stage2_rescue_calls": int(wp.get("stage2_rescue_calls") or 0),
+        "exposure_audit": wp.get("exposure_audit"),
+        "slice_telemetry": wp.get("slice_telemetry"),
+        "findings": list(wp.get("findings") or []),
+        "needs_human_review": list(wp.get("needs_human_review") or []),
+        "proxy": proxy_summary,
+    }
+    _write_json(cell_dir / "cell_result.json", res)
+    return res
+
+
+def _build_external_prompts_for_spec(spec: dict[str, Any], sandbox: Path, *, with_mcp_nav: bool) -> tuple[str, str]:
+    manifest = list(spec["manifest"])
+    manifest_lines = "\n".join(
+        f"- `{rel}` ({len((sandbox / rel).read_text(encoding='utf-8', errors='replace').splitlines())} lines)"
+        for rel in manifest
+    )
+    tool_hint = (
+        "你同时拥有内置文件只读工具与 8 个内核源码导航 MCP 工具（`os-kernel-tools_*`：`read_file`、"
+        "`search_code`、`find_symbol_definition`、`find_symbol_references`、`find_entry_symbol`、"
+        "`expand_callees`、`get_subsystem_call_chain`、`analyze_subtree`）。请在确认任何缺陷前，"
+        "使用工具核对跨文件定义、宏、调用方/被调函数与锁/资源生命周期。"
+        if with_mcp_nav
+        else "请使用只读文件/检索工具（`Read`/`read`、`Grep`/`grep`、`Glob`/`glob`）完整阅读全部目标清单文件，"
+        "并在仓库内核查相关跨文件头文件、宏、调用方与被调函数后再输出结论。"
+    )
+    system_prompt = (
+        "你是一名资深操作系统内核静态源码缺陷审计员，执行防御性静态代码质量与缺陷诊断。\n"
+        "严格规则：\n"
+        "1. 仅做防御性静态缺陷诊断（定位代码行、触发机理与修复方向）；严禁编写任何攻击利用载荷或 PoC。\n"
+        "2. 仅报告根源位于目标清单文件内的真实具体缺陷（输入边界/长度与跨层前置校验缺失、整数溢出/越界读写、"
+        "并发同步/自旋锁/关中断与休眠违背、跨文件资源/全局表/句柄错误路径泄漏、状态机/返回值契约失配或未初始化分支、"
+        "权限校验缺失或空桩伪实现）。\n"
+        "3. 严禁报告纯代码风格建议、注释拼写、无源码依据的臆测或缺失的可选特性。\n"
+        "4. 报告任何缺陷前必须在仓库源码中核实跨文件宏定义、调用方守卫与数据结构不变式以避免误报；"
+        "若经充分核验后目标文件确实无真实缺陷，必须返回空数组 `{\"findings\": []}`。\n"
+        "5. 最终回复必须以 `{` 开头、以 `}` 结尾（严禁输出 markdown 代码块围栏或额外长篇散文），"
+        "`title` 与 `description` 统一使用简洁准确的简体中文，严格匹配如下 JSON Schema：\n"
+        "{\n"
+        '  "findings": [\n'
+        "    {\n"
+        '      "file": "<清单中的相对路径>",\n'
+        '      "start_line": <int>,\n'
+        '      "end_line": <int>,\n'
+        '      "severity": "high" | "medium" | "low",\n'
+        '      "category": "<bounds_check | locking_concurrency | resource_leak | null_deref | state_contract | permission_check | stub_defect>",\n'
+        '      "title": "<15-45字简体中文缺陷标题>",\n'
+        '      "description": "<40-150字简体中文源码依据、跨文件符号与触发机理说明>",\n'
+        '      "fix_suggestion": "<简洁防御性修复方向>"\n'
+        "    }\n"
+        "  ]\n"
+        "}\n"
+    )
+    user_prompt = (
+        f"请审计当前工作目录下的操作系统内核源码快照。\n"
+        f"语言：{spec['language'].upper()} | 领域上下文：{spec['domain_note']}\n"
+        f"目标清单文件（每条报告缺陷必须锚定在以下文件之一）：\n"
+        f"{manifest_lines}\n\n"
+        f"{tool_hint}\n"
+        f"请完整通读目标清单文件并核验关键跨文件定义/宏/调用链（单格总请求硬上限为 64 次，建议合理规划检索轮次并预留收束输出空间），"
+        f"最终仅输出上述 JSON 对象（含简体中文 `title` 与 `description`）。"
+    )
+    return system_prompt, user_prompt
+
+
+def run_arm_opencode(
+    *,
+    snapshot_id: str,
+    spec: dict[str, Any],
+    model: str,
+    with_mcp_nav: bool,
+    sandbox: Path,
+    cell_dir: Path,
+    api_key: str,
+    global_ledger: GlobalRmbLedger,
+    cell_cap_rmb: float,
+    max_requests: int = UNIFORM_MAX_REQUESTS,
+    timeout_s: int = UNIFORM_CELL_WALL_TIMEOUT_S,
+    arm_order_index: int = 0,
+) -> dict[str, Any]:
+    arm_name = "opencode_mcp_nav8" if with_mcp_nav else "opencode_native"
+    arm_cfg_meta = get_arm_config(arm_name)
+    cell_id = f"{snapshot_id}__{model}__{arm_name}"
+    manifest = list(spec["manifest"])
+    sys_prompt, user_prompt = _build_external_prompts_for_spec(spec, sandbox, with_mcp_nav=with_mcp_nav)
+
+    oc_tmp = Path(tempfile.mkdtemp(prefix=f"oc_{arm_name}_"))
+    t_exec_start = 0.0
+    execution_wall_time_s = 0.0
+    t_cleanup_start = 0.0
+    rc = -1
+    stdout = ""
+    stderr = ""
+    timed_out = False
+
+    try:
+        proxy = BailianRmbMeteringProxy(
+            api_key=api_key,
+            model=model,
+            cell_id=cell_id,
+            log_dir=cell_dir / "proxy",
+            global_ledger=global_ledger,
+            cell_cap_rmb=cell_cap_rmb,
+            max_requests=max_requests,
+            max_output_tokens_cap=UNIFORM_MAX_OUTPUT_TOKENS,
+            timeout_s=PROXY_UPSTREAM_SOCKET_TIMEOUT_S,
+            disable_thinking=True,
+        )
+        with proxy:
+            perms: dict[str, Any] = {
+                "*": "deny",
+                "read": "allow",
+                "grep": "allow",
+                "glob": "allow",
+                "list": "allow",
+                "external_directory": {str(sandbox): "allow", str(sandbox / "*"): "allow"},
+            }
+            config: dict[str, Any] = {
+                "model": f"bailian/{model}",
+                "small_model": f"bailian/{model}",
+                "share": "disabled",
+                "provider": {
+                    "bailian": {
+                        "npm": "@ai-sdk/openai-compatible",
+                        "name": "Bailian Local Metering Proxy",
+                        "options": {"baseURL": proxy.openai_base_url, "apiKey": "placeholder"},
+                        "models": {
+                            model: {
+                                "name": model,
+                                "limit": {"context": 65536, "output": UNIFORM_MAX_OUTPUT_TOKENS},
+                            }
+                        },
+                    }
+                },
+                "agent": {
+                    "audit": {
+                        "mode": "primary",
+                        "prompt": sys_prompt,
+                        "permission": perms,
+                    }
+                },
+            }
+            if with_mcp_nav:
+                perms["os-kernel-tools_*"] = "allow"
+                config["mcp"] = {
+                    "os-kernel-tools": {
+                        "type": "local",
+                        "command": [
+                            str(PYVENV_PYTHON),
+                            "-m",
+                            "oskernel_agent.cli.mcp_server",
+                            "--max-steps",
+                            "20",
+                        ],
+                        "enabled": True,
+                        "environment": {
+                            "PYTHONPATH": str(AGENT_DIR / "src"),
+                            "OSKERNEL_MCP_NAVIGATION_ONLY": "1",
+                            "OSKERNEL_AGENT_REPO_PATH": str(sandbox),
+                            "PYTHONDONTWRITEBYTECODE": "1",
+                        },
+                    }
+                }
+
+            env = dict(os.environ)
+            for k in list(env):
+                if k.startswith("OPENCODE_") or k.startswith("AGENT_OPENCODE_"):
+                    env.pop(k)
+            for env_k, sub in [
+                ("XDG_CONFIG_HOME", "config"),
+                ("XDG_DATA_HOME", "data"),
+                ("XDG_STATE_HOME", "state"),
+                ("XDG_CACHE_HOME", "cache"),
+                ("TMPDIR", "tmp"),
+            ]:
+                p = oc_tmp / sub
+                p.mkdir(parents=True, exist_ok=True)
+                env[env_k] = str(p)
+            env.update({
+                "PWD": str(sandbox),
+                "OPENCODE_CONFIG_CONTENT": json.dumps(config, ensure_ascii=False),
+                "OPENCODE_DISABLE_DEFAULT_PLUGINS": "true",
+                "OPENCODE_DISABLE_AUTOUPDATE": "true",
+                "OPENCODE_DISABLE_PROJECT_CONFIG": "true",
+                "OPENCODE_DISABLE_EXTERNAL_SKILLS": "true",
+                "OPENCODE_DISABLE_MODELS_FETCH": "true",
+                "OPENCODE_DISABLE_LSP_DOWNLOAD": "true",
+            })
+
+            # Strict OpenCode CLI invocation: `--pure --dir <sandbox> --agent audit --format json`, NEVER `--fork`!
+            cmd = [
+                str(OPENCODE_BIN),
+                "run",
+                "--pure",
+                "--dir",
+                str(sandbox),
+                "--agent",
+                "audit",
+                "--format",
+                "json",
+                user_prompt,
+            ]
+            t_exec_start = time.perf_counter()
+            rc, stdout, stderr, timed_out = legacy_v42._run_subprocess_clean(
+                cmd, cwd=sandbox, env=env, timeout_s=timeout_s
+            )
+            execution_wall_time_s = round(time.perf_counter() - t_exec_start, 3)
+            t_cleanup_start = time.perf_counter()
+        proxy_summary = proxy.summary()
+    finally:
+        # Immediately delete per-cell XDG/TMPDIR and ~60MB node_modules
+        shutil.rmtree(oc_tmp, ignore_errors=True)
+
+    accounting_and_cleanup_time_s = round(time.perf_counter() - t_cleanup_start, 3) if t_cleanup_start else 0.0
+    cell_dir.mkdir(parents=True, exist_ok=True)
+    (cell_dir / "stdout.jsonl").write_text(stdout, encoding="utf-8")
+    (cell_dir / "stderr.txt").write_text(stderr, encoding="utf-8")
+
+    final_text, tools_used = legacy_v42._parse_opencode_json_stdout(stdout)
+    findings, parsed_ok = legacy_v42._extract_findings_from_text(final_text, manifest)
+    status = classify_cli_cell_status(
+        rc=rc, timed_out=timed_out, parsed_ok=parsed_ok, proxy_summary=proxy_summary
+    )
+    res = {
+        "cell_id": cell_id,
+        "snapshot_id": snapshot_id,
+        "sandbox_name": spec["sandbox_name"],
+        "track_code": spec["track_code"],
+        "model": model,
+        "arm": arm_name,
+        "arm_execution_order_index": arm_order_index,
+        "arm_config_sha256": arm_cfg_meta["arm_config_sha256"],
+        "status": status,
+        "returncode": rc,
+        "timed_out": timed_out,
+        "parsed_json_ok": parsed_ok,
+        "execution_wall_time_s": execution_wall_time_s,
+        "accounting_and_cleanup_time_s": accounting_and_cleanup_time_s,
+        "total_wall_time_s": round(execution_wall_time_s + accounting_and_cleanup_time_s, 3),
+        "wall_time_s": execution_wall_time_s,
+        "planned_shards": 1,
+        "completed_shards": 1 if status == "completed" else 0,
+        "eligible_candidates": len(findings),
+        "adjudicated_candidates": len(findings) if status == "completed" else 0,
+        "deferred_candidates": 0,
+        "tools_used_cli": tools_used,
+        "final_text_preview": final_text[:1500],
+        "findings": findings,
+        "proxy": proxy_summary,
+    }
+    _write_json(cell_dir / "cell_result.json", res)
+    return res
+
+
+def run_arm_claudecode(
+    *,
+    snapshot_id: str,
+    spec: dict[str, Any],
+    model: str,
+    sandbox: Path,
+    cell_dir: Path,
+    api_key: str,
+    global_ledger: GlobalRmbLedger,
+    cell_cap_rmb: float,
+    max_requests: int = UNIFORM_MAX_REQUESTS,
+    timeout_s: int = UNIFORM_CELL_WALL_TIMEOUT_S,
+    arm_order_index: int = 0,
+) -> dict[str, Any]:
+    arm_name = "claudecode_native"
+    arm_cfg_meta = get_arm_config(arm_name)
+    cell_id = f"{snapshot_id}__{model}__{arm_name}"
+    manifest = list(spec["manifest"])
+    sys_prompt, user_prompt = _build_external_prompts_for_spec(spec, sandbox, with_mcp_nav=False)
+
+    cc_tmp = Path(tempfile.mkdtemp(prefix="cc_native_"))
+    t_exec_start = 0.0
+    execution_wall_time_s = 0.0
+    t_cleanup_start = 0.0
+    rc = -1
+    stdout = ""
+    stderr = ""
+    timed_out = False
+
+    try:
+        proxy = BailianRmbMeteringProxy(
+            api_key=api_key,
+            model=model,
+            cell_id=cell_id,
+            log_dir=cell_dir / "proxy",
+            global_ledger=global_ledger,
+            cell_cap_rmb=cell_cap_rmb,
+            max_requests=max_requests,
+            max_output_tokens_cap=UNIFORM_MAX_OUTPUT_TOKENS,
+            timeout_s=PROXY_UPSTREAM_SOCKET_TIMEOUT_S,
+            disable_thinking=True,
+        )
+        with proxy:
+            env = dict(os.environ)
+            for k in list(env):
+                if k.startswith("ANTHROPIC_") or k.startswith("CLAUDE_"):
+                    env.pop(k)
+            env.update({
+                "PWD": str(sandbox),
+                "ANTHROPIC_BASE_URL": proxy.base_url,
+                "ANTHROPIC_API_KEY": "placeholder-local-proxy",
+                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+                "DISABLE_TELEMETRY": "1",
+                "DISABLE_ERROR_REPORTING": "1",
+                "DISABLE_AUTOUPDATER": "1",
+                "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "1",
+                "HOME": str(cc_tmp),
+                "TMPDIR": str(cc_tmp),
+            })
+            # NEVER pass `--bare`!
+            cmd = [
+                str(CLAUDE_BIN),
+                "--safe-mode",
+                "--restricted",
+                "--strict-mcp-config",
+                "-p",
+                user_prompt,
+                "--append-system-prompt",
+                sys_prompt,
+                "--tools",
+                "Read,Grep,Glob",
+                "--allowedTools",
+                "Read,Grep,Glob",
+                "--disallowedTools",
+                "Bash,Edit,Write,WebFetch,WebSearch,NotebookEdit",
+                "--permission-mode",
+                "dontAsk",
+                "--no-session-persistence",
+                "--output-format",
+                "json",
+                "--model",
+                model,
+            ]
+            t_exec_start = time.perf_counter()
+            rc, stdout, stderr, timed_out = legacy_v42._run_subprocess_clean(
+                cmd, cwd=sandbox, env=env, timeout_s=timeout_s
+            )
+            execution_wall_time_s = round(time.perf_counter() - t_exec_start, 3)
+            t_cleanup_start = time.perf_counter()
+        proxy_summary = proxy.summary()
+    finally:
+        shutil.rmtree(cc_tmp, ignore_errors=True)
+
+    accounting_and_cleanup_time_s = round(time.perf_counter() - t_cleanup_start, 3) if t_cleanup_start else 0.0
+    cell_dir.mkdir(parents=True, exist_ok=True)
+    (cell_dir / "stdout.json").write_text(stdout, encoding="utf-8")
+    (cell_dir / "stderr.txt").write_text(stderr, encoding="utf-8")
+
+    final_text = ""
+    cli_meta: dict[str, Any] = {}
+    try:
+        obj = json.loads(stdout)
+        if isinstance(obj, dict):
+            final_text = str(obj.get("result") or "")
+            cli_meta = {
+                "num_turns": obj.get("num_turns"),
+                "is_error": obj.get("is_error"),
+                "subtype": obj.get("subtype"),
+            }
+    except ValueError:
+        final_text = stdout
+
+    findings, parsed_ok = legacy_v42._extract_findings_from_text(final_text, manifest)
+    status = classify_cli_cell_status(
+        rc=rc, timed_out=timed_out, parsed_ok=parsed_ok, proxy_summary=proxy_summary
+    )
+    res = {
+        "cell_id": cell_id,
+        "snapshot_id": snapshot_id,
+        "sandbox_name": spec["sandbox_name"],
+        "track_code": spec["track_code"],
+        "model": model,
+        "arm": arm_name,
+        "arm_execution_order_index": arm_order_index,
+        "arm_config_sha256": arm_cfg_meta["arm_config_sha256"],
+        "status": status,
+        "returncode": rc,
+        "timed_out": timed_out,
+        "parsed_json_ok": parsed_ok,
+        "execution_wall_time_s": execution_wall_time_s,
+        "accounting_and_cleanup_time_s": accounting_and_cleanup_time_s,
+        "total_wall_time_s": round(execution_wall_time_s + accounting_and_cleanup_time_s, 3),
+        "wall_time_s": execution_wall_time_s,
+        "planned_shards": 1,
+        "completed_shards": 1 if status == "completed" else 0,
+        "eligible_candidates": len(findings),
+        "adjudicated_candidates": len(findings) if status == "completed" else 0,
+        "deferred_candidates": 0,
+        "cli_meta": cli_meta,
+        "final_text_preview": final_text[:1500],
+        "findings": findings,
+        "proxy": proxy_summary,
+    }
+    _write_json(cell_dir / "cell_result.json", res)
+    return res
+
+
+# ---------------------------------------------------------------------------
+# Zero-Cost Static Baselines (GCC 16 `-fanalyzer` & Cargo Clippy)
+# ---------------------------------------------------------------------------
+
+
+def run_static_baselines_for_tier(
+    out_root: Path,
+    *,
+    tier: str = "fresh_holdout_v5",
+    snapshot_filter: list[str] | None = None,
+) -> dict[str, Any]:
+    """Run GCC 16 `-fanalyzer` (no `-fsyntax-only`!) & Cargo Clippy across target snapshots (`¥0.00`)."""
+    registry = load_tier_registry(out_root, tier)
+    static_dir = out_root / "static_zero_cost"
+    static_dir.mkdir(parents=True, exist_ok=True)
+    arm_cfg_meta = get_arm_config("static_baselines")
+    gcc_bin = shutil.which("gcc") or "gcc"
+    cargo_bin = shutil.which("cargo") or str(CARGO_BIN)
+    env_rust = dict(os.environ)
+    env_rust["PATH"] = f"{Path.home() / '.cargo/bin'}:{env_rust.get('PATH', '')}"
+
+    results: dict[str, Any] = {}
+    for snap_id, spec in registry["specs"].items():
+        if snapshot_filter and snap_id not in snapshot_filter:
+            continue
+        t0 = time.perf_counter()
+        with isolated_snapshot_sandbox(snap_id, registry=registry) as (sb, _h, _m):
+            manifest_set = set(spec["manifest"])
+            if spec["language"] == "c":
+                cflags = _gcc_flags_for_spec(spec, sb)
+                c_files = [rel for rel in spec["manifest"] if rel.endswith(".c")]
+                findings: list[dict[str, Any]] = []
+                rcs: dict[str, int] = {}
+                err_tails: list[str] = []
+                timed_out_any = False
+                for rel in c_files:
+                    cmd = [
+                        gcc_bin,
+                        "-c",
+                        "-o",
+                        "/dev/null",
+                        "-fanalyzer",
+                        "-Wall",
+                        "-Wextra",
+                        "-fdiagnostics-format=sarif-stderr",
+                        *cflags,
+                        str(sb / rel),
+                    ]
+                    rc, out, err, to = legacy_v42._run_subprocess_clean(
+                        cmd, cwd=sb, env=dict(os.environ), timeout_s=90
+                    )
+                    rcs[rel] = rc
+                    timed_out_any = timed_out_any or to
+                    raw_diag = err or out
+                    if rc == 0:
+                        findings.extend(legacy_v42._parse_gcc_sarif_diags(raw_diag, sb, manifest_set))
+                    else:
+                        err_tails.append(f"{rel}(rc={rc}): {raw_diag[-500:]}")
+                all_ok = bool(c_files) and all(v == 0 for v in rcs.values()) and not timed_out_any
+                status = "completed" if all_ok else ("timeout" if timed_out_any else "compile_unavailable")
+                results[f"{snap_id}__static__gcc_fanalyzer"] = {
+                    "cell_id": f"{snap_id}__static__gcc_fanalyzer",
+                    "snapshot_id": snap_id,
+                    "sandbox_name": spec["sandbox_name"],
+                    "track_code": spec["track_code"],
+                    "language": "c",
+                    "arm": "static_gcc_fanalyzer",
+                    "arm_config_sha256": arm_cfg_meta["arm_config_sha256"],
+                    "status": status,
+                    "compiled_cleanly": all_ok,
+                    "returncodes": rcs,
+                    "wall_time_s": round(time.perf_counter() - t0, 3),
+                    "rmb": 0.0,
+                    "findings": findings,
+                    "stderr_tail": "\n---\n".join(err_tails)[:1500],
+                }
+            else:
+                if Path(cargo_bin).exists():
+                    rc, out, err, to = legacy_v42._run_subprocess_clean(
+                        [
+                            cargo_bin,
+                            "clippy",
+                            "--offline",
+                            "--message-format=json",
+                            "--manifest-path",
+                            str(sb / "Cargo.toml"),
+                        ],
+                        cwd=sb,
+                        env=env_rust,
+                        timeout_s=120,
+                    )
+                else:
+                    rc, out, err, to = 127, "", "cargo not found", False
+                diags: list[dict[str, Any]] = []
+                if rc == 0:
+                    for line in out.splitlines():
+                        try:
+                            obj = json.loads(line)
+                        except ValueError:
+                            continue
+                        if obj.get("reason") != "compiler-message":
+                            continue
+                        msg = obj.get("message") or {}
+                        if msg.get("level") not in ("warning", "error"):
+                            continue
+                        for sp in msg.get("spans") or []:
+                            fname = str(sp.get("file_name") or "")
+                            if fname in manifest_set:
+                                diags.append({
+                                    "file": fname,
+                                    "in_manifest": True,
+                                    "start_line": int(sp.get("line_start") or 0),
+                                    "end_line": int(sp.get("line_end") or 0),
+                                    "severity": msg.get("level"),
+                                    "category": (msg.get("code") or {}).get("code") or "clippy",
+                                    "title": str(msg.get("message") or ""),
+                                    "description": str(msg.get("rendered") or msg.get("message") or "")[:600],
+                                    "fix_suggestion": "",
+                                })
+                status = "completed" if (rc == 0 and not to) else ("timeout" if to else "compile_unavailable")
+                results[f"{snap_id}__static__cargo_clippy"] = {
+                    "cell_id": f"{snap_id}__static__cargo_clippy",
+                    "snapshot_id": snap_id,
+                    "sandbox_name": spec["sandbox_name"],
+                    "track_code": spec["track_code"],
+                    "language": "rust",
+                    "arm": "static_cargo_clippy",
+                    "arm_config_sha256": arm_cfg_meta["arm_config_sha256"],
+                    "status": status,
+                    "compiled_cleanly": rc == 0 and not to,
+                    "returncode": rc,
+                    "wall_time_s": round(time.perf_counter() - t0, 3),
+                    "rmb": 0.0,
+                    "findings": diags,
+                    "stderr_tail": (err or out)[-1000:],
+                }
+
+    out_file = static_dir / f"static_results_{tier}.json"
+    _write_json(out_file, {"repoaudit": REPOAUDIT_STATUS, "cells": results})
+    return results
+
+
+# ---------------------------------------------------------------------------
+# Double-Blind Packet Generation, Exact McNemar Test & Intention-to-Treat Unblinding
+# ---------------------------------------------------------------------------
+
+
+def exact_mcnemar_test(b_only_a: int, c_only_b: int) -> dict[str, Any]:
+    """Exact two-sided binomial McNemar test on discordant pairs `(b_only_a, c_only_b)`."""
+    b = max(0, int(b_only_a))
+    c = max(0, int(c_only_b))
+    n = b + c
+    if n == 0:
+        return {"discordant_a_only": 0, "discordant_b_only": 0, "n_discordant": 0, "p_value_two_sided": 1.0}
+    k = min(b, c)
+    tail_prob = sum(math.comb(n, i) for i in range(0, k + 1)) / (2.0 ** n)
+    p_val = min(1.0, 2.0 * tail_prob)
+    return {
+        "discordant_a_only": b,
+        "discordant_b_only": c,
+        "n_discordant": n,
+        "p_value_two_sided": round(p_val, 6),
+    }
+
+
+def build_blind_packet_v50(
+    out_root: Path,
+    *,
+    tier: str,
+    phase_tag: str,
+    cells_subdir: str = "cells",
+    seed: int = 20261213,
+    include_static: bool = False,
+    snapshot_ids: set[str] | None = None,
+    model_filter: set[str] | None = None,
+) -> dict[str, Any]:
+    """Pool findings, strip all arm/model/schema fingerprints, shuffle with fixed seed, isolate `0600` unblind key."""
+    registry = load_tier_registry(out_root, tier)
+    specs = registry["specs"]
+    blind_dir = out_root / "blind_audit" / phase_tag
+    vault_dir = out_root / "blind_audit_vault" / phase_tag
+    blind_dir.mkdir(parents=True, exist_ok=True)
+    vault_dir.mkdir(parents=True, exist_ok=True)
+
+    raw_records: list[dict[str, Any]] = []
+    cells_dir = out_root / cells_subdir
+    if cells_dir.exists():
+        for res_path in sorted(cells_dir.glob("*/cell_result.json")):
+            d = json.loads(res_path.read_text(encoding="utf-8"))
+            sid = str(d["snapshot_id"])
+            if sid not in specs:
+                continue
+            if snapshot_ids is not None and sid not in snapshot_ids:
+                continue
+            if model_filter is not None and str(d["model"]) not in model_filter:
+                continue
+            spec = specs[sid]
+            for idx, f in enumerate(d.get("findings") or [], start=1):
+                raw_records.append({
+                    "cell_id": d["cell_id"],
+                    "cell_status": d.get("status", "unknown"),
+                    "snapshot_id": sid,
+                    "sandbox_name": spec["sandbox_name"],
+                    "track_code": spec["track_code"],
+                    "language": spec["language"],
+                    "model": d["model"],
+                    "arm": d["arm"],
+                    "orig_index": idx,
+                    "finding": {
+                        "file": str(f.get("file") or ""),
+                        "in_manifest": bool(f.get("in_manifest", False)),
+                        "start_line": int(f.get("start_line") or 0),
+                        "end_line": int(f.get("end_line") or 0),
+                        "title": str(f.get("title") or "").strip(),
+                        "description": str(f.get("description") or "").strip(),
+                    },
+                })
+
+    if include_static:
+        sp = out_root / "static_zero_cost" / f"static_results_{tier}.json"
+        if sp.exists():
+            sd_doc = json.loads(sp.read_text(encoding="utf-8"))
+            sd = sd_doc.get("cells") if isinstance(sd_doc.get("cells"), dict) else sd_doc
+            for cid, d in sorted(sd.items()):
+                sid = str(d["snapshot_id"])
+                if sid not in specs or (snapshot_ids is not None and sid not in snapshot_ids):
+                    continue
+                spec = specs[sid]
+                for idx, f in enumerate(d.get("findings") or [], start=1):
+                    raw_records.append({
+                        "cell_id": cid,
+                        "cell_status": d.get("status", "unknown"),
+                        "snapshot_id": sid,
+                        "sandbox_name": spec["sandbox_name"],
+                        "track_code": spec["track_code"],
+                        "language": spec["language"],
+                        "model": "static",
+                        "arm": d["arm"],
+                        "orig_index": idx,
+                        "finding": {
+                            "file": str(f.get("file") or ""),
+                            "in_manifest": bool(f.get("in_manifest", False)),
+                            "start_line": int(f.get("start_line") or 0),
+                            "end_line": int(f.get("end_line") or 0),
+                            "title": str(f.get("title") or "").strip(),
+                            "description": re.sub(r"^\[-W[^\]]+\]\s*", "", str(f.get("description") or "").strip()),
+                        },
+                    })
+
+    rng = random.Random(seed)
+    order = list(range(len(raw_records)))
+    rng.shuffle(order)
+
+    blind_items: list[dict[str, Any]] = []
+    unblind_key: dict[str, Any] = {}
+    for b_idx, r_idx in enumerate(order, start=1):
+        bid = f"{phase_tag}-bf-{b_idx:04d}"
+        rec = raw_records[r_idx]
+        blind_items.append({
+            "blind_id": bid,
+            "snapshot_name": rec["sandbox_name"],
+            "track_code": rec["track_code"],
+            "language": rec["language"],
+            **rec["finding"],
+        })
+        unblind_key[bid] = {
+            "cell_id": rec["cell_id"],
+            "cell_status": rec["cell_status"],
+            "snapshot_id": rec["snapshot_id"],
+            "sandbox_name": rec["sandbox_name"],
+            "track_code": rec["track_code"],
+            "model": rec["model"],
+            "arm": rec["arm"],
+            "orig_index": rec["orig_index"],
+            "file": rec["finding"]["file"],
+            "start_line": rec["finding"]["start_line"],
+            "end_line": rec["finding"]["end_line"],
+        }
+
+    packet_path = blind_dir / "blind_findings_packet.json"
+    key_path = vault_dir / "unblind_key.json"
+    packet = {
+        "schema_version": "v50-blind-packet-v1",
+        "tier": tier,
+        "phase_tag": phase_tag,
+        "seed": seed,
+        "total_blind_items": len(blind_items),
+        "stripped_fields": [
+            "arm",
+            "model",
+            "cell_id",
+            "cell_status",
+            "fix_suggestion",
+            "severity",
+            "category",
+            "calibrated_class",
+            "v4_taxonomy",
+            "v4_posterior",
+            "v4_effective_k",
+        ],
+        "items": blind_items,
+    }
+    _write_json(packet_path, packet)
+    _write_json(key_path, unblind_key, mode=0o600)
+    return {
+        "tier": tier,
+        "phase_tag": phase_tag,
+        "total_blind_items": len(blind_items),
+        "packet_path": str(packet_path),
+        "packet_sha256": _sha256_file(packet_path),
+        "key_path": str(key_path),
+    }
+
+
+def seal_and_unblind_verdicts_v50(
+    out_root: Path,
+    *,
+    tier: str,
+    phase_tag: str,
+    verdicts_path: Path,
+    codex_review_path: Path | None = None,
+    cells_subdir: str = "cells",
+) -> dict[str, Any]:
+    """Verify Codex 6.3 `BLIND_VERDICTS_VERIFIED` sign-off (when supplied), seal SHA-256, and compute ITT & completed metrics."""
+    registry = load_tier_registry(out_root, tier)
+    specs = registry["specs"]
+    blind_dir = out_root / "blind_audit" / phase_tag
+    vault_dir = out_root / "blind_audit_vault" / phase_tag
+    packet = json.loads((blind_dir / "blind_findings_packet.json").read_text(encoding="utf-8"))
+    unblind_key = json.loads((vault_dir / "unblind_key.json").read_text(encoding="utf-8"))
+
+    codex_verified = False
+    codex_review_sha = ""
+    if codex_review_path is not None:
+        if not codex_review_path.exists():
+            raise FileNotFoundError(f"Codex blind-review signoff file missing: {codex_review_path}")
+        txt = codex_review_path.read_text(encoding="utf-8")
+        if "VERDICT: BLIND_VERDICTS_VERIFIED" not in txt:
+            raise RuntimeError(
+                f"Refusing to unblind: Codex 6.3 review at {codex_review_path} lacks `VERDICT: BLIND_VERDICTS_VERIFIED`!"
+            )
+        codex_verified = True
+        codex_review_sha = _sha256_file(codex_review_path)
+
+    verdicts_raw = json.loads(verdicts_path.read_text(encoding="utf-8"))
+    verdicts_list = verdicts_raw.get("verdicts") if isinstance(verdicts_raw, dict) else verdicts_raw
+    if not isinstance(verdicts_list, list):
+        raise ValueError("blind_verdicts.json must contain a `verdicts` list.")
+
+    by_bid: dict[str, dict[str, Any]] = {}
+    for v in verdicts_list:
+        bid = str(v.get("blind_id") or "")
+        verd = str(v.get("verdict") or "").upper()
+        if verd not in ("TP", "FP"):
+            raise ValueError(f"Invalid verdict for {bid}: {verd!r}")
+        if bid in by_bid:
+            raise ValueError(f"Duplicate verdict for {bid}")
+        by_bid[bid] = v
+
+    expected_bids = {it["blind_id"] for it in packet["items"]}
+    if set(by_bid.keys()) != expected_bids:
+        missing = sorted(expected_bids - set(by_bid.keys()))
+        extra = sorted(set(by_bid.keys()) - expected_bids)
+        raise ValueError(f"Verdict coverage mismatch: missing={missing[:5]}, extra={extra[:5]}")
+
+    seal = {
+        "phase_tag": phase_tag,
+        "tier": tier,
+        "sealed_at_epoch": time.time(),
+        "packet_sha256": _sha256_file(blind_dir / "blind_findings_packet.json"),
+        "blind_verdicts_path": str(verdicts_path),
+        "blind_verdicts_sha256": _sha256_file(verdicts_path),
+        "codex_blind_review_verified": codex_verified,
+        "codex_blind_review_sha256": codex_review_sha,
+        "total_adjudicated_items": len(by_bid),
+    }
+    _write_json(blind_dir / "adjudication_seal.json", seal)
+
+    # Load all executed cells so 0-finding cells AND non-completed cells are accounted under Intention-to-Treat!
+    per_cell: dict[str, dict[str, Any]] = {}
+    cells_dir = out_root / cells_subdir
+    if cells_dir.exists():
+        for res_path in sorted(cells_dir.glob("*/cell_result.json")):
+            d = json.loads(res_path.read_text(encoding="utf-8"))
+            sid = str(d["snapshot_id"])
+            if sid not in specs:
+                continue
+            cid = str(d["cell_id"])
+            per_cell[cid] = {
+                "cell_id": cid,
+                "snapshot_id": sid,
+                "track_code": specs[sid]["track_code"],
+                "model": str(d["model"]),
+                "arm": str(d["arm"]),
+                "status": str(d.get("status") or "unknown"),
+                "execution_wall_time_s": float(d.get("execution_wall_time_s") or d.get("wall_time_s") or 0.0),
+                "cell_rmb": float((d.get("proxy") or {}).get("cell_rmb") or 0.0),
+                "forwarded_requests": int((d.get("proxy") or {}).get("forwarded_requests") or 0),
+                "tp": 0,
+                "fp": 0,
+                "unique_tp_root_causes": set(),
+                "matched_seed_ids": set(),
+                "matched_track_b_targets": set(),
+                "items": [],
+            }
+
+    for bid, meta in unblind_key.items():
+        v = by_bid[bid]
+        cid = meta["cell_id"]
+        c = per_cell.setdefault(
+            cid,
+            {
+                "cell_id": cid,
+                "snapshot_id": meta["snapshot_id"],
+                "track_code": meta["track_code"],
+                "model": meta["model"],
+                "arm": meta["arm"],
+                "status": meta.get("cell_status", "completed"),
+                "execution_wall_time_s": 0.0,
+                "cell_rmb": 0.0,
+                "forwarded_requests": 0,
+                "tp": 0,
+                "fp": 0,
+                "unique_tp_root_causes": set(),
+                "matched_seed_ids": set(),
+                "matched_track_b_targets": set(),
+                "items": [],
+            },
+        )
+        verd = str(v["verdict"]).upper()
+        rcid = str(v.get("root_cause_id") or "").strip()
+        if verd == "TP":
+            c["tp"] += 1
+            if rcid:
+                c["unique_tp_root_causes"].add(rcid)
+            if v.get("matched_seed_id"):
+                c["matched_seed_ids"].add(str(v["matched_seed_id"]))
+            if v.get("matched_track_b_target"):
+                c["matched_track_b_targets"].add(str(v["matched_track_b_target"]))
+        else:
+            c["fp"] += 1
+        c["items"].append({"blind_id": bid, **v, "file": meta["file"], "start_line": meta["start_line"]})
+
+    arm_model_agg: dict[str, dict[str, Any]] = {}
+    for cid, c in sorted(per_cell.items()):
+        key = f"{c['arm']}__{c['model']}"
+        agg = arm_model_agg.setdefault(
+            key,
+            {
+                "arm": c["arm"],
+                "model": c["model"],
+                "scheduled_cells_observed": 0,
+                "completed_cells": 0,
+                "status_breakdown": {},
+                "cells_with_findings": 0,
+                "clean_zero_fp_completed_cells": 0,
+                "tp": 0,
+                "fp": 0,
+                "per_cell_unique_tp_sum": 0,
+                "distinct_repo_root_tp_ids": set(),
+                "matched_seed_ids": set(),
+                "matched_track_b_targets": set(),
+                "total_rmb": 0.0,
+                "total_requests": 0,
+                "total_execution_wall_time_s": 0.0,
+            },
+        )
+        st = c["status"]
+        agg["scheduled_cells_observed"] += 1
+        agg["status_breakdown"][st] = agg["status_breakdown"].get(st, 0) + 1
+        if st == "completed":
+            agg["completed_cells"] += 1
+            # Non-completed cells NEVER earn 0-FP clean success!
+            if c["fp"] == 0:
+                agg["clean_zero_fp_completed_cells"] += 1
+        if (c["tp"] + c["fp"]) > 0:
+            agg["cells_with_findings"] += 1
+        agg["tp"] += c["tp"]
+        agg["fp"] += c["fp"]
+        agg["per_cell_unique_tp_sum"] += len(c["unique_tp_root_causes"])
+        src_k = specs[c["snapshot_id"]]["source_kernel"]
+        for rcid in c["unique_tp_root_causes"]:
+            agg["distinct_repo_root_tp_ids"].add(f"{src_k}:{rcid}")
+        agg["matched_seed_ids"].update(c["matched_seed_ids"])
+        agg["matched_track_b_targets"].update(c["matched_track_b_targets"])
+        agg["total_rmb"] = round(agg["total_rmb"] + c["cell_rmb"], 6)
+        agg["total_requests"] += c["forwarded_requests"]
+        agg["total_execution_wall_time_s"] = round(
+            agg["total_execution_wall_time_s"] + c["execution_wall_time_s"], 3
+        )
+
+    out_cells = {
+        cid: {
+            **{k: v for k, v in c.items() if not isinstance(v, set)},
+            "unique_tp_count": len(c["unique_tp_root_causes"]),
+            "unique_tp_root_causes": sorted(c["unique_tp_root_causes"]),
+            "matched_seed_ids": sorted(c["matched_seed_ids"]),
+            "matched_track_b_targets": sorted(c["matched_track_b_targets"]),
+        }
+        for cid, c in sorted(per_cell.items())
+    }
+    out_agg = {}
+    for key, agg in sorted(arm_model_agg.items()):
+        denom = agg["tp"] + agg["fp"]
+        out_agg[key] = {
+            "arm": agg["arm"],
+            "model": agg["model"],
+            "scheduled_cells_observed": agg["scheduled_cells_observed"],
+            "completed_cells": agg["completed_cells"],
+            "status_breakdown": agg["status_breakdown"],
+            "cells_with_findings": agg["cells_with_findings"],
+            "clean_zero_fp_completed_cells": agg["clean_zero_fp_completed_cells"],
+            "tp": agg["tp"],
+            "fp": agg["fp"],
+            "precision_num": agg["tp"],
+            "precision_den": denom,
+            "micro_precision": round(agg["tp"] / denom, 4) if denom else None,
+            "per_cell_unique_tp_sum": agg["per_cell_unique_tp_sum"],
+            "distinct_repo_root_tp_count": len(agg["distinct_repo_root_tp_ids"]),
+            "distinct_repo_root_tp_ids": sorted(agg["distinct_repo_root_tp_ids"]),
+            "matched_seed_count": len(agg["matched_seed_ids"]),
+            "matched_seed_ids": sorted(agg["matched_seed_ids"]),
+            "matched_track_b_target_count": len(agg["matched_track_b_targets"]),
+            "matched_track_b_targets": sorted(agg["matched_track_b_targets"]),
+            "total_rmb": round(agg["total_rmb"], 4),
+            "total_requests": agg["total_requests"],
+            "total_execution_wall_time_s": agg["total_execution_wall_time_s"],
+        }
+
+    scored = {
+        "seal": seal,
+        "arm_model_aggregates": out_agg,
+        "per_cell": out_cells,
+    }
+    _write_json(blind_dir / "unblinded_scores.json", scored)
+    return scored
+
+
+# ---------------------------------------------------------------------------
+# Phase Matrix Helper & CLI Entrypoint
+# ---------------------------------------------------------------------------
+
+
+def default_arms_for_snapshot(phase: str, spec: dict[str, Any], requested_arms: list[str] | None) -> list[str]:
+    if requested_arms:
+        return list(requested_arms)
+    if phase == "dev_calibration" or phase == "phase4_dev20_longitudinal":
+        return ["v50_full"]
+    if phase == "phase3_confirmatory":
+        # Track C (4 x 7 = 28) + Track B (12 x 7 = 84) + Track A (6 x 6 = 36, excluding unsym_stage2) = 148 cells
+        if spec.get("track_code") in ("C", "B"):
+            return list(ALL_DYNAMIC_ARMS)
+        return list(PRIMARY_6_DYNAMIC_ARMS)
+    if phase.startswith("phase4_core10"):
+        return list(PRIMARY_6_DYNAMIC_ARMS)
+    return list(PRIMARY_6_DYNAMIC_ARMS)
+
+
+def default_snapshots_for_phase(phase: str, specs: dict[str, Any]) -> list[str]:
+    if phase == "dev_calibration":
+        return list(DEV20_CALIBRATION_5_SNAPSHOTS)
+    if phase == "phase4_dev20_longitudinal":
+        return list(specs.keys())
+    if phase == "phase3_confirmatory":
+        return list(specs.keys())
+    if phase.startswith("phase4_core10"):
+        core = [sid for sid, sp in specs.items() if sp.get("in_phase4_core10")]
+        if len(core) == 10:
+            return core
+    return list(specs.keys())
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(
+        description="Formal v5.0 prospective two-tier paper benchmark runner (equal 64-req envelope)."
+    )
+    ap.add_argument(
+        "cmd",
+        choices=[
+            "verify_arms",
+            "internal_worker",
+            "static",
+            "run",
+            "build_blind_packet",
+            "seal_and_unblind",
+        ],
+    )
+    ap.add_argument("--out-root", type=Path, default=DEFAULT_OUT_ROOT)
+    ap.add_argument("--tier", choices=["dev20", "fresh_holdout_v5"], default="fresh_holdout_v5")
+    ap.add_argument("--phase", default="dev_calibration")
+    ap.add_argument("--cells-subdir", default="cells")
+    ap.add_argument("--model", default="deepseek-v4.1-flash")
+    ap.add_argument("--arms", nargs="*", default=None)
+    ap.add_argument("--snapshots", nargs="*", default=None)
+    ap.add_argument("--global-cap-rmb", type=float, default=DEFAULT_GLOBAL_CAP_RMB)
+    ap.add_argument("--phase-cap-rmb", type=float, default=None)
+    ap.add_argument("--cell-cap-rmb", type=float, default=None)
+    ap.add_argument("--max-requests", type=int, default=UNIFORM_MAX_REQUESTS)
+    ap.add_argument("--timeout-s", type=int, default=UNIFORM_CELL_WALL_TIMEOUT_S)
+    ap.add_argument("--v42-worktree", type=Path, default=DEFAULT_V42_WORKTREE_DIR)
+    ap.add_argument("--worker-job", type=Path, default=None)
+    ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--verdicts", type=Path, default=None)
+    ap.add_argument("--codex-review", type=Path, default=None)
+    ap.add_argument("--include-static", action="store_true")
+    args = ap.parse_args(argv)
+
+    if args.cmd == "internal_worker":
+        if args.worker_job is None:
+            raise ValueError("--worker-job is required for internal_worker")
+        return _execute_internal_pipeline_worker(args.worker_job)
+
+    args.out_root.mkdir(parents=True, exist_ok=True)
+
+    if args.cmd == "verify_arms":
+        report = verify_arm_treatment_orthogonality()
+        wt = ensure_readonly_v42_worktree(args.v42_worktree)
+        report["v42_readonly_worktree"] = str(wt)
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.cmd == "static":
+        res = run_static_baselines_for_tier(args.out_root, tier=args.tier, snapshot_filter=args.snapshots)
+        for cid, v in res.items():
+            print(f"[STATIC:{args.tier}] {cid}: status={v['status']} findings={len(v['findings'])} time={v['wall_time_s']}s")
+        return 0
+
+    if args.cmd == "run":
+        if args.phase == "phase0":
+            raise RuntimeError("Phase 0 does not run full benchmark cells.")
+        verify_arm_treatment_orthogonality()
+        registry = load_tier_registry(args.out_root, args.tier)
+        specs = registry["specs"]
+
+        api_key, channel = _load_bailian_key_and_channel()
+        eff_cell_cap = (
+            float(args.cell_cap_rmb)
+            if args.cell_cap_rmb is not None
+            else default_cell_cap_rmb_for_model(args.model)
+        )
+        ledger = GlobalRmbLedger(
+            args.out_root / "global_rmb_ledger.json",
+            global_cap_rmb=args.global_cap_rmb,
+            phase_name=args.phase,
+            phase_cap_rmb=args.phase_cap_rmb,
+            billing_channel=channel,
+        )
+        sids = args.snapshots or default_snapshots_for_phase(args.phase, specs)
+        cells_base = args.out_root / args.cells_subdir
+        print(
+            f"[RUN:{args.phase}|tier={args.tier}] snapshots={len(sids)} model={args.model} "
+            f"max_req={args.max_requests} cell_cap=¥{eff_cell_cap:.2f} "
+            f"| start_global_rmb=¥{ledger.total_rmb():.4f} phase_rmb=¥{ledger.phase_rmb():.4f}",
+            flush=True,
+        )
+
+        for snap_idx, sid in enumerate(sids):
+            spec = specs[sid]
+            snap_arms_base = default_arms_for_snapshot(args.phase, spec, args.arms)
+            ordered_arms = counterbalanced_arms_for_snapshot(snap_arms_base, snap_idx)
+            for arm_ord, arm in enumerate(ordered_arms):
+                cid = f"{sid}__{args.model}__{arm}"
+                cdir = cells_base / cid
+                res_file = cdir / "cell_result.json"
+                if args.resume and res_file.exists():
+                    prev = json.loads(res_file.read_text(encoding="utf-8"))
+                    if prev.get("status") == "completed":
+                        print(f"[SKIP] {cid} already completed (rmb=¥{prev['proxy']['cell_rmb']:.4f})", flush=True)
+                        continue
+                if ledger.remaining_rmb() < 0.05:
+                    print(f"[STOP] Budget fuse reached (remaining=¥{ledger.remaining_rmb():.4f})", flush=True)
+                    return 0
+
+                print(f">>> Running {cid} [order={arm_ord}] (global=¥{ledger.total_rmb():.4f}) ...", flush=True)
+                with isolated_snapshot_sandbox(sid, registry=registry) as (sb, _h, _mat):
+                    if arm in INTERNAL_PIPELINE_ARMS:
+                        r = run_arm_internal_pipeline(
+                            snapshot_id=sid,
+                            spec=spec,
+                            model=args.model,
+                            arm=arm,
+                            sandbox=sb,
+                            cell_dir=cdir,
+                            api_key=api_key,
+                            global_ledger=ledger,
+                            cell_cap_rmb=eff_cell_cap,
+                            max_requests=args.max_requests,
+                            timeout_s=args.timeout_s,
+                            v42_worktree_dir=args.v42_worktree,
+                            arm_order_index=arm_ord,
+                        )
+                    elif arm == "opencode_native":
+                        r = run_arm_opencode(
+                            snapshot_id=sid,
+                            spec=spec,
+                            model=args.model,
+                            with_mcp_nav=False,
+                            sandbox=sb,
+                            cell_dir=cdir,
+                            api_key=api_key,
+                            global_ledger=ledger,
+                            cell_cap_rmb=eff_cell_cap,
+                            max_requests=args.max_requests,
+                            timeout_s=args.timeout_s,
+                            arm_order_index=arm_ord,
+                        )
+                    elif arm == "opencode_mcp_nav8":
+                        r = run_arm_opencode(
+                            snapshot_id=sid,
+                            spec=spec,
+                            model=args.model,
+                            with_mcp_nav=True,
+                            sandbox=sb,
+                            cell_dir=cdir,
+                            api_key=api_key,
+                            global_ledger=ledger,
+                            cell_cap_rmb=eff_cell_cap,
+                            max_requests=args.max_requests,
+                            timeout_s=args.timeout_s,
+                            arm_order_index=arm_ord,
+                        )
+                    elif arm == "claudecode_native":
+                        r = run_arm_claudecode(
+                            snapshot_id=sid,
+                            spec=spec,
+                            model=args.model,
+                            sandbox=sb,
+                            cell_dir=cdir,
+                            api_key=api_key,
+                            global_ledger=ledger,
+                            cell_cap_rmb=eff_cell_cap,
+                            max_requests=args.max_requests,
+                            timeout_s=args.timeout_s,
+                            arm_order_index=arm_ord,
+                        )
+                    else:
+                        raise ValueError(f"Unsupported dynamic arm: {arm}")
+
+                p = r["proxy"]
+                print(
+                    f"<<< Done {cid}: status={r['status']} findings={len(r['findings'])} "
+                    f"reqs={p['forwarded_requests']}/{p['max_requests_cap']} refused={p['refused_requests']} "
+                    f"cell_rmb=¥{p['cell_rmb']:.4f} global_rmb=¥{p['global_rmb_after']:.4f} "
+                    f"exec_t={r['execution_wall_time_s']}s clean_t={r['accounting_and_cleanup_time_s']}s",
+                    flush=True,
+                )
+        return 0
+
+    if args.cmd == "build_blind_packet":
+        sids_set = set(args.snapshots) if args.snapshots else None
+        info = build_blind_packet_v50(
+            args.out_root,
+            tier=args.tier,
+            phase_tag=args.phase,
+            cells_subdir=args.cells_subdir,
+            include_static=args.include_static,
+            snapshot_ids=sids_set,
+        )
+        print(json.dumps(info, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.cmd == "seal_and_unblind":
+        if args.verdicts is None:
+            raise ValueError("--verdicts is required for seal_and_unblind")
+        scored = seal_and_unblind_verdicts_v50(
+            args.out_root,
+            tier=args.tier,
+            phase_tag=args.phase,
+            verdicts_path=args.verdicts,
+            codex_review_path=args.codex_review,
+            cells_subdir=args.cells_subdir,
+        )
+        print(json.dumps(scored["arm_model_aggregates"], ensure_ascii=False, indent=2))
+        return 0
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

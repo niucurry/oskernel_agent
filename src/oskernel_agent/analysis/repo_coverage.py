@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import random
+import re
 import tomllib
 from pathlib import Path
 
@@ -17,6 +18,61 @@ from .read_coverage import check_requirements, read_requirements, source_functio
 
 _CODE_SUFFIXES = {".c", ".h", ".cc", ".cpp", ".hpp", ".rs"}
 _IMPL_SUFFIXES = {".c", ".cc", ".cpp", ".rs"}
+_HEADER_SUFFIXES = {".h", ".hpp"}
+
+_FN_LIKE_MACRO_START_RE = re.compile(r"^\s*#\s*define\s+([A-Za-z_][A-Za-z0-9_]*)\(")
+_EXEC_MACRO_BODY_RE = re.compile(
+    r"(?:\b(?:if|else|for|while|do|switch|case|goto|return)\b"
+    r"|&&|\|\|"
+    r"|<=|>=|==|!="
+    r"|->|\[\s*[^\]\s]"
+    r"|\?\s*[^:]+\s*:"
+    r"|(?:^|[^A-Za-z0-9_])[<>](?!=|<|>))"
+)
+
+
+def header_has_executable_logic(raw_text: str, function_count: int = 0) -> bool:
+    """Return True iff a C/C++ header contains inline/defined functions or executable function-like macros."""
+    if int(function_count) > 0:
+        return True
+    if not raw_text:
+        return False
+    lines = raw_text.splitlines()
+    n = len(lines)
+    idx = 0
+    while idx < n:
+        line = lines[idx]
+        m = _FN_LIKE_MACRO_START_RE.match(line)
+        if not m:
+            idx += 1
+            continue
+        end_idx = idx
+        while end_idx + 1 < n and lines[end_idx].rstrip().endswith("\\") and (end_idx - idx) < 200:
+            end_idx += 1
+        joined = "\n".join(ln.rstrip().rstrip("\\") for ln in lines[idx : end_idx + 1])
+        # Strip block comments, line comments, and string/char literals before checking operators/control-flow.
+        cleaned = re.sub(r"/\*.*?\*/", " ", joined, flags=re.S)
+        cleaned = re.sub(r"//[^\n]*", " ", cleaned)
+        cleaned = re.sub(r'"(?:\\.|[^"\\])*"', '""', cleaned)
+        cleaned = re.sub(r"'(?:\\.|[^'\\])*'", "''", cleaned)
+        # Remove `#define NAME(params)` header prefix so parameter lists don't false-trigger.
+        pdepth = 0
+        body_pos = 0
+        seen_lparen = False
+        for ci, ch in enumerate(cleaned):
+            if ch == "(":
+                pdepth += 1
+                seen_lparen = True
+            elif ch == ")" and seen_lparen:
+                pdepth -= 1
+                if pdepth == 0:
+                    body_pos = ci + 1
+                    break
+        body = cleaned[body_pos:].strip()
+        if body and _EXEC_MACRO_BODY_RE.search(body):
+            return True
+        idx = end_idx + 1
+    return False
 _SKIP_DIRS = {
     ".git", "node_modules", "__pycache__", "target", "build", "dist",
     "vendor", "third_party", "thirdparty", "external", "test", "tests",
@@ -269,6 +325,15 @@ def build_repo_symbol_graph(
                 alias_mod = file_mod + tuple(ov.get("mod_stack") or ()) + (ov["mod_name"],)
                 rust_file_extra_mods.setdefault(target_rel, []).append(alias_mod)
 
+        is_header = suffix in _HEADER_SUFFIXES
+        exec_hdr = False
+        if is_header:
+            try:
+                raw_hdr_txt = (root / rel).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                raw_hdr_txt = ""
+            exec_hdr = header_has_executable_logic(raw_hdr_txt, len(funcs))
+
         files[rel] = {
             "path": rel,
             "sha256": inv["sha256"],
@@ -276,6 +341,8 @@ def build_repo_symbol_graph(
             "status": inv["status"],
             "function_count": len(funcs),
             "is_impl": suffix in _IMPL_SUFFIXES,
+            "is_header": is_header,
+            "has_executable_header_logic": exec_hdr,
             "language": "rust" if is_rust else "c_family",
         }
         if is_rust:

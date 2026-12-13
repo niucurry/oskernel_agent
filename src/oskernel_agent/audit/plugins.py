@@ -45,6 +45,17 @@ def _scoped_files(graph: dict[str, Any], scope_files: list[str] | None) -> list[
     return [f for f in files if f in allow]
 
 
+def _is_plugin_scannable(graph: dict[str, Any], rel: str, scope_files: list[str] | None) -> bool:
+    finfo = (graph.get("files") or {}).get(rel) or {}
+    if finfo.get("is_impl") or finfo.get("has_executable_header_logic"):
+        return True
+    if scope_files is not None:
+        allow = {str(s).replace("\\", "/").lstrip("./") for s in scope_files}
+        if rel in allow:
+            return True
+    return False
+
+
 def _read_file_text(repo: Path, rel: str) -> tuple[str, list[str]]:
     p = (repo / rel).resolve()
     p.relative_to(repo.resolve())
@@ -138,7 +149,7 @@ class HardcodeIntegrityPlugin(AuditPlugin):
         out: list[dict[str, Any]] = []
         seen_fn_rule: set[tuple[str, str, str]] = set()
         for rel in _scoped_files(graph, scope_files):
-            if not (graph.get("files") or {}).get(rel, {}).get("is_impl"):
+            if not _is_plugin_scannable(graph, rel, scope_files):
                 continue
             try:
                 text, lines = _read_file_text(repo, rel)
@@ -207,7 +218,7 @@ class StaticS1StubPlugin(AuditPlugin):
 
         for fn_id, fn in sorted((graph.get("functions") or {}).items()):
             rel = fn["path"]
-            if rel not in allowed or not (graph.get("files") or {}).get(rel, {}).get("is_impl"):
+            if rel not in allowed or not _is_plugin_scannable(graph, rel, scope_files):
                 continue
             if rel not in file_cache:
                 try:
@@ -341,7 +352,7 @@ class BuiltInS2S3StaticPlugin(AuditPlugin):
     ) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         for rel in _scoped_files(graph, scope_files):
-            if not (graph.get("files") or {}).get(rel, {}).get("is_impl"):
+            if not _is_plugin_scannable(graph, rel, scope_files):
                 continue
             try:
                 text, lines = _read_file_text(repo, rel)

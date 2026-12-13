@@ -35,12 +35,14 @@ from .repo_index import FrozenRepoIndex, _CALL_TOKEN_RE, _C_KEYWORDS, _COMMON_ME
 from .slicer import _IDENT_STOPWORDS
 
 _LIFECYCLE_ACQUIRE_STEMS = (
-    "new", "create", "open", "alloc", "init", "register", "insert", "add", "attach",
-    "connect", "bind", "map", "lock", "acquire", "get", "start", "arm", "spawn", "fork", "clone",
+    "new", "create", "open", "alloc", "allocate", "reserve", "init", "setup", "enable",
+    "register", "insert", "add", "attach", "connect", "bind", "map", "lock", "acquire",
+    "get", "start", "arm", "spawn", "fork", "clone",
 )
 _LIFECYCLE_RELEASE_STEMS = (
-    "drop", "destroy", "close", "free", "deinit", "unregister", "remove", "del", "detach",
-    "disconnect", "unbind", "unmap", "unlock", "release", "put", "stop", "disarm", "exit", "clear",
+    "drop", "destroy", "delete", "close", "free", "deinit", "cleanup", "teardown", "cancel",
+    "reset", "disable", "unregister", "remove", "del", "detach", "disconnect", "unbind",
+    "unmap", "unlock", "release", "put", "stop", "disarm", "exit", "clear",
 )
 _GUARD_PAT = re.compile(r"\b(?:if|match|ensure!|ok_or|ok_or_else|map_err|return\s+Err|return\s+-E[A-Z0-9_]+)\b")
 _ERR_CODE_PAT = re.compile(r"\b(?:AxError::[A-Za-z0-9_]+|LinuxError::[A-Za-z0-9_]+|E[A-Z]{2,12})\b")
@@ -213,8 +215,15 @@ def _classify_lifecycle_role(fn_name: str, impl_trait: str = "") -> str | None:
 class HostCartographer:
     """Zero-LLM-cost typed relational index & multi-view discovery unit builder."""
 
-    def __init__(self, repo_index: FrozenRepoIndex, manifest_files: list[str]) -> None:
+    def __init__(
+        self,
+        repo_index: FrozenRepoIndex,
+        manifest_files: list[str],
+        *,
+        enable_1hop_readonly_context: bool = False,
+    ) -> None:
         self.repo_index = repo_index
+        self.enable_1hop_readonly_context = bool(enable_1hop_readonly_context)
         # Deterministically sort & deduplicate manifest files so relation discovery is 100% manifest-order invariant.
         self.manifest_files = sorted(dict.fromkeys(f for f in manifest_files if f in repo_index.files))
         self.manifest_set = set(self.manifest_files)
@@ -295,9 +304,27 @@ class HostCartographer:
             if nm not in {"new", "default", "fmt", "drop", "from", "into"}:
                 by_method_across_files[nm].append(fn)
 
+        def _find_1hop_external_trait_peers(tr_name: str, meth_name: str) -> list[dict[str, Any]]:
+            if not self.enable_1hop_readonly_context or not tr_name:
+                return []
+            ext_peers: list[dict[str, Any]] = []
+            for d in self.repo_index.qual_definitions.get(f"{tr_name}::{meth_name}", []):
+                if d.get("kind") == "fn" and d["file"] not in self.manifest_set:
+                    ext_peers.append({
+                        "file": d["file"],
+                        "name": d["name"],
+                        "impl_type": d.get("impl_type") or Path(d["file"]).stem,
+                        "start_line": int(d["start_line"]),
+                        "end_line": min(int(d["end_line"]), int(d["start_line"]) + 39),
+                        "tag": f"readonly_peer:{tr_name}::{meth_name}",
+                    })
+            ext_peers.sort(key=lambda x: (x["file"], x["start_line"]))
+            return ext_peers[:2]
+
         seen_peer_keys: set[str] = set()
         for (tr, nm), members in sorted(by_trait_method.items()):
-            if len(members) < 2:
+            ext_ro_peers = _find_1hop_external_trait_peers(tr, nm)
+            if len(members) < 2 and not (len(members) == 1 and ext_ro_peers):
                 continue
             summaries = [_fn_body_summary(self.repo_index.files[m["file"]], m) for m in members]
             member_rows = [
@@ -320,11 +347,12 @@ class HostCartographer:
                 "interface": tr,
                 "method": nm,
                 "member_count": len(member_rows),
-                "has_divergence": dev_prof["has_divergence"],
+                "has_divergence": dev_prof["has_divergence"] or bool(ext_ro_peers),
                 "max_deviance_score": dev_prof["max_deviance_score"],
                 "deviant_members": dev_prof["deviant_members"],
                 "feature_beliefs": dev_prof["feature_beliefs"],
                 "members": member_rows,
+                "readonly_external_peers": ext_ro_peers,
             })
 
         # Fallback interface-like peer methods across >=3 distinct manifest files/types (covers C vtables & untraited dispatch methods!)
@@ -449,8 +477,8 @@ class HostCartographer:
             })
 
         # 2. Entry-to-Backend Vertical Contract Chains
-        # Entrypoints: `sys_*` functions, dispatcher functions in `syscall/`, C RTOS APIs,
-        # OR manifest functions directly invoked from external `sys_*`/`syscall` callers or top-layer VFS dispatchers!
+        # Cross-language root parity: `sys_*` / `syscall/` dispatchers, functions invoked from external
+        # syscall callers, OR any `.c` / `.h` / `.rs` manifest function with no cross-file caller inside manifest!
         entrypoints = []
         for fn in manifest_fns:
             nm = fn["name"]
@@ -465,9 +493,8 @@ class HostCartographer:
             if (
                 nm.startswith("sys_")
                 or "syscall" in fn["file"]
-                or nm.startswith(("_tx_", "tx_", "xQueue", "vQueue"))
                 or ext_sys_callers
-                or (fn["file"].endswith(".c") and not in_manifest_callers)
+                or (fn["file"].endswith((".c", ".h", ".rs")) and not in_manifest_callers)
             ):
                 fn_copy = dict(fn)
                 if ext_sys_callers:
@@ -485,6 +512,7 @@ class HostCartographer:
             hop1_by_key: dict[tuple[str, int, int, str], dict[str, Any]] = {}
             hop2_by_key: dict[tuple[str, int, int, str], dict[str, Any]] = {}
             unresolved_externals: list[str] = []
+            readonly_ext_callees: list[dict[str, Any]] = []
 
             for cname in sorted(hop1_call_map.keys()):
                 ep_call_lines = sorted(set(hop1_call_map[cname]))
@@ -540,18 +568,32 @@ class HostCartographer:
                                                 "end_line": int(md["end_line"]),
                                             },
                                         }
-                elif cname in self.repo_index.definitions:
-                    # Defined in repo outside manifest (available on demand for verification!)
-                    ext_files = sorted({d["file"] for d in self.repo_index.definitions[cname]})
-                    unresolved_externals.append(f"{cname}@{ext_files[0]}")
+                elif cname in self.repo_index.definitions and cname not in _COMMON_METHOD_NAMES:
+                    # Defined in repo outside manifest (available on demand & optional 1-hop read-only context!)
+                    ext_defs = sorted(
+                        [d for d in self.repo_index.definitions[cname] if d["file"] not in self.manifest_set],
+                        key=lambda d: (0 if d.get("kind") == "fn" else 1, d["file"], int(d["start_line"])),
+                    )
+                    if ext_defs:
+                        ed0 = ext_defs[0]
+                        unresolved_externals.append(f"{cname}@{ed0['file']}")
+                        if self.enable_1hop_readonly_context and len(readonly_ext_callees) < 3:
+                            readonly_ext_callees.append({
+                                "file": ed0["file"],
+                                "name": cname,
+                                "start_line": int(ed0["start_line"]),
+                                "end_line": min(int(ed0["end_line"]), int(ed0["start_line"]) + 41),
+                                "entry_callsite_lines": list(ep_call_lines),
+                                "tag": f"readonly_callee:{cname}",
+                            })
 
             # Deterministically sort targets before bounded truncation so manifest order NEVER affects relations!
             hop1_targets = [hop1_by_key[k] for k in sorted(hop1_by_key.keys())][:5]
             hop2_targets = [hop2_by_key[k] for k in sorted(hop2_by_key.keys()) if k not in hop1_by_key][:6]
 
-            # Require at least one cross-file hop inside manifest to form a true cross-file vertical chain
+            # Require either >=1 cross-file hop inside manifest OR (when 1-hop read-only context is enabled) >=1 direct repo callee outside manifest
             cross_hops = [t for t in (hop1_targets + hop2_targets) if t["file"] != ep["file"]]
-            if not cross_hops:
+            if not cross_hops and not (self.enable_1hop_readonly_context and readonly_ext_callees):
                 continue
 
             # Qualified, span-bearing relation ID guarantees zero collisions in `rel_universe`!
@@ -570,6 +612,7 @@ class HostCartographer:
                 "hop2_backends": hop2_targets,
                 "distinct_files": sorted({ep["file"]} | {t["file"] for t in cross_hops}),
                 "external_callees_outside_manifest": sorted(set(unresolved_externals))[:6],
+                "readonly_external_callees": readonly_ext_callees,
             })
 
         # 3. Lifecycle Coupling Pairs: link acquire <-> release strictly by shared `impl_type` OR shared rare struct field!
@@ -581,6 +624,27 @@ class HostCartographer:
                 acquires.append((fn, self._extract_fields_in_span(fn["file"], fn["start_line"], fn["end_line"])))
             elif role == "release":
                 releases.append((fn, self._extract_fields_in_span(fn["file"], fn["start_line"], fn["end_line"])))
+
+        ext_releases: list[tuple[dict[str, Any], set[str]]] = []
+        ext_acquires: list[tuple[dict[str, Any], set[str]]] = []
+        if self.enable_1hop_readonly_context and (acquires or releases):
+            manifest_types = {fn.get("impl_type") for fn, _ in (acquires + releases) if fn.get("impl_type")}
+            manifest_flds = set().union(*(flds for _, flds in (acquires + releases))) if (acquires or releases) else set()
+            for rf, rf_fns in sorted(self.repo_index.file_functions.items()):
+                if rf in self.manifest_set:
+                    continue
+                for rfn in rf_fns:
+                    r_role = _classify_lifecycle_role(rfn["name"], rfn.get("impl_trait", ""))
+                    if r_role not in ("acquire", "release"):
+                        continue
+                    same_ty = bool(rfn.get("impl_type") and rfn.get("impl_type") in manifest_types)
+                    rflds = self._extract_fields_in_span(rf, rfn["start_line"], rfn["end_line"]) if (same_ty or manifest_flds) else set()
+                    if not same_ty and not (rflds & manifest_flds):
+                        continue
+                    if r_role == "release" and len(ext_releases) < 16:
+                        ext_releases.append((rfn, rflds))
+                    elif r_role == "acquire" and len(ext_acquires) < 16:
+                        ext_acquires.append((rfn, rflds))
 
         seen_lc: set[tuple[str, int, str, int]] = set()
         for acq, acq_flds in acquires:
@@ -605,7 +669,69 @@ class HostCartographer:
                     "cross_file": acq["file"] != rel_fn["file"],
                     "acquire": {"file": acq["file"], "name": acq["name"], "start_line": acq["start_line"], "end_line": acq["end_line"]},
                     "release": {"file": rel_fn["file"], "name": rel_fn["name"], "start_line": rel_fn["start_line"], "end_line": rel_fn["end_line"]},
+                    "readonly_counterpart": None,
                 })
+            # 1-hop out-of-manifest release counterpart as read-only repo context
+            for ext_rel_fn, ext_rel_flds in ext_releases:
+                same_owner = bool(acq.get("impl_type") and acq.get("impl_type") == ext_rel_fn.get("impl_type"))
+                shared_flds = sorted(acq_flds & ext_rel_flds)
+                if not same_owner and len(shared_flds) < 2:
+                    continue
+                key_lc = (acq["file"], acq["start_line"], ext_rel_fn["file"], ext_rel_fn["start_line"])
+                if key_lc in seen_lc:
+                    continue
+                seen_lc.add(key_lc)
+                self.lifecycle_pairs.append({
+                    "pair_id": (
+                        f"life_ro:{acq['file']}:{acq['start_line']}-{acq['end_line']}:{acq['name']}"
+                        f"<->{ext_rel_fn['file']}:{ext_rel_fn['start_line']}:{ext_rel_fn['name']}"
+                    ),
+                    "owner_type": acq.get("impl_type") or ext_rel_fn.get("impl_type") or "",
+                    "shared_fields": shared_flds[:5],
+                    "cross_file": True,
+                    "acquire": {"file": acq["file"], "name": acq["name"], "start_line": acq["start_line"], "end_line": acq["end_line"]},
+                    "release": {"file": acq["file"], "name": acq["name"], "start_line": acq["start_line"], "end_line": acq["end_line"]},
+                    "readonly_counterpart": {
+                        "role": "release",
+                        "file": ext_rel_fn["file"],
+                        "name": ext_rel_fn["name"],
+                        "start_line": int(ext_rel_fn["start_line"]),
+                        "end_line": min(int(ext_rel_fn["end_line"]), int(ext_rel_fn["start_line"]) + 41),
+                        "tag": f"readonly_release:{ext_rel_fn['name']}",
+                    },
+                })
+                break
+
+        for rel_fn, rel_flds in releases:
+            for ext_acq_fn, ext_acq_flds in ext_acquires:
+                same_owner = bool(rel_fn.get("impl_type") and rel_fn.get("impl_type") == ext_acq_fn.get("impl_type"))
+                shared_flds = sorted(rel_flds & ext_acq_flds)
+                if not same_owner and len(shared_flds) < 2:
+                    continue
+                key_lc = (ext_acq_fn["file"], ext_acq_fn["start_line"], rel_fn["file"], rel_fn["start_line"])
+                if key_lc in seen_lc:
+                    continue
+                seen_lc.add(key_lc)
+                self.lifecycle_pairs.append({
+                    "pair_id": (
+                        f"life_ro:{ext_acq_fn['file']}:{ext_acq_fn['start_line']}:{ext_acq_fn['name']}"
+                        f"<->{rel_fn['file']}:{rel_fn['start_line']}-{rel_fn['end_line']}:{rel_fn['name']}"
+                    ),
+                    "owner_type": rel_fn.get("impl_type") or ext_acq_fn.get("impl_type") or "",
+                    "shared_fields": shared_flds[:5],
+                    "cross_file": True,
+                    "acquire": {"file": rel_fn["file"], "name": rel_fn["name"], "start_line": rel_fn["start_line"], "end_line": rel_fn["end_line"]},
+                    "release": {"file": rel_fn["file"], "name": rel_fn["name"], "start_line": rel_fn["start_line"], "end_line": rel_fn["end_line"]},
+                    "readonly_counterpart": {
+                        "role": "acquire",
+                        "file": ext_acq_fn["file"],
+                        "name": ext_acq_fn["name"],
+                        "start_line": int(ext_acq_fn["start_line"]),
+                        "end_line": min(int(ext_acq_fn["end_line"]), int(ext_acq_fn["start_line"]) + 41),
+                        "tag": f"readonly_acquire:{ext_acq_fn['name']}",
+                    },
+                })
+                break
 
         # 4. Orphan One-Sided Global Resource Tables & Atomic-Context User-Copy Hazards
         _STATIC_TBL_RE = re.compile(r"\bstatic\s+(?:ref\s+)?([A-Z][A-Z0-9_]{3,})\b")
@@ -654,7 +780,10 @@ class HostCartographer:
                             "line": abs_ln,
                             "start_line": max(fn["start_line"], abs_ln - 8),
                             "end_line": min(fn["end_line"], abs_ln + 8),
-                            "note": f"原子上下文风险 `{mf}:{abs_ln}` (`{fn['name']}`)：持锁或临时锁守卫存活期间执行用户态内存拷贝（缺页异常可致死锁/内核崩溃）。",
+                            "note": (
+                                f"持锁拷贝待核实点 `{mf}:{abs_ln}` (`{fn['name']}`)：持锁或锁守卫存活期间调用用户态/缓冲区拷贝原语，"
+                                "须结合底层拷贝原语实现核实其是否真实可能休眠、阻塞或触发可睡眠缺页路径（若底层为纯软件页表查表或原子内存访问则非休眠违背）。"
+                            ),
                         })
                         break
 
@@ -759,15 +888,56 @@ class HostCartographer:
                 tot_lines += cur_hi - cur_lo + 1
             return merged_slices, tot_lines
 
-        def _register_unit(view_kind: str, title: str, code_notes: str, spans: list[tuple[str, int, int, str]]) -> bool:
+        def _coalesce_readonly_spans(raw_ro_spans: list[tuple[str, int, int, str]], max_ro_lines: int = 90) -> list[dict[str, Any]]:
+            if not raw_ro_spans or not self.enable_1hop_readonly_context:
+                return []
+            by_file: dict[str, list[tuple[int, int, str]]] = defaultdict(list)
+            for f, s, e, tag in raw_ro_spans:
+                if f in self.manifest_set or f not in self.repo_index.files:
+                    continue
+                total_f = len(self.repo_index.files[f])
+                lo = max(1, int(s))
+                hi = min(total_f, int(e))
+                if hi >= lo:
+                    by_file[f].append((lo, hi, tag))
+            out_ro: list[dict[str, Any]] = []
+            used_ro = 0
+            for f in sorted(by_file.keys()):
+                segs = sorted(by_file[f], key=lambda x: (x[0], x[1]))
+                cur_lo, cur_hi, cur_tags = segs[0][0], segs[0][1], [segs[0][2]]
+                for lo, hi, tg in segs[1:]:
+                    if lo <= cur_hi + 4:
+                        cur_hi = max(cur_hi, hi)
+                        if tg not in cur_tags:
+                            cur_tags.append(tg)
+                    else:
+                        ln_cnt = cur_hi - cur_lo + 1
+                        if used_ro + ln_cnt <= max_ro_lines:
+                            out_ro.append({"path": f, "start_line": cur_lo, "end_line": cur_hi, "tags": cur_tags})
+                            used_ro += ln_cnt
+                        cur_lo, cur_hi, cur_tags = lo, hi, [tg]
+                ln_cnt = cur_hi - cur_lo + 1
+                if used_ro + ln_cnt <= max_ro_lines:
+                    out_ro.append({"path": f, "start_line": cur_lo, "end_line": cur_hi, "tags": cur_tags})
+                    used_ro += ln_cnt
+            return out_ro
+
+        def _register_unit(
+            view_kind: str,
+            title: str,
+            code_notes: str,
+            spans: list[tuple[str, int, int, str]],
+            ro_spans: list[tuple[str, int, int, str]] | None = None,
+        ) -> bool:
             slices, tot = _coalesce_spans(spans)
             if not slices or tot == 0:
                 return False
+            ro_slices = _coalesce_readonly_spans(ro_spans or [])
             new_line_cnt = sum(
                 len(set(range(s["start_line"], s["end_line"] + 1)) - delivered_lines[s["path"]])
                 for s in slices
             )
-            if view_kind != "residual_coverage" and new_line_cnt < 15 and len(slices) < 2:
+            if view_kind != "residual_coverage" and new_line_cnt < 15 and len(slices) < 2 and not ro_slices:
                 return False
             uid = f"unit-{len(units) + 1:02d}-{view_kind[:4]}"
             for s in slices:
@@ -780,6 +950,8 @@ class HostCartographer:
                 "files": sorted({s["path"] for s in slices}),
                 "file_ranges": slices,
                 "chunks": [{"path": s["path"], "start_line": s["start_line"], "end_line": s["end_line"]} for s in slices],
+                "readonly_context_ranges": ro_slices,
+                "readonly_context_lines": sum(int(r["end_line"]) - int(r["start_line"]) + 1 for r in ro_slices),
                 "total_lines": tot,
                 "newly_covered_lines": new_line_cnt,
             })
@@ -834,13 +1006,25 @@ class HostCartographer:
                             "via_hop1": (via["file"], int(via["start_line"]), int(via["end_line"])) if via else None,
                             "hop1_callsite_lines": list(h2.get("hop1_callsite_lines") or []),
                         })
+                ro_vc_spans = [
+                    (rc["file"], int(rc["start_line"]), int(rc["end_line"]), str(rc.get("tag") or "readonly_callee"))
+                    for rc in (vc.get("readonly_external_callees") or [])
+                ]
+                ro_callsite_reqs = [
+                    list(rc.get("entry_callsite_lines") or [])
+                    for rc in (vc.get("readonly_external_callees") or [])
+                ]
+                for rc in (vc.get("readonly_external_callees") or []):
+                    for cln in (rc.get("entry_callsite_lines") or [])[:1]:
+                        if cln > ep_hi:
+                            c_spans.append((ep_f, max(ep_lo, cln - 6), min(ep["end_line"], cln + 8), f"entry_callsite:{rc['name']}"))
                 note = (
                     f"- 纵向链 `{ep['file']}::{ep['name']}` -> "
                     f"转发 {[h['file']+':'+h['name'] for h in vc['hop1_forwarders']]} -> "
                     f"后端 {[h['file']+':'+h['name'] for h in vc['hop2_backends']]}"
                     + (f"（清单外可查依赖：{vc['external_callees_outside_manifest']}）" if vc["external_callees_outside_manifest"] else "")
                 )
-                w = 1.0 + 0.35 * max(0, len(vc["distinct_files"]) - 1) + 0.15 * min(4, len(vc["hop2_backends"]))
+                w = 1.0 + 0.35 * max(0, len(vc["distinct_files"]) - 1) + 0.15 * min(4, len(vc["hop2_backends"])) + (0.25 if ro_vc_spans else 0.0)
                 rid = vc["chain_id"]
                 if rid in rel_universe:
                     raise ValueError(f"Duplicate vertical relation ID in rel_universe: {rid}")
@@ -851,12 +1035,15 @@ class HostCartographer:
                     "entry": (ep_f, int(ep["start_line"]), int(ep["end_line"])),
                     "cross_h1_reqs": cross_h1_reqs,
                     "cross_h2_reqs": cross_h2_reqs,
+                    "ro_callsite_reqs": ro_callsite_reqs,
                     "spans": c_spans,
+                    "ro_spans": ro_vc_spans,
                     "note": note,
                 }
 
             for pg in self.peer_groups:
-                if len({m["file"] for m in pg["members"]}) < 2 and pg.get("kind") != "domain_object_peers":
+                ro_pg_peers = list(pg.get("readonly_external_peers") or [])
+                if len({m["file"] for m in pg["members"]}) < 2 and pg.get("kind") != "domain_object_peers" and not ro_pg_peers:
                     continue
                 c_spans = []
                 req_members: list[tuple[str, int, int]] = []
@@ -864,6 +1051,10 @@ class HostCartographer:
                     mf, ml, mr = _fn_span_cap(m, 115)
                     c_spans.append((mf, ml, mr, f"peer:{m['impl_type']}::{m['name']}"))
                     req_members.append((mf, ml, mr))
+                ro_pg_spans = [
+                    (rp["file"], int(rp["start_line"]), int(rp["end_line"]), str(rp.get("tag") or "readonly_peer"))
+                    for rp in ro_pg_peers
+                ]
                 matrix_rows = [
                     f"Peer 组 `{pg['interface']}::{pg['method']}`（成员数={pg['member_count']}，"
                     f"行为差异={pg['has_divergence']}，最大偏离度={pg.get('max_deviance_score', 0.0):.2f}）："
@@ -876,6 +1067,10 @@ class HostCartographer:
                         f"guards={m['guards']} ({m.get('guards_per_10loc', 0.0):.1f}/10L) locks={m['locks']} "
                         f"errs={m['errors']} stub_like={m['noop_or_stub_like']} dev={m.get('deviance_score', 0.0):.2f}{miss_s}"
                     )
+                for rp in ro_pg_peers:
+                    matrix_rows.append(
+                        f"  * [只读仓参考同族] `{rp['impl_type']}` ({rp['file']}:{rp['start_line']}-{rp['end_line']})"
+                    )
                 w = (2.0 if pg["has_divergence"] else 0.9) + 0.5 * min(4.0, float(pg.get("max_deviance_score", 0.0)))
                 if pg["group_id"] in rel_universe:
                     raise ValueError(f"Duplicate peer relation ID in rel_universe: {pg['group_id']}")
@@ -886,6 +1081,7 @@ class HostCartographer:
                     "members_req": req_members,
                     "min_members_req": min(3, len(req_members)),
                     "spans": c_spans,
+                    "ro_spans": ro_pg_spans,
                     "note": "\n".join(matrix_rows),
                 }
 
@@ -893,11 +1089,21 @@ class HostCartographer:
                 a, r = lp["acquire"], lp["release"]
                 af, al, ar = _fn_span_cap(a, 120)
                 rf, rl, rr = _fn_span_cap(r, 120)
-                c_spans = [(af, al, ar, f"acquire:{a['name']}"), (rf, rl, rr, f"release:{r['name']}")]
-                note = (
-                    f"- 生命周期对 `{lp['pair_id']}` (owner=`{lp['owner_type']}`, shared_fields={lp['shared_fields']}): "
-                    f"获取 `{a['file']}:{a['start_line']}-{a['end_line']}` <-> 释放/清理 `{r['file']}:{r['start_line']}-{r['end_line']}`"
-                )
+                ro_cp = lp.get("readonly_counterpart")
+                if ro_cp:
+                    c_spans = [(af, al, ar, f"lifecycle_primary:{a['name']}")]
+                    ro_lp_spans = [(ro_cp["file"], int(ro_cp["start_line"]), int(ro_cp["end_line"]), str(ro_cp.get("tag") or "readonly_lifecycle"))]
+                    note = (
+                        f"- 生命周期对（含清单外只读配对）`{lp['pair_id']}` (owner=`{lp['owner_type']}`, shared_fields={lp['shared_fields']}): "
+                        f"清单内 `{a['file']}:{a['start_line']}-{a['end_line']}` <-> [只读参考 {ro_cp['role']}] `{ro_cp['file']}:{ro_cp['start_line']}-{ro_cp['end_line']}`"
+                    )
+                else:
+                    c_spans = [(af, al, ar, f"acquire:{a['name']}"), (rf, rl, rr, f"release:{r['name']}")]
+                    ro_lp_spans = []
+                    note = (
+                        f"- 生命周期对 `{lp['pair_id']}` (owner=`{lp['owner_type']}`, shared_fields={lp['shared_fields']}): "
+                        f"获取 `{a['file']}:{a['start_line']}-{a['end_line']}` <-> 释放/清理 `{r['file']}:{r['start_line']}-{r['end_line']}`"
+                    )
                 w = (2.2 if lp["cross_file"] else 0.8) + 0.25 * len(lp["shared_fields"])
                 if lp["pair_id"] in rel_universe:
                     raise ValueError(f"Duplicate lifecycle relation ID in rel_universe: {lp['pair_id']}")
@@ -907,6 +1113,7 @@ class HostCartographer:
                     "weight": round(w, 4),
                     "pair_req": ((af, al, ar), (rf, rl, rr)),
                     "spans": c_spans,
+                    "ro_spans": ro_lp_spans,
                     "note": note,
                 }
 
@@ -984,7 +1191,13 @@ class HostCartographer:
                             and _cov(req["target"][0], req["target"][1], req["target"][2], min_req=8)
                             for req in rinfo.get("cross_h2_reqs", [])
                         )
-                        if h1_ok or h2_ok:
+                        ro_ok = (
+                            not rinfo.get("cross_h1_reqs")
+                            and not rinfo.get("cross_h2_reqs")
+                            and bool(rinfo.get("ro_callsite_reqs"))
+                            and any(_cov_any_line(ef, req_lns) for req_lns in rinfo.get("ro_callsite_reqs", []))
+                        )
+                        if h1_ok or h2_ok or ro_ok:
                             witnessed.add(rid)
                     elif vk == "peer_matrix":
                         hits = sum(1 for mf, mlo, mhi in rinfo["members_req"] if _cov(mf, mlo, mhi))
@@ -1033,6 +1246,7 @@ class HostCartographer:
                     unassigned.remove(seed_id)
                     seed_r = rel_universe[seed_id]
                     cur_spans = list(seed_r["spans"])
+                    cur_ro_spans = list(seed_r.get("ro_spans") or [])
                     cur_notes = [seed_r["note"]]
                     cur_slices, cur_tot = _coalesce_spans(cur_spans)
                     if cur_tot > max_lines_per_unit + 140 and cur_spans:
@@ -1062,6 +1276,7 @@ class HostCartographer:
                         _, _, add_id, cur_slices, cur_tot = best_add
                         unassigned.remove(add_id)
                         cur_spans.extend(rel_universe[add_id]["spans"])
+                        cur_ro_spans.extend(rel_universe[add_id].get("ro_spans") or [])
                         cur_notes.append(rel_universe[add_id]["note"])
 
                     # Complete-witness credit set R_u over same-view relations (exact set cover ground truth!).
@@ -1075,6 +1290,7 @@ class HostCartographer:
                         "title": title_s,
                         "code_notes": rendered_notes,
                         "spans": cur_spans,
+                        "ro_spans": cur_ro_spans,
                         "slices": cur_slices,
                         "source_lines": cur_tot,
                         "rendered_cost": cur_tot + note_line_cost,
@@ -1087,7 +1303,12 @@ class HostCartographer:
                 # so dense cross-layer repos aren't arbitrarily clipped at 6 units while staying bounded).
                 cap_budget = (max_vertical_units + max_peer_units + max_lifecycle_units) * max_lines_per_unit
                 manifest_loc = sum(len(self.repo_index.files[f]) for f in self.manifest_files)
-                eff_budget = max(cap_budget, int(1.15 * manifest_loc))
+                if clean_base_shards is not None and self.enable_1hop_readonly_context:
+                    # Base shards already deliver 100% whole-function coverage; keep relational overlay budget
+                    # compact so Stage-1 + Stage-2 stays inside the uniform 64-request budget envelope.
+                    eff_budget = min(cap_budget, max(max_lines_per_unit * 2, int(0.85 * manifest_loc)))
+                else:
+                    eff_budget = max(cap_budget, int(1.15 * manifest_loc))
             else:
                 eff_budget = int(overlay_line_budget)
 
@@ -1097,11 +1318,29 @@ class HostCartographer:
                 rel_weights,
                 budget=eff_budget,
             )
+            if clean_base_shards is not None and self.enable_1hop_readonly_context and len(selected_bundles) > 3:
+                diverse_top: list[dict[str, Any]] = []
+                seen_vk: set[str] = set()
+                for b in selected_bundles:
+                    if b["view_kind"] not in seen_vk:
+                        diverse_top.append(b)
+                        seen_vk.add(b["view_kind"])
+                        if len(diverse_top) == 3:
+                            break
+                if len(diverse_top) < 3:
+                    for b in selected_bundles:
+                        if b not in diverse_top:
+                            diverse_top.append(b)
+                            if len(diverse_top) == 3:
+                                break
+                submodular_diag["pre_cap_selected_bundles"] = len(selected_bundles)
+                selected_bundles = diverse_top
+                submodular_diag["selected_bundles"] = len(selected_bundles)
             submodular_diag["relation_universe_size"] = len(rel_universe)
             submodular_diag["total_candidate_cost_lines"] = sum(int(b["rendered_cost"]) for b in candidate_bundles)
             submodular_diag["budget_binding"] = sum(int(b["rendered_cost"]) for b in candidate_bundles) > eff_budget
             for b in selected_bundles:
-                _register_unit(b["view_kind"], b["title"], b["code_notes"], b["spans"])
+                _register_unit(b["view_kind"], b["title"], b["code_notes"], b["spans"], ro_spans=b.get("ro_spans"))
         else:
             # Legacy v3.4 fixed-cap sequential greedy packing (preserved for direct controlled ablation).
             ranked_vc = sorted(
@@ -1651,11 +1890,11 @@ def solve_exact_bundle_cover(
 
 
 def render_multi_view_unit_for_prompt(repo_root: Path, repo_index: FrozenRepoIndex, unit: dict[str, Any]) -> str:
-    """Render a Multi-View discovery unit (with Host Structural Code Notes + non-contiguous slices)."""
+    """Render a Multi-View discovery unit (with Host Structural Code Notes, non-contiguous slices, and optional read-only repo context)."""
     parts = [
         f"=== 审计单元 {unit['shard_id']} [{unit['view_kind']}]：{unit['title']} ===",
         unit.get("code_notes", ""),
-        "\n【本单元交付的源码区间（主发现 location 必须落入以下任一已交付区间）】",
+        "\n【本单元交付的源码区间（主发现 location 必须落入以下任一已交付清单区间）】",
     ]
     for sl in unit["file_ranges"]:
         rel = sl["path"]
@@ -1665,4 +1904,23 @@ def render_multi_view_unit_for_prompt(repo_root: Path, repo_index: FrozenRepoInd
         sha = repo_index.file_sha256[rel][:16]
         numbered = "\n".join(f"{ln:4d}: {lines[ln - 1]}" for ln in range(lo, hi + 1))
         parts.append(f"--- FILE: {rel}:{lo}-{hi} [sha256={sha}; roles={tags}] ---\n{numbered}")
+    ro_ranges = unit.get("readonly_context_ranges") or []
+    if ro_ranges:
+        ro_blocks = [
+            "=== [READ-ONLY REPO CONTEXT — primary location must remain in manifest] ==="
+        ]
+        for rsl in ro_ranges:
+            rel = rsl["path"]
+            if rel not in repo_index.files:
+                continue
+            lo, hi = int(rsl["start_line"]), int(rsl["end_line"])
+            tags = ",".join(rsl.get("tags") or [])
+            lines = repo_index.files[rel]
+            sha = repo_index.file_sha256[rel][:16]
+            numbered = "\n".join(f"{ln:4d}: {lines[ln - 1]}" for ln in range(lo, hi + 1))
+            ro_blocks.append(
+                f"--- [READ-ONLY REPO CONTEXT — primary location must remain in manifest] {rel}:{lo}-{hi} [sha256={sha}; roles={tags}] ---\n{numbered}"
+            )
+        if len(ro_blocks) > 1:
+            parts.append("\n\n".join(ro_blocks))
     return "\n\n".join(p for p in parts if p)

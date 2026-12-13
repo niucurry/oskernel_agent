@@ -61,6 +61,9 @@ _RUST_TRAIT_RE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?trait\s
 _C_MACRO_DEF_RE = re.compile(r"^\s*#\s*define\s+([A-Za-z_][A-Za-z0-9_]{2,})\b")
 _CALL_TOKEN_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]{2,})\s*\(")
 _RUST_QUAL_CALL_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]{2,})::([A-Za-z_][A-Za-z0-9_]{2,})\s*\(")
+_RUST_QUAL_PATH_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]+)+)\b")
+_RUST_USE_STMT_RE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?use\s+(.+?);\s*$")
+_RUST_USE_AS_PAIR_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_:]*)\s+as\s+([A-Za-z_][A-Za-z0-9_]*)\b")
 _FIELD_ACCESS_RE = re.compile(r"(?:->|\.)\s*([A-Za-z_][A-Za-z0-9_]{3,})\b")
 _CFG_MOD_RE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]+)\s*;")
 _PATH_ATTR_RE = re.compile(r'#\[path\s*=\s*"([^"]+)"\]')
@@ -412,6 +415,10 @@ class FrozenRepoIndex:
         self.file_functions: dict[str, list[dict[str, Any]]] = defaultdict(list)
         self.traits: dict[str, list[dict[str, Any]]] = defaultdict(list)
         self.extern_trait_aliases: dict[str, str] = {}
+        self.reexport_aliases: dict[str, list[str]] = defaultdict(list)
+        self._pending_rust_use_aliases: list[tuple[str, str, str, str]] = []
+        self.file_macro_spans: dict[str, list[tuple[int, int, str]]] = defaultdict(list)
+        self.header_declared_fns: set[str] = set()
         self.macro_fn_targets: dict[str, list[str]] = defaultdict(list)
         self._raw_macro_bodies: dict[str, list[str]] = defaultdict(list)
         self.callers: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -423,6 +430,9 @@ class FrozenRepoIndex:
         self.token_doc_freq: Counter[str] = Counter()
         self.file_tokens: dict[str, set[str]] = {}
         self.crate_resolution_ledger: dict[str, dict[str, Any]] = {}
+        self.has_monolithic_entry_roots: bool = False
+        self.entry_root_fns: set[tuple[str, str, int]] = set()
+        self.transitively_reachable_fns: set[tuple[str, str, int]] = set()
         self.tree_sha256: str = ""
         self._build()
 
@@ -479,6 +489,9 @@ class FrozenRepoIndex:
             else:
                 self._index_c_file(rel, lines)
 
+        # Pass 1b (U3): Resolve Rust `[pub] use ... as <alias>` re-exports into `definitions` and `qual_definitions`
+        self._resolve_rust_reexport_aliases()
+
         # Build fast definition-header lookup to avoid counting a function's own signature/prototype as a reference.
         fn_def_names = {
             nm for nm, defs in self.definitions.items()
@@ -488,10 +501,18 @@ class FrozenRepoIndex:
         # Pass 2: Build caller, address-taken/non-call reference, & struct-field cross-file reference indices
         for rel, lines in self.files.items():
             funcs = self.file_functions.get(rel, [])
+            macro_spans = self.file_macro_spans.get(rel, [])
+
             def _enclosing(ln: int) -> dict[str, Any] | None:
                 for fn in funcs:
                     if fn["start_line"] <= ln <= fn["end_line"]:
                         return fn
+                return None
+
+            def _enclosing_macro(ln: int) -> tuple[int, int, str] | None:
+                for ms, me, mnm in macro_spans:
+                    if ms <= ln <= me:
+                        return (ms, me, mnm)
                 return None
 
             for idx0, line in enumerate(lines):
@@ -499,50 +520,99 @@ class FrozenRepoIndex:
                 stripped = line.strip()
                 if not stripped or stripped.startswith(("//", "/*", "*")):
                     continue
+                is_use_line = rel.endswith(".rs") and bool(_RUST_USE_STMT_RE.match(stripped))
                 code_part = re.sub(r"//.*$", "", line)
                 code_part = re.sub(r'"(?:\\.|[^"\\])*"', '""', code_part)
                 enc = _enclosing(ln)
-                enc_name = enc["name"] if enc else ""
-                enc_s = enc["start_line"] if enc else max(1, ln - 10)
-                enc_e = enc["end_line"] if enc else min(len(lines), ln + 15)
+                enc_macro = _enclosing_macro(ln) if enc is None else None
+                in_macro = enc_macro is not None
+                enc_name = enc["name"] if enc else (enc_macro[2] if enc_macro else "")
+                enc_s = enc["start_line"] if enc else (enc_macro[0] if enc_macro else max(1, ln - 10))
+                enc_e = enc["end_line"] if enc else (enc_macro[1] if enc_macro else min(len(lines), ln + 15))
 
                 # Function / method calls
                 called_on_line: set[str] = set()
-                for m in _CALL_TOKEN_RE.finditer(code_part):
-                    callee = m.group(1)
-                    if callee in _C_KEYWORDS or callee in _IDENT_STOPWORDS:
-                        continue
-                    if enc and callee == enc_name and ln <= enc["start_line"] + 2:
-                        continue
-                    # Skip C header prototypes (`int foo(...);` outside function bodies).
-                    if enc is None and rel.endswith(".h") and ";" in code_part:
-                        continue
-                    if callee in self.definitions:
-                        called_on_line.add(callee)
-                        self.callers[callee].append({
-                            "file": rel,
-                            "line": ln,
-                            "caller_fn": enc_name,
-                            "start_line": enc_s,
-                            "end_line": enc_e,
-                        })
+                if not is_use_line:
+                    for m in _CALL_TOKEN_RE.finditer(code_part):
+                        callee = m.group(1)
+                        if callee in _C_KEYWORDS or callee in _IDENT_STOPWORDS:
+                            continue
+                        if enc and callee == enc_name and ln <= enc["start_line"] + 2:
+                            continue
+                        if enc_macro and callee == enc_macro[2] and ln == enc_macro[0]:
+                            continue
+                        # Skip C header prototypes (`int foo(...);` outside function/macro bodies),
+                        # while indexing statement macros containing `;` inside multiline `#define` spans (U1).
+                        if enc is None and not in_macro and rel.endswith((".h", ".hpp")) and ";" in code_part:
+                            continue
+                        if callee in self.definitions:
+                            called_on_line.add(callee)
+                            clr_rec = {
+                                "file": rel,
+                                "line": ln,
+                                "caller_fn": enc_name,
+                                "start_line": enc_s,
+                                "end_line": enc_e,
+                            }
+                            self.callers[callee].append(clr_rec)
+                            for orig_nm in self.reexport_aliases.get(callee, ()):
+                                if orig_nm != callee and orig_nm not in called_on_line:
+                                    called_on_line.add(orig_nm)
+                                    self.callers[orig_nm].append(clr_rec)
+
+                # Qualified Rust paths `a::b::c` (both call sites and bare function/callback path references, U3)
+                if rel.endswith(".rs") and not is_use_line and "::" in code_part:
+                    for pm in _RUST_QUAL_PATH_RE.finditer(code_part):
+                        qraw = pm.group(1)
+                        segs = [sg for sg in qraw.split("::") if sg]
+                        if len(segs) < 2:
+                            continue
+                        qpair = f"{segs[-2]}::{segs[-1]}"
+                        qtail = segs[-1]
+                        is_call_expr = bool(re.match(r"^\s*\(", code_part[pm.end():]))
+                        q_targets = [d["name"] for d in self.qual_definitions.get(qpair, []) if d.get("kind") == "fn"]
+                        if qtail in self.reexport_aliases:
+                            q_targets.extend(self.reexport_aliases[qtail])
+                        for tnm in dict.fromkeys(q_targets):
+                            if enc and tnm == enc_name and ln <= enc["start_line"] + 2:
+                                continue
+                            if is_call_expr:
+                                if tnm not in called_on_line:
+                                    called_on_line.add(tnm)
+                                    self.callers[tnm].append({
+                                        "file": rel,
+                                        "line": ln,
+                                        "caller_fn": enc_name,
+                                        "start_line": enc_s,
+                                        "end_line": enc_e,
+                                    })
+                            elif tnm not in called_on_line and len(self.address_taken_refs[tnm]) < 60:
+                                if not any(r["file"] == rel and r["line"] == ln for r in self.address_taken_refs[tnm]):
+                                    self.address_taken_refs[tnm].append({
+                                        "file": rel,
+                                        "line": ln,
+                                        "enclosing_fn": enc_name,
+                                    })
 
                 # Address-taken / vtable / callback / macro references to defined functions (non-call token hits).
-                if not stripped.startswith(("extern ", "#include")):
+                if not is_use_line and not stripped.startswith(("extern ", "#include")):
                     for wm in _IDENT_WORD_RE.finditer(code_part):
                         tok = wm.group(1)
                         if tok not in fn_def_names or tok in called_on_line:
                             continue
                         if enc and tok == enc_name and ln <= enc["start_line"] + 2:
                             continue
-                        if rel.endswith(".h") and ";" in code_part and "(" in code_part and "=" not in code_part:
+                        if rel.endswith((".h", ".hpp")) and not in_macro and ";" in code_part and "(" in code_part and "=" not in code_part:
                             continue
-                        if len(self.address_taken_refs[tok]) < 60:
-                            self.address_taken_refs[tok].append({
-                                "file": rel,
-                                "line": ln,
-                                "enclosing_fn": enc_name,
-                            })
+                        targets_for_ref = [tok] + [o for o in self.reexport_aliases.get(tok, ()) if o != tok]
+                        for rtok in targets_for_ref:
+                            if len(self.address_taken_refs[rtok]) < 60:
+                                if not any(r["file"] == rel and r["line"] == ln for r in self.address_taken_refs[rtok]):
+                                    self.address_taken_refs[rtok].append({
+                                        "file": rel,
+                                        "line": ln,
+                                        "enclosing_fn": enc_name,
+                                    })
 
                 # Struct / member field references
                 for fm in _FIELD_ACCESS_RE.finditer(code_part):
@@ -587,8 +657,186 @@ class FrozenRepoIndex:
                         existing_sites.add(site)
                         self.callers[target_fn].append(mc)
 
+        # Pass 4 (U5): Build whole-repo structural entry roots & BFS transitive reachability graph
+        self._build_transitive_reachability_graph()
+
+    @staticmethod
+    def _rust_module_stem(rel: str) -> str:
+        p = Path(rel)
+        if p.name == "mod.rs":
+            return p.parent.name
+        if p.name in ("lib.rs", "main.rs"):
+            return p.parent.parent.name if p.parent.name == "src" and p.parent.parent.name else p.parent.name
+        return p.stem
+
+    def _resolve_rust_reexport_aliases(self) -> None:
+        """Resolve `[pub] use path::orig as alias;` statements across indexed Rust modules (U3)."""
+        for use_rel, target_prefix, orig_name, alias_name in self._pending_rust_use_aliases:
+            if not orig_name or not alias_name or orig_name == alias_name:
+                continue
+            cand_defs: list[dict[str, Any]] = []
+            if target_prefix:
+                last_mod = target_prefix.split("::")[-1]
+                cand_defs.extend(self.qual_definitions.get(f"{last_mod}::{orig_name}", []))
+            if not cand_defs:
+                cand_defs.extend(self.definitions.get(orig_name, []))
+            if not cand_defs:
+                continue
+            use_mod = self._rust_module_stem(use_rel)
+            existing_keys = {(d["file"], d["start_line"]) for d in self.definitions.get(alias_name, [])}
+            for d in cand_defs:
+                kd = (d["file"], d["start_line"])
+                if kd not in existing_keys:
+                    existing_keys.add(kd)
+                    self.definitions[alias_name].append(d)
+                if use_mod:
+                    qkey = f"{use_mod}::{alias_name}"
+                    if not any(qd["file"] == d["file"] and qd["start_line"] == d["start_line"] for qd in self.qual_definitions[qkey]):
+                        self.qual_definitions[qkey].append(d)
+                if d["name"] not in self.reexport_aliases[alias_name]:
+                    self.reexport_aliases[alias_name].append(d["name"])
+
+    def _build_transitive_reachability_graph(self) -> None:
+        """Build directed call + callback/fn-ptr + macro + trait reachability BFS from structural entry roots (U5)."""
+        boot_names = frozenset({"main", "_start", "start", "kernel_main", "rust_main", "kmain", "os_main"})
+        boot_file_stems = frozenset({"main", "start", "boot", "init", "entry", "kernel", "kmain", "os_main"})
+        disabled_or_test_guard_re = re.compile(
+            r"^\s*#\s*(?:if\s+0\b|ifdef\s+(?:TEST|UNIT_TEST|SELFTEST|STANDALONE|MAIN)\b|"
+            r"if\s+defined\s*\(\s*(?:TEST|UNIT_TEST|SELFTEST|STANDALONE|MAIN)\s*\))",
+            re.IGNORECASE,
+        )
+        entry_prefixes = (
+            "sys_", "syscall_", "do_sys_", "trap", "irq", "isr_", "interrupt", "exception",
+            "handle_trap", "handle_irq", "handle_syscall", "handle_interrupt", "handle_exception",
+            "usertrap", "kerneltrap", "vector_",
+        )
+        non_core_dir_tokens = frozenset({
+            "demo", "demos", "example", "examples", "sample", "samples",
+            "test", "tests", "bench", "benches", "platform", "platforms", "board", "boards",
+            "port", "ports", "portable", "arch", "util", "utils", "utility", "utilities",
+            "tool", "tools", "app", "apps", "vendor", "third_party",
+        })
+
+        fn_by_file_start: dict[tuple[str, int], tuple[str, str, int]] = {}
+        fns_by_name: dict[str, list[tuple[str, str, int]]] = defaultdict(list)
+        trait_methods_by_name: dict[str, list[tuple[str, str, int]]] = defaultdict(list)
+
+        for rel, funcs in self.file_functions.items():
+            dir_tokens = {
+                tok
+                for part in Path(rel).parent.parts
+                for tok in re.split(r"[-_.]", part.lower())
+                if tok
+            }
+            in_core_tree = not bool(dir_tokens & non_core_dir_tokens)
+            rel_low = rel.lower()
+            rel_stem = Path(rel).stem.lower()
+            flines = self.files.get(rel, [])
+            for fn in funcs:
+                fname = str(fn["name"])
+                s_ln = int(fn["start_line"])
+                node = (rel, fname, s_ln)
+                fn_by_file_start[(rel, s_ln)] = node
+                fns_by_name[fname].append(node)
+                if fn.get("impl_trait"):
+                    trait_methods_by_name[fname].append(node)
+
+                low = fname.lower()
+                pre_lines = flines[max(0, s_ln - 5) : max(0, s_ln - 1)]
+                under_disabled_or_test_guard = any(disabled_or_test_guard_re.match(pl) for pl in pre_lines)
+                is_boot_entry = (
+                    not under_disabled_or_test_guard
+                    and (
+                        low in (boot_names - {"main"})
+                        or (low == "main" and rel_stem in boot_file_stems)
+                    )
+                )
+                is_syscall_entry = (
+                    not under_disabled_or_test_guard
+                    and (
+                        low == "syscall"
+                        or low.startswith(("syscall_", "do_sys_"))
+                        or (low.startswith("sys_") and "syscall" in rel_low)
+                    )
+                )
+                if in_core_tree and (is_boot_entry or is_syscall_entry):
+                    self.has_monolithic_entry_roots = True
+                if in_core_tree and not under_disabled_or_test_guard and (
+                    is_boot_entry or is_syscall_entry or low.startswith(entry_prefixes)
+                ):
+                    self.entry_root_fns.add(node)
+                    continue
+
+                hdr_lo = max(0, s_ln - 3)
+                hdr_hi = min(len(flines), s_ln + 1)
+                hdr_blob = "\n".join(flines[hdr_lo:hdr_hi])
+                if any(
+                    k in hdr_blob
+                    for k in ("#[no_mangle]", 'extern "C"', "#[export_name", "__attribute__((used))", "__section__", "section(")
+                ):
+                    self.entry_root_fns.add(node)
+
+        for alias_nm, orig_list in self.reexport_aliases.items():
+            for orig_nm in orig_list:
+                for node in fns_by_name.get(orig_nm, ()):
+                    if node not in fns_by_name[alias_nm]:
+                        fns_by_name[alias_nm].append(node)
+
+        fn_edges: dict[tuple[str, str, int], set[tuple[str, str, int]]] = defaultdict(set)
+
+        for callee_nm, clrs in self.callers.items():
+            targets = list(fns_by_name.get(callee_nm, ()))
+            for mtarget in self.macro_fn_targets.get(callee_nm, ()):
+                targets.extend(fns_by_name.get(mtarget, ()))
+            for tnode in trait_methods_by_name.get(callee_nm, ()):
+                if tnode not in targets:
+                    targets.append(tnode)
+            if not targets:
+                continue
+            for clr in clrs:
+                cfile = clr["file"]
+                cs = int(clr["start_line"])
+                src_node = fn_by_file_start.get((cfile, cs))
+                if src_node is None and clr.get("caller_fn"):
+                    enc = self.find_enclosing_function(cfile, int(clr["line"]), int(clr["line"]))
+                    if enc is not None:
+                        src_node = (cfile, str(enc["name"]), int(enc["start_line"]))
+                if src_node is not None:
+                    fn_edges[src_node].update(targets)
+                elif not clr.get("caller_fn"):
+                    # Invoked from top-level static/const initializer outside function body
+                    self.entry_root_fns.update(targets)
+
+        for ref_nm, refs in self.address_taken_refs.items():
+            targets = list(fns_by_name.get(ref_nm, ()))
+            if not targets:
+                continue
+            for r in refs:
+                rfile = r["file"]
+                rln = int(r["line"])
+                if not r.get("enclosing_fn"):
+                    # Stored in top-level static callback/syscall/driver vtable or struct initializer
+                    self.entry_root_fns.update(targets)
+                else:
+                    enc = self.find_enclosing_function(rfile, rln, rln)
+                    if enc is not None:
+                        src_node = (rfile, str(enc["name"]), int(enc["start_line"]))
+                        fn_edges[src_node].update(targets)
+
+        from collections import deque
+        visited: set[tuple[str, str, int]] = set(self.entry_root_fns)
+        q: deque[tuple[str, str, int]] = deque(self.entry_root_fns)
+        while q:
+            cur = q.popleft()
+            for nxt in fn_edges.get(cur, ()):
+                if nxt not in visited:
+                    visited.add(nxt)
+                    q.append(nxt)
+        self.transitively_reachable_fns = visited
+
     def _index_rust_file(self, rel: str, lines: list[str]) -> None:
         n = len(lines)
+        mod_stem = self._rust_module_stem(rel)
         active_impls: list[tuple[str, str, int]] = []  # (type_name, trait_name, end_line)
         active_structs: list[tuple[str, int]] = []  # (struct_name, end_line)
         for i, line in enumerate(lines):
@@ -596,6 +844,30 @@ class FrozenRepoIndex:
             active_impls = [x for x in active_impls if x[2] >= ln]
             active_structs = [x for x in active_structs if x[1] >= ln]
             s = line.strip()
+
+            # Track `[pub] use ... as <alias>;` re-exports (single and braced forms, U3)
+            um = _RUST_USE_STMT_RE.match(s)
+            if um and " as " in s:
+                use_body = um.group(1).strip()
+                if "{" in use_body and "}" in use_body:
+                    base_pref = use_body.split("{", 1)[0].strip().rstrip(":")
+                    inner = use_body.split("{", 1)[1].rsplit("}", 1)[0]
+                    for pm in _RUST_USE_AS_PAIR_RE.finditer(inner):
+                        raw_src, alias_nm = pm.group(1).strip(), pm.group(2).strip()
+                        if alias_nm != "_":
+                            src_parts = [p for p in (f"{base_pref}::{raw_src}" if base_pref else raw_src).split("::") if p]
+                            orig_nm = src_parts[-1] if src_parts else raw_src
+                            pref = "::".join(src_parts[:-1])
+                            self._pending_rust_use_aliases.append((rel, pref, orig_nm, alias_nm))
+                else:
+                    pm = _RUST_USE_AS_PAIR_RE.search(use_body)
+                    if pm:
+                        raw_src, alias_nm = pm.group(1).strip(), pm.group(2).strip()
+                        if alias_nm != "_":
+                            src_parts = [p for p in raw_src.split("::") if p]
+                            orig_nm = src_parts[-1] if src_parts else raw_src
+                            pref = "::".join(src_parts[:-1])
+                            self._pending_rust_use_aliases.append((rel, pref, orig_nm, alias_nm))
 
             # Track Rust struct declarations & member field types (`field: axfs::File`)
             sm = _RUST_STRUCT_RE.match(line)
@@ -673,6 +945,7 @@ class FrozenRepoIndex:
                 end_ln, brace_closed = _find_brace_block_end_with_status(lines, i, max_span=1200)
                 impl_type = active_impls[-1][0] if active_impls else ""
                 impl_trait = active_impls[-1][1] if active_impls else ""
+                is_external_pub = bool(re.match(r"^\s*pub\s+(?!\()", line))
                 rec = {
                     "file": rel,
                     "name": fname,
@@ -682,6 +955,7 @@ class FrozenRepoIndex:
                     "start_line": ln,
                     "end_line": end_ln,
                     "brace_closed": brace_closed,
+                    "is_external_pub": is_external_pub,
                 }
                 self.definitions[fname].append(rec)
                 self.file_functions[rel].append(rec)
@@ -690,6 +964,8 @@ class FrozenRepoIndex:
                     self.impl_methods[(rel, impl_type)].append(rec)
                 if impl_trait:
                     self.qual_definitions[f"{impl_trait}::{fname}"].append(rec)
+                if mod_stem and not impl_type:
+                    self.qual_definitions[f"{mod_stem}::{fname}"].append(rec)
 
     def _index_c_file(self, rel: str, lines: list[str]) -> None:
         n = len(lines)
@@ -698,13 +974,14 @@ class FrozenRepoIndex:
             s = line.strip()
             if not s or s.startswith(("//", "/*", "*")):
                 continue
-            # Macros
+            # Macros (U1: expand backslash continuation limit up to 200 lines & record macro spans)
             mm = _C_MACRO_DEF_RE.match(line)
             if mm:
                 mname = mm.group(1)
                 end_ln = ln
-                while end_ln < n and lines[end_ln - 1].rstrip().endswith("\\") and end_ln - ln < 20:
+                while end_ln < n and lines[end_ln - 1].rstrip().endswith("\\") and end_ln - ln < 200:
                     end_ln += 1
+                self.file_macro_spans[rel].append((ln, end_ln, mname))
                 self.definitions[mname].append({
                     "file": rel,
                     "name": mname,
@@ -712,7 +989,11 @@ class FrozenRepoIndex:
                     "start_line": ln,
                     "end_line": end_ln,
                 })
-                raw_macro = " ".join(lines[ln - 1 : end_ln])
+                joined_parts = [
+                    l.rstrip()[:-1].rstrip() if l.rstrip().endswith("\\") else l.rstrip()
+                    for l in lines[ln - 1 : end_ln]
+                ]
+                raw_macro = " ".join(joined_parts)
                 mbody = re.sub(rf"^\s*#\s*define\s+{re.escape(mname)}(?:\([^)]*\))?\s*", "", raw_macro)
                 if mbody:
                     self._raw_macro_bodies[mname].append(mbody)
@@ -722,7 +1003,6 @@ class FrozenRepoIndex:
             if line[0].isspace() or s.startswith("#"):
                 continue
             fm = _C_FUNC_RE.match(line)
-            start_idx = i
             if fm is None and ";" not in s and "(" not in s and i + 1 < n:
                 nxt = lines[i + 1]
                 if nxt and not nxt[0].isspace() and not nxt.lstrip().startswith(("#", "//", "/*", "*")):
@@ -731,16 +1011,21 @@ class FrozenRepoIndex:
                 fname = fm.group(1)
                 if fname in _C_KEYWORDS:
                     continue
+                is_static_fn = bool(re.match(r"^\s*static\b", line))
                 # Confirm it has '{' before ';' within next 10 lines
                 has_brace = False
+                has_semi_proto = False
                 for j in range(i, min(n, i + 12)):
                     chunk = re.sub(r"//.*$", "", lines[j])
                     if ";" in chunk and "{" not in chunk:
+                        has_semi_proto = True
                         break
                     if "{" in chunk:
                         has_brace = True
                         break
                 if not has_brace:
+                    if has_semi_proto and rel.endswith((".h", ".hpp")) and not is_static_fn:
+                        self.header_declared_fns.add(fname)
                     continue
                 end_ln, brace_closed = _find_brace_block_end_with_status(lines, i, max_span=2000)
                 rec = {
@@ -752,6 +1037,7 @@ class FrozenRepoIndex:
                     "start_line": ln,
                     "end_line": end_ln,
                     "brace_closed": brace_closed,
+                    "is_static": is_static_fn,
                 }
                 self.definitions[fname].append(rec)
                 self.file_functions[rel].append(rec)
@@ -764,6 +1050,22 @@ class FrozenRepoIndex:
             if ov > best_ov and ov > 0:
                 best_ov = ov
                 best = fn
+        return best
+
+    def find_enclosing_macro(self, rel: str, start_line: int, end_line: int) -> dict[str, Any] | None:
+        best: dict[str, Any] | None = None
+        best_ov = -1
+        for ms, me, mname in self.file_macro_spans.get(rel, []):
+            ov = min(end_line, me) - max(start_line, ms) + 1
+            if ov > best_ov and ov > 0:
+                best_ov = ov
+                best = {
+                    "file": rel,
+                    "name": mname,
+                    "kind": "macro",
+                    "start_line": ms,
+                    "end_line": me,
+                }
         return best
 
     def read_excerpt(self, rel: str, start_line: int, end_line: int) -> tuple[str, int, int, str]:
@@ -853,6 +1155,7 @@ def _append_bounded_slice(
     remaining_lines: int,
     max_chunk_lines: int = 55,
     protected_line: int | None = None,
+    allow_dual_window: bool = False,
 ) -> tuple[int, dict[str, Any] | None]:
     if remaining_lines <= 4 or rel not in index.files:
         return remaining_lines, None
@@ -863,6 +1166,65 @@ def _append_bounded_slice(
         return remaining_lines, None
 
     cap = min(max_chunk_lines, remaining_lines)
+    has_interior_focus = protected_line is not None and req_lo < protected_line <= req_hi
+
+    # U4: Disjoint Dual-Window Slicing (Head 60% entry guards + Effect-Tail 40% exit commits/returns)
+    if (req_hi - req_lo + 1) > cap and allow_dual_window and not has_interior_focus and cap >= 10:
+        head_len = max(1, int(round(cap * 0.60)))
+        tail_len = max(1, cap - head_len)
+        h_lo, h_hi = req_lo, req_lo + head_len - 1
+        t_hi = req_hi
+        t_lo = max(h_hi + 1, req_hi - tail_len + 1)
+        if t_lo > h_hi:
+            head_cov = _slice_covers(sbundle, rel, h_lo, h_hi)
+            tail_cov = _slice_covers(sbundle, rel, t_lo, t_hi)
+            if head_cov and tail_cov:
+                return remaining_lines, None
+            emitted_entries: list[dict[str, Any]] = []
+            lines_used = 0
+            for win_lo, win_hi, win_part in ((h_lo, h_hi, "head_60pct"), (t_lo, t_hi, "tail_40pct")):
+                if (win_part == "head_60pct" and head_cov) or (win_part == "tail_40pct" and tail_cov):
+                    continue
+                w_content = "\n".join(index.files[rel][win_lo - 1 : win_hi])
+                w_bytes = w_content.encode("utf-8")
+                w_entry = {
+                    "path": rel,
+                    "file_sha256": index.file_sha256[rel],
+                    "start_line": win_lo,
+                    "end_line": win_hi,
+                    "roles": [role],
+                    "symbols": [obligation_tag],
+                    "truncated": True,
+                    "window_part": win_part,
+                    "requested_span": f"{rel}:{req_lo}-{req_hi}",
+                    "line_count": win_hi - win_lo + 1,
+                    "byte_count": len(w_bytes),
+                    "slice_sha256": _sha256_bytes(w_bytes),
+                    "obligation": obligation_tag,
+                }
+                sbundle["slices"].append(w_entry)
+                sbundle["total_supplied_lines"] = int(sbundle.get("total_supplied_lines", 0)) + (win_hi - win_lo + 1)
+                sbundle["total_supplied_bytes"] = int(sbundle.get("total_supplied_bytes", 0)) + len(w_bytes)
+                lines_used += win_hi - win_lo + 1
+                emitted_entries.append(w_entry)
+            if not emitted_entries:
+                return remaining_lines, None
+            sbundle.setdefault("dual_window_truncations", []).append({
+                "path": rel,
+                "obligation": obligation_tag,
+                "requested_span": f"{rel}:{req_lo}-{req_hi}",
+                "head_span": f"{rel}:{h_lo}-{h_hi}",
+                "tail_span": f"{rel}:{t_lo}-{t_hi}",
+                "omitted_middle_span": f"{rel}:{h_hi + 1}-{t_lo - 1}",
+            })
+            sbundle.setdefault("context_truncation_notes", []).append(
+                f"{rel}:{h_lo}-{h_hi} + {t_lo}-{t_hi} 首尾双窗截取自请求区间 {req_lo}-{req_hi}"
+                f"（头窗 60% + 尾窗 40%，中间 {h_hi + 1}-{t_lo - 1} 已省略，严禁跨省略区连续引用）"
+            )
+            primary_ent = emitted_entries[0]
+            primary_ent["dual_window_spans"] = [f"{e['path']}:{e['start_line']}-{e['end_line']}" for e in emitted_entries]
+            return remaining_lines - lines_used, primary_ent
+
     was_truncated = False
     lo, hi = req_lo, req_hi
     if hi - lo + 1 > cap:
@@ -1008,6 +1370,8 @@ def build_obligation_gap_slice(
     track: str = "Track A",
     base_max_lines: int = 340,
     extra_budget_lines: int = 180,
+    enable_dual_window_slicing: bool = True,
+    enable_reachability_census: bool = True,
 ) -> dict[str, Any]:
     """Build an Obligation-Driven Cross-Scope Verified Slice (`GapVerify`).
 
@@ -1019,6 +1383,7 @@ def build_obligation_gap_slice(
         repo_root, scope_graph, candidate,
         item_id=str(candidate.get("candidate_id") or "gap-item"),
         max_lines_per_item=base_max_lines,
+        enable_dual_window_slicing=enable_dual_window_slicing,
     )
     # Deep-copy slice list so caller's bundle isn't mutated
     sbundle = dict(base_bundle)
@@ -1037,6 +1402,7 @@ def build_obligation_gap_slice(
     )
     claim_low = claim_text.lower()
     enclosing_fn = repo_index.find_enclosing_function(rel, lo, hi) if rel else None
+    enclosing_macro = repo_index.find_enclosing_macro(rel, lo, hi) if (rel and enclosing_fn is None) else None
 
     remaining = int(extra_budget_lines)
     obligations: list[dict[str, Any]] = []
@@ -1207,8 +1573,11 @@ def build_obligation_gap_slice(
 
         # Propagate active enclosing & surviving early-exit branch predicates from immediate callers
         caller_pred_vars: list[str] = []
-        if enclosing_fn:
-            for clr in repo_index.callers.get(enclosing_fn["name"], [])[:3]:
+        enc_sym_for_preds = (
+            enclosing_fn["name"] if enclosing_fn else (enclosing_macro["name"] if enclosing_macro else "")
+        )
+        if enc_sym_for_preds:
+            for clr in repo_index.callers.get(enc_sym_for_preds, [])[:3]:
                 clr_flines = repo_index.files.get(clr["file"], [])
                 for tok in _extract_callsite_enclosing_pred_vars(
                     clr_flines,
@@ -1412,6 +1781,43 @@ def build_obligation_gap_slice(
                         "protected_line": c0["line"],
                         "ob_rec": ob_caller,
                     })
+        elif enclosing_macro is not None:
+            # Obligation 1 (U1+U3): Preprocessor macros lack formal parameter/return signatures;
+            # unconditionally acquire call-site slices so Stage-2 verifies argument types & return polarity.
+            m_name = str(enclosing_macro["name"])
+            m_start = int(enclosing_macro["start_line"])
+            m_end = int(enclosing_macro["end_line"])
+            all_callers = [
+                c for c in repo_index.callers.get(m_name, [])
+                if not (c["file"] == rel and m_start <= int(c["line"]) <= m_end)
+            ]
+            cross_callers = [c for c in all_callers if c["file"] != rel]
+            same_callers = [c for c in all_callers if c["file"] == rel]
+            ordered_callers = cross_callers + same_callers
+            ob_caller = {
+                "obligation": "s1_caller_precondition",
+                "target_symbol": m_name,
+                "candidate_callers_found": len(ordered_callers),
+                "cross_file_callers_found": len(cross_callers),
+                "acquired": [],
+                "status": "no_caller_found" if not ordered_callers else "satisfied_in_static",
+            }
+            for idx_clr, clr in enumerate(ordered_callers[:3]):
+                c_lo = max(int(clr["start_line"]), int(clr["line"]) - 24)
+                c_hi = min(int(clr["end_line"]), int(clr["line"]) + 18)
+                is_cross = clr["file"] != rel
+                global_knapsack_requests.append({
+                    "group": "caller_precond",
+                    "utility": (14.5 if is_cross else 11.5) - 0.3 * idx_clr,
+                    "rel": clr["file"],
+                    "lo": c_lo,
+                    "hi": c_hi,
+                    "role": "obligation_caller_precondition",
+                    "tag": f"caller_of:{m_name}",
+                    "max_chunk": 48,
+                    "protected_line": int(clr["line"]),
+                    "ob_rec": ob_caller,
+                })
 
         # Obligation 1c (v4.1): Cross-file callers (including macro-aliased callback call sites)
         # of any same-file helper/callback explicitly cited in the claim (e.g., `tcpip_uipcall` via `UIP_UDP_APPCALL`).
@@ -1525,6 +1931,8 @@ def build_obligation_gap_slice(
                 continue
             if enclosing_fn and nm == enclosing_fn["name"]:
                 continue
+            if enclosing_macro and nm == enclosing_macro["name"]:
+                continue
             if nm not in called_names and nm in repo_index.definitions:
                 called_names.append(nm)
         called_names.sort(
@@ -1550,22 +1958,68 @@ def build_obligation_gap_slice(
         def _is_vendor_path(fp: str) -> bool:
             return any(seg in {"vendor", "third_party"} for seg in fp.split("/"))
 
+        _SYNC_CRIT_TOKENS = (
+            "lock", "unlock", "irq", "intr", "preempt", "critical",
+            "disable", "enable", "restore", "spin", "mutex", "sema", "atomic", "barrier",
+        )
+
+        def _is_same_tree_or_unique_def(
+            bf: str,
+            cand_file: str,
+            all_fn_defs: list[dict[str, Any]],
+            body_text: str,
+            match_start: int,
+        ) -> bool:
+            if cand_file == bf:
+                return True
+            # Reject unqualified free-fn fallback on `OtherType::method(...)` unless module/type matches
+            if match_start >= 2 and body_text[match_start - 2 : match_start] == "::":
+                prefix_m = re.search(r"([A-Za-z_][A-Za-z0-9_]*)::$", body_text[:match_start])
+                if prefix_m:
+                    qpref = prefix_m.group(1).lower()
+                    cstem = Path(cand_file).stem.lower()
+                    cpdir = Path(cand_file).parent.name.lower()
+                    if qpref not in (cstem, cpdir) and not any(
+                        str(d.get("impl_type") or "").lower() == qpref for d in all_fn_defs if d["file"] == cand_file
+                    ):
+                        return False
+            bf_vendor = _is_vendor_path(bf)
+            cd_vendor = _is_vendor_path(cand_file)
+            if bf_vendor and not cd_vendor:
+                return False
+            if not bf_vendor and not cd_vendor and len(all_fn_defs) == 1:
+                return True
+            if not bf_vendor and any(cand_file.startswith(p + "/") for p in repo_index.patched_local_crate_dirs):
+                return True
+            bf_dir_parts = Path(bf).parent.parts
+            cd_dir_parts = Path(cand_file).parent.parts
+            if bf_dir_parts == cd_dir_parts:
+                return True
+            if bf_dir_parts and cd_dir_parts and bf_dir_parts[0] == cd_dir_parts[0]:
+                if bf_dir_parts[0] in {"vendor", "third_party"}:
+                    return bf_dir_parts[:2] == cd_dir_parts[:2]
+                return True
+            return False
+
         def _enqueue_thin_wrapper_hops(
             base_def: dict[str, Any],
             hop_depth: int = 0,
             *,
             root_in_claim: bool = False,
         ) -> None:
-            """General bounded (<=3-hop) thin-wrapper & extern_trait proxy unfolding (zero repo-specific hardcoding)."""
+            """General bounded (<=3-hop) thin-wrapper, sync-primitive & extern_trait proxy unfolding (U3)."""
             if hop_depth >= 3:
                 return
             span_len = int(base_def["end_line"]) - int(base_def["start_line"]) + 1
-            if span_len > 14:
-                return
             bf = base_def["file"]
             flines = repo_index.files.get(bf, [])
             body = "\n".join(flines[max(0, int(base_def["start_line"]) - 1) : min(len(flines), int(base_def["end_line"]))])
             if not body:
+                return
+            name_and_body_low = (str(base_def.get("name") or "") + " " + body).lower()
+            is_sync_primitive = any(tok in name_and_body_low for tok in _SYNC_CRIT_TOKENS)
+            max_wrapper_lines = 60 if is_sync_primitive else 40
+            if span_len > max_wrapper_lines:
                 return
 
             # (1) Follow `ProxyType::new().method(...)` or `Trait::method(...)` via `extern_trait_aliases` / `qual_definitions`.
@@ -1593,60 +2047,72 @@ def build_obligation_gap_slice(
                             "role": "obligation_typed_receiver_delegation",
                             "tag": f"trait_backend:{resolved_trait}::{pmeth}",
                             "max_chunk": 44,
-                            "protected_line": qd["start_line"],
+                            "protected_line": None,
                             "ob_rec": ob_typed,
                         })
                         _enqueue_thin_wrapper_hops(qd, hop_depth + 1, root_in_claim=root_in_claim)
 
-            # (2) Follow direct non-common delegated function calls within the same file or same crate
-            # (prevents cross-crate homonym noise like `MaybeUninit::uninit()` -> unrelated `console::uninit()`).
-            bf_crate_prefix = Path(bf).parts[:2]
+            # (2) Follow direct non-common delegated function calls using directory-depth-invariant locality (U3).
             for cm in _CALL_TOKEN_RE.finditer(body):
                 cnm = cm.group(1)
                 if cnm in _C_KEYWORDS or cnm in _IDENT_STOPWORDS or cnm in _COMMON_METHOD_NAMES or cnm == base_def["name"]:
                     continue
-                cdefs = [
-                    cd for cd in repo_index.definitions.get(cnm, [])
-                    if cd["kind"] == "fn"
-                    and not (cd["file"] == bf and cd["start_line"] == base_def["start_line"])
-                    and (cd["file"] == bf or Path(cd["file"]).parts[:2] == bf_crate_prefix)
-                ]
-                if not cdefs:
-                    continue
-                cdefs.sort(key=lambda d: (0 if d["file"] == bf else 1, d["file"], d["start_line"]))
-                cd = cdefs[0]
-                kc = (cd["file"], cd["start_line"])
-                if kc not in seen_typed_defs:
-                    seen_typed_defs.add(kc)
-                    assert ob_typed is not None
-                    ob_typed["resolved_targets"].append(f"{base_def['name']}->{cnm}@{cd['file']}:{cd['start_line']}")
-                    global_knapsack_requests.append({
-                        "group": "typed_deleg",
-                        "utility": (17.0 if root_in_claim else 6.0) - 0.3 * hop_depth,
-                        "rel": cd["file"],
-                        "lo": max(1, int(cd["start_line"]) - 3),
-                        "hi": cd["end_line"],
-                        "role": "obligation_typed_receiver_delegation",
-                        "tag": f"wrapper_hop:{cnm}",
-                        "max_chunk": 40,
-                        "protected_line": cd["start_line"],
-                        "ob_rec": ob_typed,
-                    })
-                    _enqueue_thin_wrapper_hops(cd, hop_depth + 1, root_in_claim=root_in_claim)
+                macro_exp = list(repo_index.macro_fn_targets.get(cnm, []))
+                hop_names = macro_exp + ([cnm] if cnm not in macro_exp else [])
+                for hnm in hop_names:
+                    all_fn_defs = [
+                        cd for cd in repo_index.definitions.get(hnm, [])
+                        if cd["kind"] == "fn"
+                        and not (cd["file"] == bf and cd["start_line"] == base_def["start_line"])
+                    ]
+                    cdefs = [
+                        cd for cd in all_fn_defs
+                        if _is_same_tree_or_unique_def(bf, cd["file"], all_fn_defs, body, cm.start())
+                    ]
+                    if not cdefs:
+                        continue
+                    cdefs.sort(key=lambda d: (0 if d["file"] == bf else 1, d["file"], d["start_line"]))
+                    cd = cdefs[0]
+                    kc = (cd["file"], cd["start_line"])
+                    if kc not in seen_typed_defs:
+                        seen_typed_defs.add(kc)
+                        assert ob_typed is not None
+                        ob_typed["resolved_targets"].append(f"{base_def['name']}->{hnm}@{cd['file']}:{cd['start_line']}")
+                        global_knapsack_requests.append({
+                            "group": "typed_deleg",
+                            "utility": (17.0 if root_in_claim else 6.0) - 0.3 * hop_depth,
+                            "rel": cd["file"],
+                            "lo": max(1, int(cd["start_line"]) - 3),
+                            "hi": int(cd["end_line"]),
+                            "role": "obligation_typed_receiver_delegation",
+                            "tag": f"wrapper_hop:{hnm}",
+                            "max_chunk": 44,
+                            "protected_line": None,
+                            "ob_rec": ob_typed,
+                        })
+                        _enqueue_thin_wrapper_hops(cd, hop_depth + 1, root_in_claim=root_in_claim)
 
-        # (a) Qualified `Type::method(...)` & `crate::Type::method` references across ALL classes (S1/S2/S3!)
-        for qm in _RUST_QUAL_CALL_RE.finditer(span_text + "\n" + claim_text):
-            qtype, qmeth = qm.group(1), qm.group(2)
+        # (a) Qualified `Type::method(...)`, `mod::fn`, & bare `a::b::c` references across ALL classes (S1/S2/S3, U3)
+        for qm in _RUST_QUAL_PATH_RE.finditer(span_text + "\n" + claim_text):
+            qraw = qm.group(1)
+            qsegs = [sg for sg in qraw.split("::") if sg]
+            if len(qsegs) < 2:
+                continue
+            qtype, qmeth = qsegs[-2], qsegs[-1]
             resolved_qtype = repo_index.extern_trait_aliases.get(qtype, qtype)
             qkey = f"{resolved_qtype}::{qmeth}"
             qdefs = [d for d in repo_index.qual_definitions.get(qkey, []) if d["file"] != rel and d["kind"] == "fn"]
-            if not qdefs and qmeth in _TYPED_DELEGATION_VERBS:
+            if not qdefs and (qmeth in _TYPED_DELEGATION_VERBS or qmeth not in _COMMON_METHOD_NAMES):
                 qdefs = [
                     d for d in repo_index.definitions.get(qmeth, [])
                     if d["kind"] == "fn" and d["file"] != rel
-                    and (d.get("impl_type") == resolved_qtype or resolved_qtype.lower() in d["file"].lower())
+                    and (
+                        d.get("impl_type") == resolved_qtype
+                        or Path(d["file"]).stem == resolved_qtype
+                        or Path(d["file"]).parent.name == resolved_qtype
+                    )
                 ]
-            in_claim = (qtype in claim_idents) or (qmeth in claim_idents) or (f"{qtype}::{qmeth}" in claim_text)
+            in_claim = (qtype in claim_idents) or (qmeth in claim_idents) or (qraw in claim_text)
             for d in qdefs[:2]:
                 k_d = (d["file"], d["start_line"])
                 if k_d not in seen_typed_defs:
@@ -1661,7 +2127,7 @@ def build_obligation_gap_slice(
                         "role": "obligation_typed_receiver_delegation",
                         "tag": f"typed_callee:{qkey}",
                         "max_chunk": 48,
-                        "protected_line": d["start_line"],
+                        "protected_line": None,
                         "ob_rec": ob_typed,
                     })
                     _enqueue_thin_wrapper_hops(d, 0, root_in_claim=in_claim)
@@ -1719,7 +2185,7 @@ def build_obligation_gap_slice(
                         "role": "obligation_typed_receiver_delegation",
                         "tag": f"field_callee:{recv_fld}.{meth}",
                         "max_chunk": 50,
-                        "protected_line": d["start_line"],
+                        "protected_line": None,
                         "ob_rec": ob_typed,
                     })
                     _enqueue_thin_wrapper_hops(d, 0, root_in_claim=in_claim)
@@ -1822,7 +2288,7 @@ def build_obligation_gap_slice(
                     "role": "obligation_callee_def",
                     "tag": f"callee_def:{nm}",
                     "max_chunk": 50,
-                    "protected_line": d["start_line"],
+                    "protected_line": None,
                     "ob_rec": ob_cal,
                 })
                 _enqueue_thin_wrapper_hops(d, 0, root_in_claim=in_claim)
@@ -1861,12 +2327,13 @@ def build_obligation_gap_slice(
             remaining_lines=remaining,
             max_chunk_lines=req["max_chunk"],
             protected_line=req.get("protected_line"),
+            allow_dual_window=enable_dual_window_slicing,
         )
         if ent is not None:
             remaining = rem_after
-            sp = f"{ent['path']}:{ent['start_line']}-{ent['end_line']}"
-            req["ob_rec"]["acquired"].append(sp)
-            acquired_spans.append(sp)
+            spans_added = ent.get("dual_window_spans") or [f"{ent['path']}:{ent['start_line']}-{ent['end_line']}"]
+            req["ob_rec"]["acquired"].extend(spans_added)
+            acquired_spans.extend(spans_added)
             group_counts[grp] += 1
 
     if ob_s1ev is not None:
@@ -1890,12 +2357,23 @@ def build_obligation_gap_slice(
         obligations.append(ob_cal)
 
     if cls in ("S1", "S2", "S3"):
-        # Obligation 4 (GapVerify v2): 2-Hop Paired-Lifecycle Sibling -> Cross-File Callee Resolution
-        # Solves cases like `slab_alloc` (citing alloc site) claiming mismatch with release path (`slab_free` -> `pmem_free_pages`)!
+        # Obligation 4 (GapVerify v5, U3): 2-Hop Paired-Lifecycle Sibling -> Same-File & Cross-File Helper Resolution
         if rel:
             _PAIR_SWAPS = (
+                ("allocate", "free"), ("free", "allocate"),
+                ("allocate", "delete"), ("delete", "allocate"),
                 ("alloc", "free"), ("free", "alloc"),
+                ("alloc", "delete"), ("delete", "alloc"),
                 ("create", "destroy"), ("destroy", "create"),
+                ("create", "delete"), ("delete", "create"),
+                ("init", "cleanup"), ("cleanup", "init"),
+                ("init", "teardown"), ("teardown", "init"),
+                ("init", "deinit"), ("deinit", "init"),
+                ("setup", "teardown"), ("teardown", "setup"),
+                ("setup", "cleanup"), ("cleanup", "setup"),
+                ("enable", "disable"), ("disable", "enable"),
+                ("reserve", "release"), ("release", "reserve"),
+                ("reserve", "cancel"), ("cancel", "reserve"),
                 ("get", "put"), ("put", "get"),
                 ("acquire", "release"), ("release", "acquire"),
                 ("map", "unmap"), ("unmap", "map"),
@@ -1903,6 +2381,11 @@ def build_obligation_gap_slice(
                 ("register", "unregister"), ("unregister", "register"),
                 ("lock", "unlock"), ("unlock", "lock"),
             )
+            _LOW_PRIORITY_UTILITY_FNS = frozenset({
+                "memset", "memcpy", "memmove", "memcmp", "strcpy", "strncpy",
+                "strcat", "strncat", "strlen", "strcmp", "strncmp",
+                "snprintf", "vsnprintf", "sprintf", "printf", "printk", "kprintf", "dprintf", "puts", "putchar",
+            })
             enc_nm = enclosing_fn["name"] if enclosing_fn else ""
             paired_fns: list[dict[str, Any]] = []
             for ffn in repo_index.file_functions.get(rel, []):
@@ -1934,34 +2417,55 @@ def build_obligation_gap_slice(
                         obligation_tag=f"paired_fn:{pf['name']}",
                         remaining_lines=remaining,
                         max_chunk_lines=45,
+                        allow_dual_window=enable_dual_window_slicing,
                     )
                     if ent_pf is not None:
                         remaining = rem_after
                         added_2hop = True
-                        sp_pf = f"{ent_pf['path']}:{ent_pf['start_line']}-{ent_pf['end_line']}"
-                        ob_rec2["acquired"].append(sp_pf)
-                        acquired_spans.append(sp_pf)
-                    # Hop 2: inspect calls inside paired function and resolve cross-file callee definitions!
+                        spans_pf = ent_pf.get("dual_window_spans") or [f"{ent_pf['path']}:{ent_pf['start_line']}-{ent_pf['end_line']}"]
+                        ob_rec2["acquired"].extend(spans_pf)
+                        acquired_spans.extend(spans_pf)
+                    # Hop 2: inspect calls inside paired function (including same-file lifecycle helpers, U3),
+                    # deprioritizing generic memory/string/logging utilities!
                     pf_body = "\n".join(repo_index.files[rel][max(0, pf["start_line"] - 1) : pf["end_line"]])
-                    for cm in _CALL_TOKEN_RE.finditer(pf_body):
+                    hop2_cands: list[tuple[int, int, str, dict[str, Any]]] = []
+                    seen_hop2: set[tuple[str, int]] = set()
+                    for ord_idx, cm in enumerate(_CALL_TOKEN_RE.finditer(pf_body)):
                         cnm = cm.group(1)
                         if cnm in _C_KEYWORDS or cnm in _IDENT_STOPWORDS or cnm in _COMMON_METHOD_NAMES:
                             continue
-                        cross_defs = [d for d in repo_index.definitions.get(cnm, []) if d["kind"] == "fn" and d["file"] != rel]
-                        for cd in cross_defs[:1]:
-                            rem_after, ent_cd = _append_bounded_slice(
-                                sbundle, repo_index, cd["file"], cd["start_line"], cd["end_line"],
-                                role="obligation_2hop_callee_def",
-                                obligation_tag=f"2hop_callee:{pf['name']}->{cnm}",
-                                remaining_lines=remaining,
-                                max_chunk_lines=96,
-                            )
-                            if ent_cd is not None:
-                                remaining = rem_after
-                                added_2hop = True
-                                sp_cd = f"{ent_cd['path']}:{ent_cd['start_line']}-{ent_cd['end_line']}"
-                                ob_rec2["acquired"].append(sp_cd)
-                                acquired_spans.append(sp_cd)
+                        is_util = 1 if cnm.lower() in _LOW_PRIORITY_UTILITY_FNS else 0
+                        cand_defs = [
+                            d for d in repo_index.definitions.get(cnm, [])
+                            if d["kind"] == "fn"
+                            and not (d["file"] == rel and d["start_line"] == pf["start_line"])
+                            and not (enclosing_fn and d["file"] == rel and d["start_line"] == enclosing_fn["start_line"])
+                        ]
+                        cand_defs.sort(key=lambda d: (0 if d["file"] != rel else 1, d["file"], d["start_line"]))
+                        for cd in cand_defs[:1]:
+                            kd = (cd["file"], cd["start_line"])
+                            if kd not in seen_hop2:
+                                seen_hop2.add(kd)
+                                hop2_cands.append((is_util, ord_idx, cnm, cd))
+                    has_non_util = any(item[0] == 0 for item in hop2_cands)
+                    if has_non_util:
+                        hop2_cands = [item for item in hop2_cands if item[0] == 0]
+                    hop2_cands.sort(key=lambda item: (item[0], item[1]))
+                    for _is_util, _ord, cnm, cd in hop2_cands[:3]:
+                        rem_after, ent_cd = _append_bounded_slice(
+                            sbundle, repo_index, cd["file"], cd["start_line"], cd["end_line"],
+                            role="obligation_2hop_callee_def",
+                            obligation_tag=f"2hop_callee:{pf['name']}->{cnm}",
+                            remaining_lines=remaining,
+                            max_chunk_lines=96,
+                            allow_dual_window=enable_dual_window_slicing,
+                        )
+                        if ent_cd is not None:
+                            remaining = rem_after
+                            added_2hop = True
+                            spans_cd = ent_cd.get("dual_window_spans") or [f"{ent_cd['path']}:{ent_cd['start_line']}-{ent_cd['end_line']}"]
+                            ob_rec2["acquired"].extend(spans_cd)
+                            acquired_spans.extend(spans_cd)
                 if added_2hop:
                     ob_rec2["status"] = "resolved_2hop_cross_scope"
                 obligations.append(ob_rec2)
@@ -2264,17 +2768,19 @@ def build_obligation_gap_slice(
                 })
 
     # Obligation Certificate: Whole-Repo Absence & Reference Census Certificate!
-    span_lines_all = repo_index.files.get(rel, [])[max(0, lo - 1) : hi] if rel in repo_index.files else []
-    census_notes, remaining, extra_cert_spans = _build_whole_repo_census_and_registration_slices(
-        sbundle, repo_index, candidate, rel, lo, hi, "\n".join(span_lines_all), remaining
-    )
-    if extra_cert_spans:
-        acquired_spans.extend(extra_cert_spans)
-        obligations.append({
-            "obligation": "whole_repo_census_registration",
-            "acquired": extra_cert_spans,
-            "status": "resolved_cross_scope",
-        })
+    census_notes: list[str] = []
+    if enable_reachability_census:
+        span_lines_all = repo_index.files.get(rel, [])[max(0, lo - 1) : hi] if rel in repo_index.files else []
+        census_notes, remaining, extra_cert_spans = _build_whole_repo_census_and_registration_slices(
+            sbundle, repo_index, candidate, rel, lo, hi, "\n".join(span_lines_all), remaining
+        )
+        if extra_cert_spans:
+            acquired_spans.extend(extra_cert_spans)
+            obligations.append({
+                "obligation": "whole_repo_census_registration",
+                "acquired": extra_cert_spans,
+                "status": "resolved_cross_scope",
+            })
     sbundle["whole_repo_census_certificate"] = census_notes
 
     _rerender_slice_bundle(repo_root, sbundle)
@@ -2362,7 +2868,80 @@ def _classify_container_ref_role(
     return "unclassified"
 
 
-_KNOWN_ENTRY_PREFIXES = ("sys_", "handle_", "trap", "irq", "interrupt", "exception", "kernel_main", "rust_main", "main", "start", "init_", "_start", "tx_", "_tx_", "xQueue", "vQueue", "xTask", "vTask")
+_STRUCTURAL_ENTRY_NAMES = frozenset({
+    "main", "_start", "start", "kernel_main", "rust_main", "kmain", "os_main", "syscall",
+})
+_STRUCTURAL_ENTRY_PREFIXES = (
+    "sys_", "syscall_", "do_sys_", "trap", "irq", "isr_", "interrupt", "exception",
+    "handle_trap", "handle_irq", "handle_syscall", "handle_interrupt", "handle_exception",
+    "usertrap", "kerneltrap", "vector_",
+)
+_REACHABILITY_ANALYSIS_SCOPE = "indexed_c_rust_sources_excluding_asm_linker_scripts"
+
+
+def _trace_dead_caller_chain(
+    repo_index: FrozenRepoIndex,
+    rel: str,
+    enclosing_fn: dict[str, Any],
+    max_depth: int = 6,
+) -> list[str]:
+    """Trace reverse caller/reference chain to dead root(s) when a function is transitively unreachable (U5)."""
+    cur_rel = rel
+    cur_name = str(enclosing_fn.get("name") or "")
+    cur_start = int(enclosing_fn.get("start_line") or 1)
+    cur_end = int(enclosing_fn.get("end_line") or cur_start)
+    chain: list[str] = [f"{cur_name}@{cur_rel}:{cur_start}"]
+    seen_syms: set[str] = {cur_name}
+
+    for _ in range(max_depth):
+        clrs = [
+            c for c in repo_index.callers.get(cur_name, [])
+            if not (c["file"] == cur_rel and cur_start <= int(c["line"]) <= cur_end)
+        ]
+        refs = [
+            r for r in repo_index.address_taken_refs.get(cur_name, [])
+            if not (r["file"] == cur_rel and cur_start <= int(r["line"]) <= cur_end)
+        ]
+        if not clrs and not refs:
+            chain[-1] = chain[-1] + " (0 callers/refs)"
+            break
+        if clrs:
+            nxt_c = clrs[0]
+            parent_nm = str(nxt_c.get("caller_fn") or "")
+            pfile = str(nxt_c["file"])
+            pln = int(nxt_c["line"])
+            if not parent_nm:
+                chain.append(f"<top>@{pfile}:{pln}")
+                break
+            if parent_nm in seen_syms:
+                chain.append(f"{parent_nm}@{pfile}:{pln} (unreachable cycle)")
+                break
+            seen_syms.add(parent_nm)
+            pfn = repo_index.find_enclosing_function(pfile, pln, pln)
+            cur_rel = pfile
+            cur_name = parent_nm
+            cur_start = int(pfn["start_line"]) if pfn else pln
+            cur_end = int(pfn["end_line"]) if pfn else pln
+            chain.append(f"{cur_name}@{cur_rel}:{cur_start}")
+        else:
+            nxt_r = refs[0]
+            parent_nm = str(nxt_r.get("enclosing_fn") or "")
+            pfile = str(nxt_r["file"])
+            pln = int(nxt_r["line"])
+            if not parent_nm:
+                chain.append(f"<top>@{pfile}:{pln}")
+                break
+            if parent_nm in seen_syms:
+                chain.append(f"{parent_nm}@{pfile}:{pln} (unreachable cycle)")
+                break
+            seen_syms.add(parent_nm)
+            pfn = repo_index.find_enclosing_function(pfile, pln, pln)
+            cur_rel = pfile
+            cur_name = parent_nm
+            cur_start = int(pfn["start_line"]) if pfn else pln
+            cur_end = int(pfn["end_line"]) if pfn else pln
+            chain.append(f"{cur_name}@{cur_rel}:{cur_start}")
+    return chain
 
 
 def _compute_scoped_reachability_census(
@@ -2370,15 +2949,20 @@ def _compute_scoped_reachability_census(
     rel: str,
     enclosing_fn: dict[str, Any] | None,
 ) -> dict[str, Any] | None:
-    """Compute scoped call-graph & address-taken reference status for `enclosing_fn`.
+    """Compute scope-qualified transitive entry reachability & scope-role classification (U5).
 
     Strictly distinguishes:
-      - `observed_reference`: >=1 direct caller or address-taken/vtable symbol reference observed
-        in indexed sources (note: a static reference alone does not prove dynamic reachability
-        from a live entry point).
-      - `entry_or_trait_root`: Trait method, `extern`/`#[no_mangle]`, or known kernel entry prefix.
-      - `no_observed_reference_in_indexed_sources`: 0 observed direct callers and 0 observed non-call
-        symbol references across indexed C/Rust files (explicitly excluding assembly/linker scripts).
+      - `entry_or_trait_root`: Trait method, `extern`/`#[no_mangle]`, or structural boot/syscall/IRQ entry.
+      - `observed_reference`: >=1 caller or symbol reference observed AND either transitively reachable
+        from structural entry roots or in a modular repository without monolithic kernel entry tables.
+      - `transitively_unreachable_from_entry_roots`: Repository has monolithic kernel boot/syscall entry
+        roots, and BFS over calls + callbacks + macros proves `enclosing_fn` is unreachable (e.g., dead
+        self-test chain or unwired internal function), attaching `dead_caller_chain`.
+      - `exported_public_api_no_intree_caller`: Modular RTOS/SDK library without monolithic kernel entry
+        roots, and `enclosing_fn` is a public exported API (declared in `.h` or external `pub fn` in library)
+        with 0 in-tree callers — NEVER misclassified as dead code.
+      - `no_observed_reference_in_indexed_sources`: Private/file-local helper in a rootless snippet with
+        0 observed references across indexed C/Rust files.
     """
     if not enclosing_fn or not rel:
         return None
@@ -2386,17 +2970,42 @@ def _compute_scoped_reachability_census(
     if not fn_name or len(fn_name) < 3:
         return None
     if enclosing_fn.get("impl_trait"):
-        return {"symbol": fn_name, "status": "entry_or_trait_root", "reason": f"impl_trait:{enclosing_fn['impl_trait']}"}
+        return {
+            "symbol": fn_name,
+            "status": "entry_or_trait_root",
+            "reason": f"impl_trait:{enclosing_fn['impl_trait']}",
+            "analysis_scope": _REACHABILITY_ANALYSIS_SCOPE,
+        }
     low = fn_name.lower()
-    if low.startswith(_KNOWN_ENTRY_PREFIXES):
-        return {"symbol": fn_name, "status": "entry_or_trait_root", "reason": "known_entry_prefix"}
+    if low in _STRUCTURAL_ENTRY_NAMES or low.startswith(_STRUCTURAL_ENTRY_PREFIXES):
+        return {
+            "symbol": fn_name,
+            "status": "entry_or_trait_root",
+            "reason": "structural_entry_root",
+            "analysis_scope": _REACHABILITY_ANALYSIS_SCOPE,
+        }
 
     flines = repo_index.files.get(rel, [])
     hdr_lo = max(0, int(enclosing_fn["start_line"]) - 3)
     hdr_hi = min(len(flines), int(enclosing_fn["start_line"]) + 1)
     hdr_blob = "\n".join(flines[hdr_lo:hdr_hi])
-    if any(k in hdr_blob for k in ("#[no_mangle]", 'extern "C"', "#[export_name", "__attribute__((used))", "__section__")):
-        return {"symbol": fn_name, "status": "entry_or_trait_root", "reason": "exported_or_linker_attribute"}
+    if any(k in hdr_blob for k in ("#[no_mangle]", 'extern "C"', "#[export_name", "__attribute__((used))", "__section__", "section(")):
+        return {
+            "symbol": fn_name,
+            "status": "entry_or_trait_root",
+            "reason": "exported_or_linker_attribute",
+            "analysis_scope": _REACHABILITY_ANALYSIS_SCOPE,
+        }
+
+    fn_node = (rel, fn_name, int(enclosing_fn["start_line"]))
+    is_bfs_reachable = (
+        fn_node in repo_index.transitively_reachable_fns
+        or any(
+            (d["file"], str(d["name"]), int(d["start_line"])) in repo_index.transitively_reachable_fns
+            for d in repo_index.definitions.get(fn_name, [])
+            if d.get("kind") == "fn" and d["file"] == rel
+        )
+    )
 
     direct_callers = [
         c for c in repo_index.callers.get(fn_name, [])
@@ -2406,18 +3015,67 @@ def _compute_scoped_reachability_census(
         r for r in repo_index.address_taken_refs.get(fn_name, [])
         if not (r["file"] == rel and int(enclosing_fn["start_line"]) <= r["line"] <= int(enclosing_fn["end_line"]))
     ]
+
+    if repo_index.has_monolithic_entry_roots and not is_bfs_reachable:
+        dead_chain = _trace_dead_caller_chain(repo_index, rel, enclosing_fn)
+        return {
+            "symbol": fn_name,
+            "status": "transitively_unreachable_from_entry_roots",
+            "analysis_scope": _REACHABILITY_ANALYSIS_SCOPE,
+            "direct_caller_count": len(direct_callers),
+            "indirect_ref_count": len(indirect_refs),
+            "entry_root_count": len(repo_index.entry_root_fns),
+            "dead_caller_chain": dead_chain,
+            "scope_note": (
+                "已索引 C/Rust 源码范围内存在单内核结构化入口根，但从全部入口根出发经调用图/函数指针/宏引用 BFS 传递不可达"
+                "（不含未索引汇编/链接脚本直接入口）"
+            ),
+        }
+
     if direct_callers or indirect_refs:
         return {
             "symbol": fn_name,
             "status": "observed_reference",
+            "analysis_scope": _REACHABILITY_ANALYSIS_SCOPE,
+            "transitive_reachability": (
+                "transitively_reachable_from_entry_roots"
+                if is_bfs_reachable
+                else "modular_repo_no_monolithic_entry_table"
+            ),
             "direct_caller_count": len(direct_callers),
             "indirect_ref_count": len(indirect_refs),
             "sample_callers": [f"{c['file']}:{c['line']}({c['caller_fn'] or 'top'})" for c in direct_callers[:4]],
             "sample_indirect_refs": [f"{r['file']}:{r['line']}({r['enclosing_fn'] or 'top'})" for r in indirect_refs[:4]],
         }
+
+    is_c_exported_api = (
+        rel.endswith((".c", ".cc", ".cpp", ".h", ".hpp"))
+        and not bool(enclosing_fn.get("is_static", False))
+        and (fn_name in repo_index.header_declared_fns or rel.endswith((".h", ".hpp")))
+    )
+    is_rust_library_exported_api = (
+        rel.endswith(".rs")
+        and bool(enclosing_fn.get("is_external_pub", False))
+        and any(Path(f).name == "lib.rs" for f in repo_index.files)
+    )
+    if not repo_index.has_monolithic_entry_roots and (is_c_exported_api or is_rust_library_exported_api):
+        return {
+            "symbol": fn_name,
+            "status": "exported_public_api_no_intree_caller",
+            "analysis_scope": _REACHABILITY_ANALYSIS_SCOPE,
+            "direct_caller_count": 0,
+            "indirect_ref_count": 0,
+            "declared_in_header": fn_name in repo_index.header_declared_fns,
+            "scope_note": (
+                "当前仓库无单内核封闭入口表（模块化 RTOS/SDK 库源码），且该函数为公开头文件声明或对外导出的公共 API；"
+                "仓内 0 调用属正常库接口边界，严禁误判为死代码"
+            ),
+        }
+
     return {
         "symbol": fn_name,
         "status": "no_observed_reference_in_indexed_sources",
+        "analysis_scope": _REACHABILITY_ANALYSIS_SCOPE,
         "direct_caller_count": 0,
         "indirect_ref_count": 0,
         "scope_note": "已索引 C/Rust 源码范围内 0 次直接调用与 0 次函数指针/符号引用（不含未索引汇编/链接脚本入口）",
@@ -2575,9 +3233,57 @@ def _build_whole_repo_census_and_registration_slices(
     # 0. Scoped Call-Graph & Address-Taken Reachability Census for enclosing_fn (prevents dead-code FPs like l2b-029!)
     enclosing_fn = repo_index.find_enclosing_function(rel, lo, hi) if rel else None
     reach = _compute_scoped_reachability_census(repo_index, rel, enclosing_fn)
+    if reach is None and enclosing_fn is None and rel:
+        enclosing_macro = repo_index.find_enclosing_macro(rel, lo, hi)
+        if enclosing_macro is not None:
+            m_name = str(enclosing_macro["name"])
+            m_start = int(enclosing_macro["start_line"])
+            m_end = int(enclosing_macro["end_line"])
+            m_callers = [
+                c for c in repo_index.callers.get(m_name, [])
+                if not (c["file"] == rel and m_start <= int(c["line"]) <= m_end)
+            ]
+            if m_callers:
+                reach = {
+                    "symbol": m_name,
+                    "kind": "macro",
+                    "status": "observed_reference",
+                    "analysis_scope": _REACHABILITY_ANALYSIS_SCOPE,
+                    "direct_caller_count": len(m_callers),
+                    "indirect_ref_count": 0,
+                    "sample_callers": [f"{c['file']}:{c['line']}({c['caller_fn'] or 'top'})" for c in m_callers[:4]],
+                }
+            elif rel.endswith((".h", ".hpp")) and not repo_index.has_monolithic_entry_roots:
+                reach = {
+                    "symbol": m_name,
+                    "kind": "macro",
+                    "status": "exported_public_api_no_intree_caller",
+                    "analysis_scope": _REACHABILITY_ANALYSIS_SCOPE,
+                    "direct_caller_count": 0,
+                    "indirect_ref_count": 0,
+                    "declared_in_header": True,
+                    "scope_note": (
+                        "当前仓库无单内核封闭入口表（模块化 RTOS/SDK 库源码），且该宏定义于公开头文件；"
+                        "仓内 0 调用属正常库接口边界，严禁误判为死代码"
+                    ),
+                }
     if reach is not None:
         sbundle["enclosing_reachability_census"] = reach
-        if reach["status"] == "no_observed_reference_in_indexed_sources":
+        if reach["status"] == "transitively_unreachable_from_entry_roots":
+            chain_str = " <- ".join(reach.get("dead_caller_chain") or [reach["symbol"]])
+            notes.append(
+                f"全仓传递可达性普查 `{reach['symbol']}`（范围=已索引 C/Rust 源码，analysis_scope={_REACHABILITY_ANALYSIS_SCOPE}）："
+                f"从内核结构化入口根（启动/陷阱/中断/系统调用/静态回调表）出发 BFS 传递不可达"
+                f"（status=transitively_unreachable_from_entry_roots；死调用链证明：`{chain_str}`）。"
+                f"若无未索引汇编/链接脚本直接跳入，该路径属未接线死代码/未注册自测，请优先核实其是否根本不可触发运行时故障。"
+            )
+        elif reach["status"] == "exported_public_api_no_intree_caller":
+            notes.append(
+                f"全仓作用域角色普查 `{reach['symbol']}`（范围=已索引 C/Rust 源码，analysis_scope={_REACHABILITY_ANALYSIS_SCOPE}）："
+                f"当前仓库属无单内核封闭入口表的模块化 RTOS/SDK 库源码，且该函数为公开头文件声明或对外导出的公共 API"
+                f"（仓内调用=0，status=exported_public_api_no_intree_caller）。严禁因仓内零调用将其误判为死代码，应按公开接口契约审计。"
+            )
+        elif reach["status"] == "no_observed_reference_in_indexed_sources":
             notes.append(
                 f"全仓可达性普查 `{reach['symbol']}`（范围=已索引 C/Rust 源码，不含汇编/链接脚本）："
                 f"直接调用 = `0` 次，函数指针/符号引用 = `0` 次（status=no_observed_reference_in_indexed_sources；"
@@ -2710,18 +3416,60 @@ def augment_slice_for_missing_symbol(
     query_symbol: str,
     *,
     max_extra_lines: int = 90,
+    enable_dual_window_slicing: bool = True,
 ) -> tuple[dict[str, Any], list[str]]:
-    """Deterministically acquire in-repo definitions/usages for a `missing_symbol` requested by Vote #1."""
-    q = str(query_symbol or "").strip().split("::")[-1].strip("()`'\" ")
+    """Deterministically acquire in-repo definitions/usages for a `missing_symbol` requested by Vote #1 (U3, U4)."""
+    raw_q = str(query_symbol or "").strip().strip("()`'\" ")
+    caller_of_mode = False
+    if raw_q.lower().startswith("caller_of:"):
+        caller_of_mode = True
+        raw_q = raw_q.split(":", 1)[1].strip()
+    q_segs = [sg for sg in raw_q.split("::") if sg]
+    q = q_segs[-1] if q_segs else ""
     if not q or len(q) < 3:
         return sbundle, []
+    qual_tail = f"{q_segs[-2]}::{q_segs[-1]}" if len(q_segs) >= 2 else ""
+
     new_bundle = dict(sbundle)
     new_bundle["slices"] = [dict(s) for s in (sbundle.get("slices") or [])]
     new_bundle["whole_repo_census_certificate"] = list(sbundle.get("whole_repo_census_certificate") or [])
     rem = max_extra_lines
     added: list[str] = []
 
-    defs = list(repo_index.definitions.get(q, []))
+    # Identify primary functions already present in `sbundle` so rescued oversized callers center around the call site (U4)!
+    primary_fn_names: set[str] = set()
+    for sl in (sbundle.get("slices") or [])[:4]:
+        sl_path = str(sl.get("path") or "")
+        if sl_path in repo_index.files:
+            fn_ov = repo_index.find_enclosing_function(sl_path, int(sl.get("start_line", 1)), int(sl.get("end_line", 1)))
+            if fn_ov:
+                primary_fn_names.add(str(fn_ov["name"]))
+
+    if caller_of_mode:
+        for clr in repo_index.callers.get(q, [])[:2]:
+            c_lo = int(clr["start_line"])
+            c_hi = int(clr["end_line"])
+            call_ln = int(clr["line"])
+            rem_after, ent = _append_bounded_slice(
+                new_bundle, repo_index, clr["file"], c_lo, c_hi,
+                role="rescue_missing_symbol_caller",
+                obligation_tag=f"rescue_caller:{q}",
+                remaining_lines=rem,
+                max_chunk_lines=50,
+                protected_line=call_ln,
+                allow_dual_window=False,
+            )
+            if ent is not None:
+                rem = rem_after
+                added.append(f"{ent['path']}:{ent['start_line']}-{ent['end_line']}")
+        if added:
+            _rerender_slice_bundle(repo_root, new_bundle)
+            return new_bundle, added
+
+    defs: list[dict[str, Any]] = []
+    if qual_tail:
+        defs.extend(repo_index.qual_definitions.get(qual_tail, []))
+    defs.extend(repo_index.definitions.get(q, []))
     for k, ds in repo_index.qual_definitions.items():
         if k.endswith(f"::{q}"):
             defs.extend(ds)
@@ -2731,17 +3479,31 @@ def augment_slice_for_missing_symbol(
         if key in seen:
             continue
         seen.add(key)
+        # Check if `d` is actually an oversized caller invoking one of `primary_fn_names` (or contains an interior call to `primary_fn_names`)
+        call_focus_ln: int | None = None
+        for pfn in primary_fn_names:
+            for clr in repo_index.callers.get(pfn, ()):
+                if clr["file"] == d["file"] and int(d["start_line"]) < int(clr["line"]) <= int(d["end_line"]):
+                    call_focus_ln = int(clr["line"])
+                    break
+            if call_focus_ln is not None:
+                break
         rem_after, ent = _append_bounded_slice(
             new_bundle, repo_index, d["file"], d["start_line"], d["end_line"],
             role="rescue_missing_symbol_def",
-            obligation_tag=f"rescue_def:{q}",
+            obligation_tag=f"rescue_def:{qual_tail or q}",
             remaining_lines=rem,
             max_chunk_lines=50,
+            protected_line=call_focus_ln,
+            allow_dual_window=(enable_dual_window_slicing and call_focus_ln is None),
         )
         if ent is not None:
             rem = rem_after
-            added.append(f"{ent['path']}:{ent['start_line']}-{ent['end_line']}")
-            if len(added) >= 2:
+            spans_d = ent.get("dual_window_spans") or [f"{ent['path']}:{ent['start_line']}-{ent['end_line']}"]
+            added.extend(spans_d)
+            if len(added) >= 2 and call_focus_ln is not None:
+                break
+            if len(seen) >= 2:
                 break
 
     if not added:
@@ -2752,14 +3514,16 @@ def augment_slice_for_missing_symbol(
             )
         for h in hits[:2]:
             fn = repo_index.find_enclosing_function(h["path"], h["line"], h["line"])
-            h_lo = max(fn["start_line"], h["line"] - 18) if fn else max(1, h["line"] - 14)
-            h_hi = min(fn["end_line"], h["line"] + 22) if fn else min(len(repo_index.files[h["path"]]), h["line"] + 18)
+            h_lo = fn["start_line"] if fn else max(1, h["line"] - 22)
+            h_hi = fn["end_line"] if fn else min(len(repo_index.files[h["path"]]), h["line"] + 22)
             rem_after, ent = _append_bounded_slice(
                 new_bundle, repo_index, h["path"], h_lo, h_hi,
                 role="rescue_missing_symbol_ref",
                 obligation_tag=f"rescue_ref:{q}",
                 remaining_lines=rem,
-                max_chunk_lines=45,
+                max_chunk_lines=50,
+                protected_line=int(h["line"]),
+                allow_dual_window=False,
             )
             if ent is not None:
                 rem = rem_after

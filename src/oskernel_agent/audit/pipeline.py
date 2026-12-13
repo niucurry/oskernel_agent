@@ -33,7 +33,12 @@ from .slicer import build_reserved_quota_slices
 
 @dataclasses.dataclass(frozen=True)
 class AuditPipelineConfig:
-    """Versioned configuration unifying production `audit/pipeline.py` and experiment runners."""
+    """Versioned configuration unifying production `audit/pipeline.py` and experiment runners.
+
+    Preserves exact 14-field `dataclasses.asdict()` representation on v4 configurations so all
+    historical sealed v4.0/v4.2 SHA-256 digests remain byte-for-byte invariant, while exposing
+    v5.0 default properties and returning `AuditPipelineConfigV5` from `v5_*` constructors.
+    """
 
     schema_version: str = "audit-v4.0"
     discovery_mode: str = "flat"            # "flat" | "multiview_submodular" | "multiview_greedy_v3"
@@ -50,6 +55,46 @@ class AuditPipelineConfig:
     max_peer_units: int = 4
     max_lifecycle_units: int = 3
 
+    @property
+    def enable_header_sharding(self) -> bool:
+        return False
+
+    @property
+    def attach_local_header_appendix(self) -> bool:
+        return False
+
+    @property
+    def enable_1hop_readonly_context(self) -> bool:
+        return False
+
+    @property
+    def enable_dual_window_slicing(self) -> bool:
+        return False
+
+    @property
+    def enable_reachability_census(self) -> bool:
+        return True
+
+    @property
+    def msprt_min_refute_votes(self) -> int:
+        return 1
+
+    @property
+    def msprt_single_pass_prior(self) -> float:
+        return 0.45
+
+    @property
+    def stage2_schema_mode(self) -> str:
+        return "v42_verdict_first"
+
+    @property
+    def stage2_clean_retry(self) -> bool:
+        return False
+
+    @property
+    def stage2_comment_gate_and_calibration(self) -> bool:
+        return False
+
     def config_sha256(self) -> str:
         raw = json.dumps(dataclasses.asdict(self), sort_keys=True, separators=(",", ":")).encode("utf-8")
         return hashlib.sha256(raw).hexdigest()
@@ -57,7 +102,7 @@ class AuditPipelineConfig:
     @classmethod
     def v4_default(cls) -> "AuditPipelineConfig":
         """Canonical v4.0 Top-Journal configuration (Submodular Multi-View + Correlation + GapVerify + MSPRT)."""
-        return cls(
+        return AuditPipelineConfig(
             schema_version="audit-v4.0",
             discovery_mode="multiview_submodular",
             clustering_mode="correlation",
@@ -68,6 +113,110 @@ class AuditPipelineConfig:
             max_lines_per_slice=340,
             gapverify_extra_lines=180,
         )
+
+    @classmethod
+    def v5_default(cls) -> "AuditPipelineConfigV5":
+        """Canonical v5.0 Prospective-Frozen full configuration (Pillars A + B + C enabled)."""
+        return AuditPipelineConfigV5(
+            schema_version="audit-v5.0",
+            discovery_mode="multiview_submodular",
+            clustering_mode="correlation",
+            slicing_mode="gapverify",
+            aggregation_policy="msprt",
+            enable_symbol_rescue=True,
+            msprt_alpha_fp=0.08,
+            msprt_beta_fn=0.10,
+            max_lines_per_shard=560,
+            max_lines_per_slice=340,
+            gapverify_extra_lines=180,
+            max_vertical_units=6,
+            max_peer_units=4,
+            max_lifecycle_units=3,
+            enable_header_sharding=True,
+            attach_local_header_appendix=True,
+            enable_1hop_readonly_context=True,
+            enable_dual_window_slicing=True,
+            enable_reachability_census=True,
+            msprt_min_refute_votes=2,
+            msprt_single_pass_prior=0.50,
+            stage2_schema_mode="v5_reasoning_first",
+            stage2_clean_retry=True,
+            stage2_comment_gate_and_calibration=True,
+        )
+
+    @classmethod
+    def v5_ablation_no_gapverify_reach(cls) -> "AuditPipelineConfigV5":
+        """RQ3-A Pillar B ablation: keeps Pillar A and Pillar C identical to `v5_default`, disabling only Pillar B."""
+        return dataclasses.replace(
+            cls.v5_default(),
+            slicing_mode="reserved_quota",
+            enable_symbol_rescue=False,
+            enable_dual_window_slicing=False,
+            enable_reachability_census=False,
+            gapverify_extra_lines=0,
+        )
+
+    @classmethod
+    def v5_ablation_unsym_stage2(cls) -> "AuditPipelineConfigV5":
+        """RQ3-B Pillar C package ablation: keeps Pillar A and Pillar B identical to `v5_default`, reverting only Pillar C."""
+        return dataclasses.replace(
+            cls.v5_default(),
+            msprt_min_refute_votes=1,
+            msprt_single_pass_prior=0.45,
+            stage2_schema_mode="v42_verdict_first",
+            stage2_clean_retry=False,
+            stage2_comment_gate_and_calibration=False,
+        )
+
+
+@dataclasses.dataclass(frozen=True)
+class AuditPipelineConfigV5(AuditPipelineConfig):
+    """Extended v5.0 pipeline configuration serializing all Pillar A, B, and C treatment parameters."""
+
+    schema_version: str = "audit-v5.0"
+    # Pillar A (Cross-Boundary Source Representation & Multi-View Parity)
+    enable_header_sharding: bool = True  # type: ignore[misc]
+    attach_local_header_appendix: bool = True  # type: ignore[misc]
+    enable_1hop_readonly_context: bool = True  # type: ignore[misc]
+    # Pillar B (Dual-Window GapVerify & Transitive Reachability / Scope-Role Classifier)
+    enable_dual_window_slicing: bool = True  # type: ignore[misc]
+    enable_reachability_census: bool = True  # type: ignore[misc]
+    # Pillar C (Symmetric Multi-Vote MSPRT, Reasoning-First Schema, Clean Retry & Comment Gate)
+    msprt_min_refute_votes: int = 2  # type: ignore[misc]
+    msprt_single_pass_prior: float = 0.50  # type: ignore[misc]
+    stage2_schema_mode: str = "v5_reasoning_first"  # type: ignore[misc]
+    stage2_clean_retry: bool = True  # type: ignore[misc]
+    stage2_comment_gate_and_calibration: bool = True  # type: ignore[misc]
+
+
+def semantic_pipeline_config_diff(
+    base_cfg: AuditPipelineConfig,
+    other_cfg: AuditPipelineConfig,
+) -> dict[str, tuple[Any, Any]]:
+    """Return exact `{field: (base_val, other_val)}` semantic differences between two pipeline configs."""
+    d_base = dataclasses.asdict(base_cfg)
+    d_other = dataclasses.asdict(other_cfg)
+    all_keys = sorted(set(d_base.keys()) | set(d_other.keys()))
+    return {
+        k: (d_base.get(k, getattr(base_cfg, k, None)), d_other.get(k, getattr(other_cfg, k, None)))
+        for k in all_keys
+        if d_base.get(k, getattr(base_cfg, k, None)) != d_other.get(k, getattr(other_cfg, k, None))
+    }
+
+
+def _stage2_corroboration_priority_key(c: dict[str, Any]) -> tuple[int, int, int, int, str]:
+    """Deterministic host-only Stage-2 scheduling key (zero truncation, never enters Stage-2 prompts)."""
+    sk = str(c.get("source_kind") or "")
+    src_rank = 0 if sk == "hybrid_plugin_and_llm" else (1 if bool(c.get("has_plugin_corroboration")) else 2)
+    conf_rank = 0 if str(c.get("harvester_confidence") or "") == "confident" else 1
+    views = int(c.get("stage1_distinct_views_count") or len(c.get("stage1_view_kinds_seen") or []) or 1)
+    hits = int(c.get("stage1_pass_hits") or 1)
+    return (src_rank, conf_rank, -views, -hits, str(c.get("candidate_id") or ""))
+
+
+def sort_candidates_by_corroboration_priority(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Order Stage-2 queue by host corroboration priority without dropping or truncating any candidate."""
+    return sorted(candidates, key=_stage2_corroboration_priority_key)
 
 
 def build_discovery_bundle(
@@ -83,6 +232,8 @@ def build_discovery_bundle(
         repo,
         scope_files=scope_files,
         max_lines_per_shard=cfg.max_lines_per_shard,
+        enable_header_sharding=cfg.enable_header_sharding,
+        attach_local_header_appendix=cfg.attach_local_header_appendix,
     )
     need_index = cfg.discovery_mode.startswith("multiview") or cfg.slicing_mode == "gapverify" or cfg.enable_symbol_rescue
     idx = repo_index if (repo_index is not None or not need_index) else FrozenRepoIndex(repo)
@@ -90,7 +241,11 @@ def build_discovery_bundle(
         return base_sharding, idx, None
 
     assert idx is not None
-    cart = HostCartographer(idx, base_sharding["manifest_files"])
+    cart = HostCartographer(
+        idx,
+        base_sharding["manifest_files"],
+        enable_1hop_readonly_context=cfg.enable_1hop_readonly_context,
+    )
     p_strat = "submodular" if cfg.discovery_mode == "multiview_submodular" else "greedy_v3"
     mv = cart.build_multi_view_units(
         max_lines_per_unit=cfg.max_lines_per_shard,
@@ -142,6 +297,9 @@ def run_two_stage_audit(
     msprt_beta_fn: float = 0.10,
     max_workers: int = 1,
     dollar_cap_usd: float | None = None,
+    stage1_max_completion_tokens: int = 4_096,
+    stage2_max_completion_tokens: int = 4_096,
+    request_timeout_s: int = 240,
     config: AuditPipelineConfig | None = None,
 ) -> dict[str, Any]:
     """Execute the unified Coverage-Complete Self-Consistent Audit pipeline (v2–v4)."""
@@ -191,11 +349,14 @@ def run_two_stage_audit(
         include_guides=include_guides,
         include_s2s3=include_builtin_s2s3,
         temperature=stage1_temperature,
+        max_completion_tokens=stage1_max_completion_tokens,
+        timeout=request_timeout_s,
         extra_body=extra_body,
         max_workers=max_workers,
         guides=guides,
         dollar_budget=dollar_budget,
         repo_index=repo_idx,
+        clean_truncation_retry=str(cfg.schema_version).startswith("audit-v5"),
     )
 
     # Canonical deduplication (permutation-invariant constrained correlation clustering by default).
@@ -225,7 +386,12 @@ def run_two_stage_audit(
     # Stage 1.5: Build host source slices (Reserved-Quota or GapVerify Cross-Scope + Census).
     stage2_inputs: list[dict[str, Any]] = []
     lang = "rust" if any(f.endswith(".rs") for f in sharding["manifest_files"]) else "c"
-    for cand in merged:
+    ordered_merged = (
+        sort_candidates_by_corroboration_priority(merged)
+        if str(cfg.schema_version).startswith("audit-v5")
+        else merged
+    )
+    for cand in ordered_merged:
         if cfg.slicing_mode == "gapverify" and repo_idx is not None:
             sbundle = build_obligation_gap_slice(
                 repo,
@@ -236,6 +402,8 @@ def run_two_stage_audit(
                 track=track,
                 base_max_lines=cfg.max_lines_per_slice,
                 extra_budget_lines=cfg.gapverify_extra_lines,
+                enable_dual_window_slicing=cfg.enable_dual_window_slicing,
+                enable_reachability_census=cfg.enable_reachability_census,
             )
         else:
             sbundle = build_reserved_quota_slices(
@@ -244,6 +412,7 @@ def run_two_stage_audit(
                 cand,
                 item_id=cand["candidate_id"],
                 max_lines_per_item=cfg.max_lines_per_slice,
+                enable_dual_window_slicing=cfg.enable_dual_window_slicing,
             )
         stage2_inputs.append({
             "item_id": cand["candidate_id"],
@@ -274,8 +443,16 @@ def run_two_stage_audit(
             msprt_early_stop=(eff_pol == "msprt"),
             msprt_alpha_fp=cfg.msprt_alpha_fp,
             msprt_beta_fn=cfg.msprt_beta_fn,
+            msprt_min_refute_votes=cfg.msprt_min_refute_votes,
+            msprt_single_pass_prior=cfg.msprt_single_pass_prior,
+            stage2_schema_mode=cfg.stage2_schema_mode,
+            stage2_clean_retry=cfg.stage2_clean_retry,
+            stage2_comment_gate_and_calibration=cfg.stage2_comment_gate_and_calibration,
+            enable_dual_window_slicing=cfg.enable_dual_window_slicing,
             repo_index_by_family={family_id: repo_idx} if (cfg.enable_symbol_rescue and repo_idx is not None) else None,
             dollar_budget=dollar_budget,
+            max_completion_tokens=stage2_max_completion_tokens,
+            timeout=request_timeout_s,
             max_workers=max_workers,
             extra_body=extra_body,
             guides=guides,

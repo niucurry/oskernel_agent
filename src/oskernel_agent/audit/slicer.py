@@ -278,6 +278,20 @@ def _resolve_c_macros_and_consts(
     defined_at: dict[str, list[tuple[str, int, int]]] = {}
     error_at: dict[str, list[tuple[str, int, int]]] = {}
     all_files = sorted((graph.get("files") or {}).keys())
+    # Also scan local .h/.hpp headers in repo when graph was built on explicit C-only scope_files
+    if len(all_files) < 25:
+        seen_af = set(all_files)
+        for hp in sorted(repo.rglob("*.h*")):
+            if not hp.is_file() or hp.is_symlink() or hp.suffix.lower() not in {".h", ".hpp"}:
+                continue
+            rel_hp = hp.relative_to(repo).as_posix()
+            if any(p in {".git", "target", "build", "vendor", "third_party", "tests", "examples"} for p in Path(rel_hp).parts[:-1]):
+                continue
+            if rel_hp not in seen_af:
+                seen_af.add(rel_hp)
+                all_files.append(rel_hp)
+                if len(all_files) >= 120:
+                    break
     def_rx = re.compile(r"^\s*#\s*define\s+([A-Za-z_][A-Za-z0-9_]{2,})\b")
     notdef_rx = re.compile(r"#\s*(?:if\s+!defined\s*\(\s*|ifndef\s+)([A-Za-z_][A-Za-z0-9_]{2,})")
 
@@ -292,7 +306,7 @@ def _resolve_c_macros_and_consts(
             dm = def_rx.match(line)
             if dm and dm.group(1) in tok_set:
                 end = idx
-                while end < len(flines) and flines[end - 1].rstrip().endswith("\\") and end - idx < 10:
+                while end < len(flines) and flines[end - 1].rstrip().endswith("\\") and end - idx < 200:
                     end += 1
                 defined_at.setdefault(dm.group(1), []).append((rel, idx, end))
             nm = notdef_rx.search(line)
@@ -396,6 +410,7 @@ def build_reserved_quota_slices(
     max_callees: int = 4,
     max_callers: int = 4,
     max_same_file_peers: int = 5,
+    enable_dual_window_slicing: bool = False,
 ) -> dict[str, Any]:
     """Deterministically gather provenance-verified host slices with role-reserved quotas.
 
@@ -626,19 +641,23 @@ def build_reserved_quota_slices(
     for rank, cid in enumerate(callee_ids[:max_callees]):
         cfn = functions[cid]
         c_lo, c_hi = int(cfn["start_line"]), int(cfn["end_line"])
-        trunc = False
-        if c_hi - c_lo + 1 > 65:
-            c_hi = c_lo + 64
-            trunc = True
         sc = (80 if cfn["symbol"] in query_idents else 50) + (20 if cfn["path"] != target_rel else 0) - rank
-        add_req(
-            "callees",
-            cfn["path"], c_lo, c_hi,
-            role="callee",
-            symbol=cfn.get("qualified_symbol") or cfn["symbol"],
-            score=sc,
-            truncated=trunc,
-        )
+        sym_lbl = cfn.get("qualified_symbol") or cfn["symbol"]
+        if c_hi - c_lo + 1 > 65:
+            if enable_dual_window_slicing:
+                head_len = 39  # 60% of 65
+                tail_len = 26  # 40% of 65
+                h_hi = c_lo + head_len - 1
+                t_lo = max(h_hi + 1, c_hi - tail_len + 1)
+                add_req("callees", cfn["path"], c_lo, h_hi, role="callee", symbol=f"{sym_lbl}:head", score=sc, truncated=True)
+                add_req("callees", cfn["path"], t_lo, c_hi, role="callee", symbol=f"{sym_lbl}:tail", score=sc - 0.1, truncated=True)
+                truncation_notes.append(
+                    f"Callee {sym_lbl} ({cfn['path']}:{c_lo}-{c_hi}) sliced via dual-window Head 60% ({c_lo}-{h_hi}) + Effect-Tail 40% ({t_lo}-{c_hi})."
+                )
+            else:
+                add_req("callees", cfn["path"], c_lo, c_lo + 64, role="callee", symbol=sym_lbl, score=sc, truncated=True)
+        else:
+            add_req("callees", cfn["path"], c_lo, c_hi, role="callee", symbol=sym_lbl, score=sc, truncated=False)
 
     # 4. Direct callers (reserved quota — including same-file callers for static helpers like `prvUnlockQueue`!).
     enclosing_impl_types = {
