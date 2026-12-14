@@ -728,12 +728,52 @@ class FrozenRepoIndex:
 
     @staticmethod
     def _eval_c_preproc_cond_3val(expr: str, test_macros: frozenset[str]) -> bool | None:
-        """Evaluate recognized C preprocessor constant/test-macro expressions preserving integer semantics (G2-01).
+        """Evaluate recognized C preprocessor constant/test-macro expressions under C99/C11 64-bit semantics (G2-01B).
 
-        Evaluates over `int | None` (C integer semantics: 0 is false, non-zero is true, None is unknown)
-        so comparisons like `#if 2 == 3` and `#if 2 != 3` preserve exact numeric operands before
-        converting to `bool | None` at the root.
+        Known operands are represented as `(value, is_unsigned)` matching 64-bit `intmax_t` / `uintmax_t`
+        with usual arithmetic conversions and exact integer division toward zero (zero float rounding).
+        Returns `None` whenever semantics depend on unknown macros or undefined/overflowing operations.
         """
+        _U64_MASK = 0xFFFFFFFFFFFFFFFF
+        _I64_MIN = -(1 << 63)
+        _I64_MAX = (1 << 63) - 1
+        _U64_MAX = (1 << 64) - 1
+        _VALID_INT_SUFFIX_RE = re.compile(r"^(?:[uU](?:l|L|ll|LL)?|(?:l|L|ll|LL)[uU]?)?$")
+
+        def _to_u64(x: int) -> int:
+            return x & _U64_MASK
+
+        def _to_s64(x: int) -> int:
+            u = x & _U64_MASK
+            return u - (1 << 64) if u > _I64_MAX else u
+
+        def _make_int_lit(iv: int, suffix: str) -> tuple[int, bool] | None:
+            if not _VALID_INT_SUFFIX_RE.fullmatch(suffix):
+                return None
+            if iv < 0 or iv > _U64_MAX:
+                return None
+            if "u" in suffix.lower():
+                return (_to_u64(iv), True)
+            if iv <= _I64_MAX:
+                return (iv, False)
+            return (_to_u64(iv), True)
+
+        def _promote_pair(
+            a: tuple[int, bool] | None,
+            b: tuple[int, bool] | None,
+        ) -> tuple[int, int, bool] | None:
+            if a is None or b is None:
+                return None
+            av, au = a
+            bv, bu = b
+            if au or bu:
+                return (_to_u64(av), _to_u64(bv), True)
+            return (av, bv, False)
+
+        def _c_trunc_div(a: int, b: int) -> int:
+            q = abs(a) // abs(b)
+            return -q if ((a < 0) ^ (b < 0)) else q
+
         cleaned = re.sub(r"/\*.*?\*/", " ", expr)
         cleaned = re.sub(r"//.*$", "", cleaned).strip()
         if not cleaned:
@@ -753,9 +793,9 @@ class FrozenRepoIndex:
             r"\s*("
             r"\|\||&&|==|!=|<=|>=|<<|>>|"
             r"[!~+\-*/%&^|<>?:()]|"
-            r"0[xX][0-9A-Fa-f]+[uUlL]*|"
-            r"0[bB][01]+[uUlL]*|"
-            r"[0-9]+[uUlL]*|"
+            r"0[xX][0-9A-Fa-f]+[A-Za-z]*|"
+            r"0[bB][01]+[A-Za-z]*|"
+            r"[0-9]+[A-Za-z]*|"
             r"'(?:\\.|[^'\\])'|"
             r"[A-Za-z_][A-Za-z0-9_]*|"
             r"."
@@ -778,32 +818,44 @@ class FrozenRepoIndex:
                 continue
             if raw_tok in ops:
                 tokens.append((raw_tok, raw_tok))
-            elif re.fullmatch(r"0[xX][0-9A-Fa-f]+[uUlL]*", raw_tok):
-                tokens.append(("INT", int(raw_tok.rstrip("uUlL"), 16)))
-            elif re.fullmatch(r"0[bB][01]+[uUlL]*", raw_tok):
-                tokens.append(("INT", int(raw_tok.rstrip("uUlL"), 2)))
-            elif re.fullmatch(r"[0-9]+[uUlL]*", raw_tok):
-                num_s = raw_tok.rstrip("uUlL")
-                if len(num_s) > 1 and num_s.startswith("0") and all(ch in "01234567" for ch in num_s):
-                    tokens.append(("INT", int(num_s, 8)))
+            elif (m_hex := re.fullmatch(r"(0[xX][0-9A-Fa-f]+)([A-Za-z]*)", raw_tok)):
+                lit = _make_int_lit(int(m_hex.group(1), 16), m_hex.group(2))
+                if lit is None:
+                    return None
+                tokens.append(("INT", lit))
+            elif (m_bin := re.fullmatch(r"(0[bB][01]+)([A-Za-z]*)", raw_tok)):
+                lit = _make_int_lit(int(m_bin.group(1), 2), m_bin.group(2))
+                if lit is None:
+                    return None
+                tokens.append(("INT", lit))
+            elif (m_dec := re.fullmatch(r"([0-9]+)([A-Za-z]*)", raw_tok)):
+                num_s, suf_s = m_dec.group(1), m_dec.group(2)
+                if len(num_s) > 1 and num_s.startswith("0"):
+                    if not all(ch in "01234567" for ch in num_s):
+                        return None
+                    iv = int(num_s, 8)
                 else:
-                    tokens.append(("INT", int(num_s, 10)))
+                    iv = int(num_s, 10)
+                lit = _make_int_lit(iv, suf_s)
+                if lit is None:
+                    return None
+                tokens.append(("INT", lit))
             elif len(raw_tok) >= 3 and raw_tok[0] == "'" and raw_tok[-1] == "'":
                 inner_ch = raw_tok[1:-1]
                 esc_map = {"\\0": 0, "\\n": 10, "\\r": 13, "\\t": 9, "\\\\": 92, "\\'": 39}
                 if inner_ch in esc_map:
-                    tokens.append(("INT", esc_map[inner_ch]))
+                    tokens.append(("INT", (esc_map[inner_ch], False)))
                 elif len(inner_ch) == 1:
-                    tokens.append(("INT", ord(inner_ch)))
+                    tokens.append(("INT", (ord(inner_ch), False)))
                 else:
                     return None
             elif raw_tok.upper() == "FALSE":
-                tokens.append(("INT", 0))
+                tokens.append(("INT", (0, False)))
             elif raw_tok.upper() == "TRUE":
-                tokens.append(("INT", 1))
+                tokens.append(("INT", (1, False)))
             elif re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", raw_tok):
                 if raw_tok.upper() in test_macros:
-                    tokens.append(("INT", 0))
+                    tokens.append(("INT", (0, False)))
                 else:
                     tokens.append(("INT", None))
             else:
@@ -816,21 +868,21 @@ class FrozenRepoIndex:
         def _peek() -> tuple[str, Any] | None:
             return tokens[idx_box[0]] if idx_box[0] < len(tokens) else None
 
-        def _k_or(a: int | None, b: int | None) -> int | None:
-            if (a is not None and a != 0) or (b is not None and b != 0):
-                return 1
-            if a == 0 and b == 0:
-                return 0
+        def _k_or(a: tuple[int, bool] | None, b: tuple[int, bool] | None) -> tuple[int, bool] | None:
+            if (a is not None and a[0] != 0) or (b is not None and b[0] != 0):
+                return (1, False)
+            if a is not None and a[0] == 0 and b is not None and b[0] == 0:
+                return (0, False)
             return None
 
-        def _k_and(a: int | None, b: int | None) -> int | None:
-            if a == 0 or b == 0:
-                return 0
-            if a is not None and a != 0 and b is not None and b != 0:
-                return 1
+        def _k_and(a: tuple[int, bool] | None, b: tuple[int, bool] | None) -> tuple[int, bool] | None:
+            if (a is not None and a[0] == 0) or (b is not None and b[0] == 0):
+                return (0, False)
+            if a is not None and a[0] != 0 and b is not None and b[0] != 0:
+                return (1, False)
             return None
 
-        def _parse_ternary() -> tuple[bool, int | None]:
+        def _parse_ternary() -> tuple[bool, tuple[int, bool] | None]:
             ok, cond = _parse_or()
             if not ok:
                 return False, None
@@ -844,11 +896,23 @@ class FrozenRepoIndex:
                 if not ok_f:
                     return False, None
                 if cond is not None:
-                    return True, (tv if cond != 0 else fv)
-                return True, (tv if (tv is not None and tv == fv) else None)
+                    # Apply C usual arithmetic conversion across selected and unselected branches when both known
+                    if tv is not None and fv is not None:
+                        u_both = tv[1] or fv[1]
+                        sel = tv[0] if cond[0] != 0 else fv[0]
+                        return True, ((_to_u64(sel), True) if u_both else (sel, False))
+                    chosen = tv if cond[0] != 0 else fv
+                    if chosen is not None and not chosen[1] and chosen[0] < 0:
+                        return True, None
+                    return True, chosen
+                if tv is not None and fv is not None:
+                    pr = _promote_pair(tv, fv)
+                    if pr is not None and pr[0] == pr[1]:
+                        return True, (pr[0], pr[2])
+                return True, None
             return True, cond
 
-        def _parse_or() -> tuple[bool, int | None]:
+        def _parse_or() -> tuple[bool, tuple[int, bool] | None]:
             ok, lhs = _parse_and()
             if not ok:
                 return False, None
@@ -860,7 +924,7 @@ class FrozenRepoIndex:
                 lhs = _k_or(lhs, rhs)
             return True, lhs
 
-        def _parse_and() -> tuple[bool, int | None]:
+        def _parse_and() -> tuple[bool, tuple[int, bool] | None]:
             ok, lhs = _parse_bitor()
             if not ok:
                 return False, None
@@ -872,7 +936,7 @@ class FrozenRepoIndex:
                 lhs = _k_and(lhs, rhs)
             return True, lhs
 
-        def _parse_bitor() -> tuple[bool, int | None]:
+        def _parse_bitor() -> tuple[bool, tuple[int, bool] | None]:
             ok, lhs = _parse_bitxor()
             if not ok:
                 return False, None
@@ -881,10 +945,15 @@ class FrozenRepoIndex:
                 ok_r, rhs = _parse_bitxor()
                 if not ok_r:
                     return False, None
-                lhs = (lhs | rhs) if (lhs is not None and rhs is not None) else None
+                pr = _promote_pair(lhs, rhs)
+                if pr is None:
+                    lhs = None
+                else:
+                    av, bv, is_u = pr
+                    lhs = (_to_u64(av | bv), True) if is_u else (_to_s64(av | bv), False)
             return True, lhs
 
-        def _parse_bitxor() -> tuple[bool, int | None]:
+        def _parse_bitxor() -> tuple[bool, tuple[int, bool] | None]:
             ok, lhs = _parse_bitand()
             if not ok:
                 return False, None
@@ -893,10 +962,15 @@ class FrozenRepoIndex:
                 ok_r, rhs = _parse_bitand()
                 if not ok_r:
                     return False, None
-                lhs = (lhs ^ rhs) if (lhs is not None and rhs is not None) else None
+                pr = _promote_pair(lhs, rhs)
+                if pr is None:
+                    lhs = None
+                else:
+                    av, bv, is_u = pr
+                    lhs = (_to_u64(av ^ bv), True) if is_u else (_to_s64(av ^ bv), False)
             return True, lhs
 
-        def _parse_bitand() -> tuple[bool, int | None]:
+        def _parse_bitand() -> tuple[bool, tuple[int, bool] | None]:
             ok, lhs = _parse_eq()
             if not ok:
                 return False, None
@@ -905,15 +979,17 @@ class FrozenRepoIndex:
                 ok_r, rhs = _parse_eq()
                 if not ok_r:
                     return False, None
-                if lhs == 0 or rhs == 0:
-                    lhs = 0
-                elif lhs is not None and rhs is not None:
-                    lhs = lhs & rhs
+                pr = _promote_pair(lhs, rhs)
+                if pr is not None:
+                    av, bv, is_u = pr
+                    lhs = (_to_u64(av & bv), True) if is_u else (_to_s64(av & bv), False)
+                elif (lhs is not None and lhs[0] == 0 and lhs[1]) or (rhs is not None and rhs[0] == 0 and rhs[1]):
+                    lhs = (0, True)
                 else:
                     lhs = None
             return True, lhs
 
-        def _parse_eq() -> tuple[bool, int | None]:
+        def _parse_eq() -> tuple[bool, tuple[int, bool] | None]:
             ok, lhs = _parse_rel()
             if not ok:
                 return False, None
@@ -923,13 +999,16 @@ class FrozenRepoIndex:
                 ok_r, rhs = _parse_rel()
                 if not ok_r:
                     return False, None
-                if lhs is None or rhs is None:
+                pr = _promote_pair(lhs, rhs)
+                if pr is None:
                     lhs = None
                 else:
-                    lhs = (1 if lhs == rhs else 0) if op == "==" else (1 if lhs != rhs else 0)
+                    av, bv, _is_u = pr
+                    res = (av == bv) if op == "==" else (av != bv)
+                    lhs = (1 if res else 0, False)
             return True, lhs
 
-        def _parse_rel() -> tuple[bool, int | None]:
+        def _parse_rel() -> tuple[bool, tuple[int, bool] | None]:
             ok, lhs = _parse_shift()
             if not ok:
                 return False, None
@@ -939,19 +1018,23 @@ class FrozenRepoIndex:
                 ok_r, rhs = _parse_shift()
                 if not ok_r:
                     return False, None
-                if lhs is None or rhs is None:
+                pr = _promote_pair(lhs, rhs)
+                if pr is None:
                     lhs = None
-                elif op == "<":
-                    lhs = 1 if lhs < rhs else 0
-                elif op == "<=":
-                    lhs = 1 if lhs <= rhs else 0
-                elif op == ">":
-                    lhs = 1 if lhs > rhs else 0
                 else:
-                    lhs = 1 if lhs >= rhs else 0
+                    av, bv, _is_u = pr
+                    if op == "<":
+                        res = av < bv
+                    elif op == "<=":
+                        res = av <= bv
+                    elif op == ">":
+                        res = av > bv
+                    else:
+                        res = av >= bv
+                    lhs = (1 if res else 0, False)
             return True, lhs
 
-        def _parse_shift() -> tuple[bool, int | None]:
+        def _parse_shift() -> tuple[bool, tuple[int, bool] | None]:
             ok, lhs = _parse_add()
             if not ok:
                 return False, None
@@ -961,13 +1044,31 @@ class FrozenRepoIndex:
                 ok_r, rhs = _parse_add()
                 if not ok_r:
                     return False, None
-                if lhs is None or rhs is None or rhs < 0 or rhs > 64:
+                if lhs is None or rhs is None:
                     lhs = None
                 else:
-                    lhs = (lhs << rhs) if op == "<<" else (lhs >> rhs)
+                    av, au = lhs
+                    bv, _bu = rhs
+                    if bv < 0 or bv >= 64:
+                        lhs = None
+                    elif op == "<<":
+                        if au:
+                            lhs = (_to_u64(av << bv), True)
+                        elif av < 0 or (av << bv) > _I64_MAX:
+                            lhs = None
+                        else:
+                            lhs = (av << bv, False)
+                    else:
+                        if au:
+                            lhs = (av >> bv, True)
+                        elif av < 0:
+                            # Implementation-defined signed right-shift of negative -> avoid asserting definitive branch
+                            lhs = None
+                        else:
+                            lhs = (av >> bv, False)
             return True, lhs
 
-        def _parse_add() -> tuple[bool, int | None]:
+        def _parse_add() -> tuple[bool, tuple[int, bool] | None]:
             ok, lhs = _parse_mul()
             if not ok:
                 return False, None
@@ -977,13 +1078,21 @@ class FrozenRepoIndex:
                 ok_r, rhs = _parse_mul()
                 if not ok_r:
                     return False, None
-                if lhs is None or rhs is None:
+                pr = _promote_pair(lhs, rhs)
+                if pr is None:
                     lhs = None
                 else:
-                    lhs = (lhs + rhs) if op == "+" else (lhs - rhs)
+                    av, bv, is_u = pr
+                    raw_v = (av + bv) if op == "+" else (av - bv)
+                    if is_u:
+                        lhs = (_to_u64(raw_v), True)
+                    elif raw_v < _I64_MIN or raw_v > _I64_MAX:
+                        lhs = None
+                    else:
+                        lhs = (raw_v, False)
             return True, lhs
 
-        def _parse_mul() -> tuple[bool, int | None]:
+        def _parse_mul() -> tuple[bool, tuple[int, bool] | None]:
             ok, lhs = _parse_unary()
             if not ok:
                 return False, None
@@ -993,23 +1102,37 @@ class FrozenRepoIndex:
                 ok_r, rhs = _parse_unary()
                 if not ok_r:
                     return False, None
+                pr = _promote_pair(lhs, rhs)
                 if op == "*":
-                    if lhs == 0 or rhs == 0:
-                        lhs = 0
-                    elif lhs is not None and rhs is not None:
-                        lhs = lhs * rhs
+                    if pr is not None:
+                        av, bv, is_u = pr
+                        raw_v = av * bv
+                        if is_u:
+                            lhs = (_to_u64(raw_v), True)
+                        elif raw_v < _I64_MIN or raw_v > _I64_MAX:
+                            lhs = None
+                        else:
+                            lhs = (raw_v, False)
+                    elif (lhs is not None and lhs[0] == 0 and lhs[1]) or (rhs is not None and rhs[0] == 0 and rhs[1]):
+                        lhs = (0, True)
                     else:
                         lhs = None
-                elif lhs is None or rhs is None or rhs == 0:
+                elif pr is None or pr[1] == 0:
                     lhs = None
-                elif op == "/":
-                    lhs = int(lhs / rhs)
                 else:
-                    q = int(lhs / rhs)
-                    lhs = lhs - q * rhs
+                    av, bv, is_u = pr
+                    if not is_u and av == _I64_MIN and bv == -1:
+                        lhs = None
+                    elif op == "/":
+                        q = _c_trunc_div(av, bv)
+                        lhs = (_to_u64(q), True) if is_u else (q, False)
+                    else:
+                        q = _c_trunc_div(av, bv)
+                        rem = av - q * bv
+                        lhs = (_to_u64(rem), True) if is_u else (rem, False)
             return True, lhs
 
-        def _parse_unary() -> tuple[bool, int | None]:
+        def _parse_unary() -> tuple[bool, tuple[int, bool] | None]:
             tk = _peek()
             if tk is None:
                 return False, None
@@ -1018,13 +1141,16 @@ class FrozenRepoIndex:
                 ok, val = _parse_unary()
                 if not ok:
                     return False, None
-                return True, (None if val is None else (1 if val == 0 else 0))
+                return True, (None if val is None else (1 if val[0] == 0 else 0, False))
             if tk[0] == "~":
                 idx_box[0] += 1
                 ok, val = _parse_unary()
                 if not ok:
                     return False, None
-                return True, (None if val is None else ~val)
+                if val is None:
+                    return True, None
+                v_i, v_u = val
+                return True, ((_to_u64(~v_i), True) if v_u else (_to_s64(~v_i), False))
             if tk[0] == "+":
                 idx_box[0] += 1
                 return _parse_unary()
@@ -1033,7 +1159,14 @@ class FrozenRepoIndex:
                 ok, val = _parse_unary()
                 if not ok:
                     return False, None
-                return True, (None if val is None else -val)
+                if val is None:
+                    return True, None
+                v_i, v_u = val
+                if v_u:
+                    return True, (_to_u64(-v_i), True)
+                if v_i == _I64_MIN:
+                    return True, None
+                return True, (-v_i, False)
             if tk[0] == "(":
                 idx_box[0] += 1
                 ok, val = _parse_ternary()
@@ -1049,7 +1182,7 @@ class FrozenRepoIndex:
         ok_all, result = _parse_ternary()
         if not ok_all or idx_box[0] != len(tokens):
             return None
-        return None if result is None else (result != 0)
+        return None if result is None else (result[0] != 0)
 
     @classmethod
     def _compute_disabled_or_test_lines_c(cls, lines: list[str]) -> set[int]:

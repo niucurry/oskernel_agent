@@ -2662,3 +2662,321 @@ def test_codex_round3_g2_01_g3_02_g3_06_sameline_mod_c_int_eq_null_usage_multi_m
     unbal_specs = _mk_22_specs(mark_core10=True, unbalance_core10=True)
     with pytest.raises(ValueError, match="Track A"):
         bench_v50.default_snapshots_for_phase("phase4_core10", unbal_specs)
+
+
+# ---------------------------------------------------------------------------
+# Codex 6.3 Round-4 Code-Freeze Regression Tests (G2-01B, G3-02, G3-06)
+# ---------------------------------------------------------------------------
+
+
+def test_codex_round4_g2_01b_unsigned_64bit_div_g3_02_cache_choices_dangling_total_and_g3_06_pair_ids(
+    tmp_path: Path,
+) -> None:
+    # 1. G2-01B: C99/C11 64-bit unsigned promotions & exact integer division toward zero (NO float precision loss!):
+    #    - `#if -1 < 1U` -> unsigned comparison (0xFFFFFFFFFFFFFFFF < 1) -> False (disabled!)
+    #    - `#if ~0U < 0` -> unsigned complement (0xFFFFFFFFFFFFFFFF < 0) -> False (disabled!)
+    #    - `#if 9007199254740993LL / 1 == 9007199254740992LL` -> exact int div (2^53+1 != 2^53) -> False (disabled!)
+    #    - `#if -7 / 2 == -3 && -7 % 2 == -1` -> C99 truncating division toward zero -> True (active!)
+    for idx_case, (expr, expected_mono) in enumerate(
+        (
+            ("-1 < 1U", False),
+            ("~0U < 0", False),
+            ("9007199254740993LL / 1 == 9007199254740992LL", False),
+            ("0U - 1 < 0", False),
+            ("(1 ? -1 : 1U) < 0", False),
+            ("~0 < 0", True),
+            ("-7 / 2 == -3 && -7 % 2 == -1", True),
+            ("18446744073709551615ULL / 2 == 9223372036854775807ULL", True),
+        )
+    ):
+        c_dir = tmp_path / f"c_r4_case_{idx_case}"
+        (c_dir / "include").mkdir(parents=True)
+        (c_dir / "src").mkdir(parents=True)
+        (c_dir / "include" / "api.h").write_text("int public_lib_op(int x);\n", encoding="utf-8")
+        (c_dir / "src" / "init.c").write_text(
+            '#include "../include/api.h"\n'
+            "int public_lib_op(int x) { return x + 1; }\n"
+            f"#if {expr}\n"
+            "int main(void) { return public_lib_op(0); }\n"
+            "#endif\n",
+            encoding="utf-8",
+        )
+        c_idx = FrozenRepoIndex(c_dir)
+        assert c_idx.has_monolithic_entry_roots is expected_mono, f"#if {expr} gave {c_idx.has_monolithic_entry_roots}"
+        if not expected_mono:
+            c_sh = build_coverage_shards(c_dir, scope_files=["src/init.c"])
+            sb = build_obligation_gap_slice(
+                c_dir,
+                {
+                    "candidate_id": f"r4-g2-01b-{idx_case}",
+                    "taxonomy_class": "S1",
+                    "location": "src/init.c:2-2",
+                    "title": "public_lib_op check",
+                    "description": "library exported API",
+                },
+                scope_graph=c_sh["graph"],
+                repo_index=c_idx,
+            )
+            assert sb["enclosing_reachability_census"]["status"] == "exported_public_api_no_intree_caller"
+
+    # 2. G3-02: Direct parser & full `BailianRmbMeteringProxy` checks for:
+    #    (a) OpenAI `prompt_cache_hit_tokens: 800` > `prompt_tokens: 6` (without `prompt_tokens_details`)
+    #    (b) OpenAI SSE with finished choice 0 + unfinished choice 1
+    #    (c) OpenAI SSE ending with dangling `event: message\n`
+    #    (d) Anthropic SSE `message_delta` with impossible `total_tokens: 800`
+    bad_oai_cache_json = json.dumps({
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 6, "completion_tokens": 2, "total_tokens": 8, "prompt_cache_hit_tokens": 800},
+    }).encode("utf-8")
+    assert bench_v50._parse_openai_usage_strict_v5(bad_oai_cache_json, is_sse=False) is None
+
+    # Valid DeepSeek-style `prompt_cache_hit_tokens <= prompt_tokens` without `prompt_tokens_details` still parses!
+    good_oai_cache_json = json.dumps({
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 6, "completion_tokens": 2, "total_tokens": 8, "prompt_cache_hit_tokens": 4},
+    }).encode("utf-8")
+    assert bench_v50._parse_openai_usage_strict_v5(good_oai_cache_json, is_sse=False) == {
+        "uncached_in": 2,
+        "cached_in": 4,
+        "out": 2,
+    }
+
+    bad_oai_unfinished_ch1_sse = (
+        b'data: {"choices":[{"index":0,"delta":{"content":"a"},"finish_reason":"stop"},{"index":1,"delta":{"content":"b"},"finish_reason":null}],"usage":null}\n\n'
+        b'data: {"choices":[],"usage":{"prompt_tokens":6,"completion_tokens":2,"total_tokens":8}}\n\n'
+        b"data: [DONE]\n\n"
+    )
+    assert bench_v50._parse_openai_usage_strict_v5(bad_oai_unfinished_ch1_sse, is_sse=True) is None
+
+    bad_oai_dangling_ev_sse = (
+        b'data: {"choices":[{"index":0,"delta":{"content":"a"},"finish_reason":"stop"}],"usage":null}\n\n'
+        b'data: {"choices":[],"usage":{"prompt_tokens":6,"completion_tokens":2,"total_tokens":8}}\n\n'
+        b"event: message\n"
+    )
+    assert bench_v50._parse_openai_usage_strict_v5(bad_oai_dangling_ev_sse, is_sse=True) is None
+
+    bad_anth_delta_tot_sse = (
+        b"event: message_start\n"
+        b'data: {"type":"message_start","message":{"usage":{"input_tokens":50,"output_tokens":0}}}\n\n'
+        b"event: message_delta\n"
+        b'data: {"type":"message_delta","usage":{"output_tokens":12,"total_tokens":800}}\n\n'
+        b"event: message_stop\n"
+        b'data: {"type":"message_stop"}\n\n'
+    )
+    assert bench_v50._parse_anthropic_usage_strict_v5(bad_anth_delta_tot_sse, is_sse=True) is None
+
+    # End-to-end verification through `BailianRmbMeteringProxy`: all 4 retain 100% of `worst_case_rmb`!
+    r4_mode: dict[str, str] = {"mode": "bad_oai_cache"}
+
+    class Round4BillingUpstream(BaseHTTPRequestHandler):
+        def log_message(self, *args: Any) -> None:
+            pass
+
+        def do_POST(self) -> None:
+            raw_len = int(self.headers.get("Content-Length") or 0)
+            _ = self.rfile.read(raw_len)
+            m = r4_mode["mode"]
+            if m == "bad_oai_cache":
+                ctype, payload = "application/json", bad_oai_cache_json
+            elif m == "bad_oai_unfinished_ch1":
+                ctype, payload = "text/event-stream", bad_oai_unfinished_ch1_sse
+            elif m == "bad_oai_dangling_ev":
+                ctype, payload = "text/event-stream", bad_oai_dangling_ev_sse
+            else:
+                ctype, payload = "text/event-stream", bad_anth_delta_tot_sse
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    srv_r4 = ThreadingHTTPServer(("127.0.0.1", 0), Round4BillingUpstream)
+    threading.Thread(target=srv_r4.serve_forever, daemon=True).start()
+    up_r4_url = f"http://127.0.0.1:{srv_r4.server_port}"
+    try:
+        ledger_r4 = bench_v50.GlobalRmbLedger(tmp_path / "r4_ledger.json", global_cap_rmb=20.0, phase_name="r4_test")
+        for mname, suffix, body in (
+            ("bad_oai_cache", "/v1/chat/completions", {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 1000}),
+            ("bad_oai_unfinished_ch1", "/v1/chat/completions", {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 1000, "stream": True}),
+            ("bad_oai_dangling_ev", "/v1/chat/completions", {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 1000, "stream": True}),
+            ("bad_anth_delta_tot", "/v1/messages", {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 1000, "stream": True}),
+        ):
+            r4_mode["mode"] = mname
+            with bench_v50.BailianRmbMeteringProxy(
+                api_key="dummy-key",
+                model="qwen3.8-max",
+                cell_id=f"c_r4_{mname}",
+                log_dir=tmp_path / f"log_r4_{mname}",
+                global_ledger=ledger_r4,
+                cell_cap_rmb=5.0,
+                max_requests=64,
+                openai_upstream=up_r4_url,
+                anthropic_upstream=up_r4_url,
+            ) as prx:
+                req = urllib.request.Request(
+                    prx.base_url + suffix,
+                    data=json.dumps(body).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    _ = resp.read()
+            sm = prx.summary()
+            assert sm["unresolved_usage_retained_count"] == 1, f"{mname} failed conservative retention: {sm}"
+            assert sm["cell_rmb"] >= 0.036, f"{mname} under-retained worst_case_rmb: {sm}"
+            assert sm["inflight_reserved_rmb_at_summary"] == 0.0
+    finally:
+        srv_r4.shutdown()
+        srv_r4.server_close()
+
+    # 3. G3-06: Authoritative Track B `pair_id` propagation from sealed `track_b_v5_gt_manifest.json`,
+    #    unconditional refusal of omitted/unmatched Track B pairs, AND refusal of balanced post-hoc substitutions (`B6/B7`, `A8/A10`)!
+    def _build_22_registry(
+        root_dir: Path,
+        *,
+        core_b_sids: set[str],
+        core_a_sids: set[str],
+        include_pair_id_in_specs: bool = False,
+        write_tb_manifest: bool = True,
+        sealed_core10_ids: list[str] | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        sealed_d = root_dir / "sealed_manifests"
+        sealed_d.mkdir(parents=True, exist_ok=True)
+        snaps: dict[str, dict[str, Any]] = {}
+        pub_snaps: dict[str, dict[str, Any]] = {}
+        tb_pairs: dict[str, dict[str, str]] = {}
+
+        for sid, lang, role in (
+            ("C3_c_alpha", "c", "clean_control"),
+            ("C3_c_beta", "c", "seeded"),
+            ("C4_rust_alpha", "rust", "seeded"),
+            ("C4_rust_beta", "rust", "clean_control"),
+        ):
+            fname = f"{sid}.c" if lang == "c" else f"{sid}.rs"
+            snaps[sid] = {
+                "sandbox_name": sid.lower(), "track": "Track C", "track_code": "C",
+                "language": lang, "source_kernel": "synth", "domain_note": "d",
+                "manifest": [fname], "pair_role": role, "in_phase4_core10": True,
+            }
+            pub_snaps[sid] = {"manifest_sha256": {fname: "a" * 64}}
+
+        for idx_b in range(5, 11):
+            pid = f"B{idx_b}_pair"
+            pre_sid, post_sid = f"B{idx_b}_alpha", f"B{idx_b}_beta"
+            tb_pairs[pid] = {"pair_id": pid, "prefix_snapshot_id": pre_sid, "postfix_snapshot_id": post_sid}
+            for sid, role in ((pre_sid, "pre_fix"), (post_sid, "post_fix")):
+                rec: dict[str, Any] = {
+                    "sandbox_name": sid.lower(), "track": "Track B", "track_code": "B",
+                    "language": "c", "source_kernel": "synth", "domain_note": "d",
+                    "manifest": [f"{sid}.c"], "pair_role": role, "in_phase4_core10": sid in core_b_sids,
+                }
+                if include_pair_id_in_specs:
+                    rec["pair_id"] = pid
+                snaps[sid] = rec
+                pub_snaps[sid] = {"manifest_sha256": {f"{sid}.c": "b" * 64}}
+
+        for idx_a, lang in ((7, "rust"), (8, "rust"), (9, "rust"), (10, "c"), (11, "c"), (12, "c")):
+            sid = f"A{idx_a}_{lang}"
+            fname = f"{sid}.c" if lang == "c" else f"{sid}.rs"
+            snaps[sid] = {
+                "sandbox_name": sid.lower(), "track": "Track A", "track_code": "A",
+                "language": lang, "source_kernel": "synth", "domain_note": "d",
+                "manifest": [fname], "pair_role": "open_ended", "in_phase4_core10": sid in core_a_sids,
+            }
+            pub_snaps[sid] = {"manifest_sha256": {fname: "c" * 64}}
+
+        freeze_p = root_dir / "v50_code_freeze_seal.json"
+        specs_p = sealed_d / "fresh_holdout_v5_specs.json"
+        pub_p = sealed_d / "public_snapshots_manifest.json"
+        tb_p = sealed_d / "track_b_v5_gt_manifest.json"
+        master_p = sealed_d / "fresh_holdout_v5_master_seal.json"
+
+        freeze_p.write_text(json.dumps({"frozen_v50_commit_sha": "2" * 40, "sealed_at_epoch_s": 1_800_000_000.0}), encoding="utf-8")
+        specs_p.write_text(json.dumps({"snapshots": snaps}), encoding="utf-8")
+        pub_p.write_text(json.dumps({"snapshots": pub_snaps}), encoding="utf-8")
+        mf_shas = {
+            "fresh_holdout_v5_specs.json": bench_v50._sha256_file(specs_p),
+            "public_snapshots_manifest.json": bench_v50._sha256_file(pub_p),
+        }
+        if write_tb_manifest:
+            tb_p.write_text(json.dumps({"pairs": tb_pairs}), encoding="utf-8")
+            mf_shas["track_b_v5_gt_manifest.json"] = bench_v50._sha256_file(tb_p)
+        master_obj: dict[str, Any] = {
+            "v50_code_freeze_seal_sha256": bench_v50._sha256_file(freeze_p),
+            "sealed_at_epoch_s": 1_800_000_200.0,
+            "manifest_files_sha256": mf_shas,
+        }
+        if sealed_core10_ids is not None:
+            master_obj["phase4_core10_snapshot_ids"] = sealed_core10_ids
+        master_p.write_text(json.dumps(master_obj), encoding="utf-8")
+        return snaps
+
+    # 3a. Valid prespecified cohort (`C3_c`, `C4_rust`, `B5/B6`, `A7_rust/A10_c`) with `pair_id` omitted in specs
+    #     succeeds when `track_b_v5_gt_manifest.json` supplies authoritative `pair_id`s and propagates them!
+    r_ok = tmp_path / "g3_06_ok"
+    prespec_ids = [
+        "C3_c_alpha", "C3_c_beta", "C4_rust_alpha", "C4_rust_beta",
+        "B5_alpha", "B5_beta", "B6_alpha", "B6_beta",
+        "A7_rust", "A10_c",
+    ]
+    _build_22_registry(
+        r_ok,
+        core_b_sids={"B5_alpha", "B5_beta", "B6_alpha", "B6_beta"},
+        core_a_sids={"A7_rust", "A10_c"},
+        include_pair_id_in_specs=False,
+        write_tb_manifest=True,
+        sealed_core10_ids=prespec_ids,
+    )
+    reg_ok = bench_v50.load_tier_registry(r_ok, "fresh_holdout_v5", verify_git_head=False)
+    assert reg_ok["specs"]["B5_alpha"]["pair_id"] == "B5_pair"
+    assert reg_ok["specs"]["B6_beta"]["pair_id"] == "B6_pair"
+    assert set(bench_v50.default_snapshots_for_phase("phase4_core10", reg_ok["specs"])) == set(prespec_ids)
+
+    # 3b. Unmatched Track B snapshots (`B5_alpha, B6_alpha, B7_beta, B8_beta`) MUST fail BOTH with `track_b_v5_gt_manifest.json`
+    #     AND when `pair_id` is omitted everywhere without `track_b_v5_gt_manifest.json`!
+    r_unmatched_tb = tmp_path / "g3_06_unmatched_tb"
+    _build_22_registry(
+        r_unmatched_tb,
+        core_b_sids={"B5_alpha", "B6_alpha", "B7_beta", "B8_beta"},
+        core_a_sids={"A7_rust", "A10_c"},
+        include_pair_id_in_specs=False,
+        write_tb_manifest=True,
+    )
+    with pytest.raises(RuntimeError, match="complete matched pairs"):
+        bench_v50.load_tier_registry(r_unmatched_tb, "fresh_holdout_v5", verify_git_head=False)
+
+    r_no_pid = tmp_path / "g3_06_missing_pid"
+    snaps_no_pid = _build_22_registry(
+        r_no_pid,
+        core_b_sids={"B5_alpha", "B6_alpha", "B7_beta", "B8_beta"},
+        core_a_sids={"A7_rust", "A10_c"},
+        include_pair_id_in_specs=False,
+        write_tb_manifest=False,
+    )
+    with pytest.raises(ValueError, match="missing authoritative `pair_id`"):
+        bench_v50.validate_phase4_core10_selection(snaps_no_pid)
+    with pytest.raises(RuntimeError, match="missing authoritative `pair_id`"):
+        bench_v50.load_tier_registry(r_no_pid, "fresh_holdout_v5", verify_git_head=False)
+
+    # 3c. Balanced post-hoc substitution (`B6/B7` instead of `B5/B6`, or `A8_rust` instead of `A7_rust`) MUST fail!
+    r_sub_b = tmp_path / "g3_06_sub_b"
+    _build_22_registry(
+        r_sub_b,
+        core_b_sids={"B6_alpha", "B6_beta", "B7_alpha", "B7_beta"},
+        core_a_sids={"A7_rust", "A10_c"},
+        include_pair_id_in_specs=True,
+        write_tb_manifest=True,
+    )
+    with pytest.raises(RuntimeError, match="deviates from registered prespecified cohort"):
+        bench_v50.load_tier_registry(r_sub_b, "fresh_holdout_v5", verify_git_head=False)
+
+    r_sub_a = tmp_path / "g3_06_sub_a"
+    _build_22_registry(
+        r_sub_a,
+        core_b_sids={"B5_alpha", "B5_beta", "B6_alpha", "B6_beta"},
+        core_a_sids={"A8_rust", "A10_c"},
+        include_pair_id_in_specs=True,
+        write_tb_manifest=True,
+    )
+    with pytest.raises(RuntimeError, match="deviates from registered prespecified cohort"):
+        bench_v50.load_tier_registry(r_sub_a, "fresh_holdout_v5", verify_git_head=False)

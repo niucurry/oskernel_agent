@@ -495,33 +495,61 @@ class GlobalRmbLedger:
 
 
 def _validate_openai_usage_dict(u: Any) -> dict[str, int] | None:
-    """Strictly validate an OpenAI `usage` dictionary (no null token counts, exact total_tokens consistency, G3-02)."""
+    """Strictly validate an OpenAI `usage` dictionary (no null/impossible counts, exact totals & cache bounds, G3-02)."""
     if not isinstance(u, dict):
         return None
     prompt_tok = _strict_nonneg_int(u.get("prompt_tokens"))
     comp_tok = _strict_nonneg_int(u.get("completion_tokens"))
     if prompt_tok is None or comp_tok is None:
         return None
+    total_expected = prompt_tok + comp_tok
     if "total_tokens" in u:
         tot_tok = _strict_nonneg_int(u["total_tokens"])
-        if tot_tok is None or tot_tok != prompt_tok + comp_tok:
+        if tot_tok is None or tot_tok != total_expected:
             return None
-    if "prompt_tokens_details" not in u:
-        cached_tok = 0
-    else:
+
+    details_cached: int | None = None
+    if "prompt_tokens_details" in u:
         details = u["prompt_tokens_details"]
         if not isinstance(details, dict):
             return None
-        cached_tok_opt = _strict_optional_nonneg_int(details, "cached_tokens")
-        if cached_tok_opt is None:
-            return None
-        cached_tok = cached_tok_opt
+        for dk, dv in details.items():
+            if str(dk).endswith("_tokens"):
+                dv_i = _strict_nonneg_int(dv)
+                if dv_i is None or dv_i > prompt_tok:
+                    return None
+        if "cached_tokens" in details:
+            details_cached = _strict_nonneg_int(details["cached_tokens"])
+            if details_cached is None or details_cached > prompt_tok:
+                return None
+
+    hit_cached: int | None = None
     if "prompt_cache_hit_tokens" in u:
-        pch = _strict_nonneg_int(u["prompt_cache_hit_tokens"])
-        if pch is None:
+        hit_cached = _strict_nonneg_int(u["prompt_cache_hit_tokens"])
+        if hit_cached is None or hit_cached > prompt_tok:
             return None
-        if "prompt_tokens_details" in u and "cached_tokens" in u["prompt_tokens_details"] and pch != cached_tok:
+
+    top_cached: int | None = None
+    if "cached_tokens" in u:
+        top_cached = _strict_nonneg_int(u["cached_tokens"])
+        if top_cached is None or top_cached > prompt_tok:
             return None
+
+    present_cache_vals = [v for v in (details_cached, hit_cached, top_cached) if v is not None]
+    if len(set(present_cache_vals)) > 1:
+        return None
+    cached_tok = present_cache_vals[0] if present_cache_vals else 0
+
+    if "prompt_cache_miss_tokens" in u:
+        pcm = _strict_nonneg_int(u["prompt_cache_miss_tokens"])
+        if pcm is None or pcm > prompt_tok:
+            return None
+        if present_cache_vals:
+            if cached_tok + pcm != prompt_tok:
+                return None
+        else:
+            cached_tok = prompt_tok - pcm
+
     if "completion_tokens_details" in u:
         cdet = u["completion_tokens_details"]
         if not isinstance(cdet, dict):
@@ -531,6 +559,19 @@ def _validate_openai_usage_dict(u: Any) -> dict[str, int] | None:
                 cv_i = _strict_nonneg_int(cv)
                 if cv_i is None or cv_i > comp_tok:
                     return None
+
+    for uk, uv in u.items():
+        if str(uk).endswith("_tokens"):
+            uv_i = _strict_nonneg_int(uv)
+            if uv_i is None:
+                return None
+            if uk == "input_tokens" and uv_i != prompt_tok:
+                return None
+            if uk == "output_tokens" and uv_i != comp_tok:
+                return None
+            if uv_i > total_expected:
+                return None
+
     if cached_tok > prompt_tok:
         return None
     return {
@@ -541,7 +582,7 @@ def _validate_openai_usage_dict(u: Any) -> dict[str, int] | None:
 
 
 def _parse_openai_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[str, int] | None:
-    """Strictly validate complete OpenAI usage (no null fields, total consistency, strict SSE termination, G3-02)."""
+    """Strictly validate complete OpenAI usage (cache bounds, all-choice completion, dangling headers, G3-02)."""
     try:
         text = resp_bytes.decode("utf-8", errors="replace").strip()
         if not text:
@@ -549,24 +590,39 @@ def _parse_openai_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[str, 
         if is_sse:
             saw_finish = False
             saw_done = False
+            observed_choices: set[int] = set()
             finished_choices: set[int] = set()
             parsed_u: dict[str, int] | None = None
+            pending_event: str | None = None
             for raw_ln in text.splitlines():
                 ln = raw_ln.strip()
-                if not ln or ln.startswith(":"):
+                if not ln:
+                    if pending_event is not None:
+                        return None
                     continue
-                if ln.startswith(("event:", "id:", "retry:")):
+                if ln.startswith(":"):
+                    continue
+                if ln.startswith(("id:", "retry:")):
                     if saw_done:
                         return None
-                    if ln.startswith("event:") and ln[6:].strip() == "error":
+                    continue
+                if ln.startswith("event:"):
+                    if saw_done or pending_event is not None:
                         return None
+                    ev_nm = ln[6:].strip()
+                    if not ev_nm or ev_nm == "error":
+                        return None
+                    pending_event = ev_nm
                     continue
                 if not ln.startswith("data:"):
                     return None
                 if saw_done:
                     return None
+                pending_event = None
                 payload_s = ln[5:].strip()
                 if payload_s == "[DONE]":
+                    if observed_choices and not observed_choices.issubset(finished_choices):
+                        return None
                     if not (saw_finish or parsed_u is not None):
                         return None
                     saw_done = True
@@ -585,8 +641,9 @@ def _parse_openai_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[str, 
                         if not isinstance(ch, dict):
                             return None
                         cidx = ch.get("index", 0)
-                        if isinstance(cidx, bool) or not isinstance(cidx, int):
+                        if isinstance(cidx, bool) or not isinstance(cidx, int) or cidx < 0:
                             return None
+                        observed_choices.add(cidx)
                         fr = ch.get("finish_reason")
                         if cidx in finished_choices or parsed_u is not None:
                             if fr is None:
@@ -609,6 +666,10 @@ def _parse_openai_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[str, 
                         if parsed_u is not None and cand_u != parsed_u:
                             return None
                         parsed_u = cand_u
+            if pending_event is not None:
+                return None
+            if observed_choices and not observed_choices.issubset(finished_choices):
+                return None
             if not ((saw_finish or saw_done) and parsed_u is not None):
                 return None
             return parsed_u
@@ -616,13 +677,64 @@ def _parse_openai_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[str, 
         obj = json.loads(text)
         if not isinstance(obj, dict) or obj.get("error") is not None:
             return None
+        if "choices" in obj:
+            choices_j = obj["choices"]
+            if not isinstance(choices_j, list):
+                return None
+            for ch in choices_j:
+                if not isinstance(ch, dict):
+                    return None
+                if "finish_reason" in ch and (
+                    not isinstance(ch["finish_reason"], str) or not ch["finish_reason"].strip()
+                ):
+                    return None
         return _validate_openai_usage_dict(obj.get("usage"))
     except Exception:
         return None
 
 
+def _validate_anthropic_extra_usage_fields(
+    u: dict[str, Any],
+    *,
+    expected_in: int,
+    expected_cc: int,
+    expected_cr: int,
+    expected_out: int,
+) -> bool:
+    """Validate optional `total_tokens`, `*_tokens`, `output_tokens_details`, and `cache_creation` consistency (G3-02)."""
+    expected_total = expected_in + expected_cc + expected_cr + expected_out
+    if "total_tokens" in u:
+        tot_a = _strict_nonneg_int(u["total_tokens"])
+        if tot_a is None or tot_a != expected_total:
+            return False
+    for uk, uv in u.items():
+        if str(uk).endswith("_tokens"):
+            uv_i = _strict_nonneg_int(uv)
+            if uv_i is None or uv_i > expected_total:
+                return False
+    if "output_tokens_details" in u:
+        odet = u["output_tokens_details"]
+        if not isinstance(odet, dict):
+            return False
+        for ok, ov in odet.items():
+            if str(ok).endswith("_tokens"):
+                ov_i = _strict_nonneg_int(ov)
+                if ov_i is None or ov_i > expected_out:
+                    return False
+    if "cache_creation" in u:
+        cc_det = u["cache_creation"]
+        if not isinstance(cc_det, dict):
+            return False
+        for ck, cv in cc_det.items():
+            if str(ck).endswith("_tokens"):
+                cv_i = _strict_nonneg_int(cv)
+                if cv_i is None or cv_i > expected_cc:
+                    return False
+    return True
+
+
 def _parse_anthropic_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[str, int] | None:
-    """Strictly validate single-message Anthropic usage (strict SSE lifecycle, no null token counts, G3-02)."""
+    """Strictly validate single-message Anthropic usage (strict SSE lifecycle, totals & blocks, no null counts, G3-02)."""
     try:
         text = resp_bytes.decode("utf-8", errors="replace").strip()
         if not text:
@@ -639,6 +751,7 @@ def _parse_anthropic_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[st
             cached_tok = 0
             out_tok: int | None = None
             pending_event: str | None = None
+            open_content_blocks: set[int] = set()
             for raw_ln in text.splitlines():
                 ln = raw_ln.strip()
                 if not ln:
@@ -677,7 +790,6 @@ def _parse_anthropic_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[st
                 pending_event = None
                 if ev_type == "ping":
                     continue
-                # Reject ANY non-ping event after `message_stop` (e.g., an incomplete/contradictory second message!)
                 if saw_stop:
                     return None
                 if ev_type == "message_start":
@@ -697,6 +809,14 @@ def _parse_anthropic_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[st
                     init_out = _strict_optional_nonneg_int(u, "output_tokens")
                     if base_in is None or cc_in is None or cr_in is None or init_out is None:
                         return None
+                    if not _validate_anthropic_extra_usage_fields(
+                        u,
+                        expected_in=base_in,
+                        expected_cc=cc_in,
+                        expected_cr=cr_in,
+                        expected_out=init_out,
+                    ):
+                        return None
                     start_base_in = base_in
                     start_cc_in = cc_in
                     start_cr_in = cr_in
@@ -704,11 +824,31 @@ def _parse_anthropic_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[st
                     in_tok = base_in + cc_in
                     cached_tok = cr_in
                     saw_start = True
-                elif ev_type in ("content_block_start", "content_block_delta", "content_block_stop"):
+                elif ev_type == "content_block_start":
                     if not saw_start or saw_delta_out:
                         return None
-                elif ev_type == "message_delta":
+                    if "index" in ev:
+                        bidx = _strict_nonneg_int(ev["index"])
+                        if bidx is None or bidx in open_content_blocks:
+                            return None
+                        open_content_blocks.add(bidx)
+                elif ev_type == "content_block_delta":
                     if not saw_start or saw_delta_out:
+                        return None
+                    if "index" in ev:
+                        bidx = _strict_nonneg_int(ev["index"])
+                        if bidx is None or bidx not in open_content_blocks:
+                            return None
+                elif ev_type == "content_block_stop":
+                    if not saw_start or saw_delta_out:
+                        return None
+                    if "index" in ev:
+                        bidx = _strict_nonneg_int(ev["index"])
+                        if bidx is None or bidx not in open_content_blocks:
+                            return None
+                        open_content_blocks.remove(bidx)
+                elif ev_type == "message_delta":
+                    if not saw_start or saw_delta_out or open_content_blocks:
                         return None
                     if "delta" in ev:
                         delta_obj = ev["delta"]
@@ -736,15 +876,23 @@ def _parse_anthropic_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[st
                         d_cr = _strict_nonneg_int(u["cache_read_input_tokens"])
                         if d_cr is None or d_cr != start_cr_in:
                             return None
+                    if not _validate_anthropic_extra_usage_fields(
+                        u,
+                        expected_in=start_base_in,
+                        expected_cc=start_cc_in,
+                        expected_cr=start_cr_in,
+                        expected_out=ot,
+                    ):
+                        return None
                     out_tok = ot
                     saw_delta_out = True
                 elif ev_type == "message_stop":
-                    if not (saw_start and saw_delta_out):
+                    if not (saw_start and saw_delta_out) or open_content_blocks:
                         return None
                     saw_stop = True
                 else:
                     return None
-            if pending_event is not None:
+            if pending_event is not None or open_content_blocks:
                 return None
             if not (saw_start and saw_delta_out and saw_stop and in_tok is not None and out_tok is not None):
                 return None
@@ -766,10 +914,14 @@ def _parse_anthropic_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[st
         cr_in = _strict_optional_nonneg_int(u, "cache_read_input_tokens")
         if base_in is None or out_tok is None or cc_in is None or cr_in is None:
             return None
-        if "total_tokens" in u:
-            tot_a = _strict_nonneg_int(u["total_tokens"])
-            if tot_a is None or tot_a != base_in + cc_in + cr_in + out_tok:
-                return None
+        if not _validate_anthropic_extra_usage_fields(
+            u,
+            expected_in=base_in,
+            expected_cc=cc_in,
+            expected_cr=cr_in,
+            expected_out=out_tok,
+        ):
+            return None
         return {"uncached_in": base_in + cc_in, "cached_in": cr_in, "out": out_tok}
     except Exception:
         return None
@@ -2007,22 +2159,48 @@ def load_tier_registry(out_root: Path, tier: str, *, verify_git_head: bool = Tru
         if not isinstance(pub_snaps, dict) or set(pub_snaps.keys()) != set(snaps_dict.keys()):
             raise RuntimeError("public_snapshots_manifest.json `snapshots` keys do not exactly match fresh_holdout_v5_specs.json!")
 
-        # Cross-verify sealed Track B / Track C pair/role manifests when present in sealed_dir (G3-06)
+        # Cross-verify sealed Track B / Track C pair/role & pair_id manifests when present or hashed in master seal (G3-06)
         sealed_pair_roles: dict[str, tuple[bool, str]] = {}
+        sealed_pair_ids: dict[str, str] = {}
         tb_v5 = sealed_dir / "track_b_v5_gt_manifest.json"
+        if "track_b_v5_gt_manifest.json" in manifest_shas:
+            exp_tb_sha = str(manifest_shas["track_b_v5_gt_manifest.json"] or "").strip().lower()
+            if not re.fullmatch(r"[0-9a-f]{64}", exp_tb_sha) or not tb_v5.exists() or _sha256_file(tb_v5) != exp_tb_sha:
+                raise RuntimeError("Missing or SHA-256 drifted track_b_v5_gt_manifest.json!")
         if tb_v5.exists():
             tb_doc = json.loads(tb_v5.read_text(encoding="utf-8"))
             pairs_obj = tb_doc.get("pairs") if isinstance(tb_doc, dict) else None
-            pairs_iter = pairs_obj.values() if isinstance(pairs_obj, dict) else (pairs_obj if isinstance(pairs_obj, list) else [])
-            for pinfo in pairs_iter:
-                if isinstance(pinfo, dict):
-                    pre_s = str(pinfo.get("prefix_snapshot_id") or "").strip()
-                    post_s = str(pinfo.get("postfix_snapshot_id") or "").strip()
-                    if pre_s:
-                        sealed_pair_roles[pre_s] = (False, "pre_fix")
-                    if post_s:
-                        sealed_pair_roles[post_s] = (True, "post_fix")
+            pairs_items: list[tuple[str, Any]] = (
+                list(pairs_obj.items())
+                if isinstance(pairs_obj, dict)
+                else ([(str(p.get("pair_id") or ""), p) for p in pairs_obj] if isinstance(pairs_obj, list) else [])
+            )
+            seen_tb_pids: set[str] = set()
+            for k_pid, pinfo in pairs_items:
+                if not isinstance(pinfo, dict):
+                    raise RuntimeError("Malformed pair entry in track_b_v5_gt_manifest.json!")
+                pid = str(pinfo.get("pair_id") or k_pid).strip()
+                pre_s = str(pinfo.get("prefix_snapshot_id") or "").strip()
+                post_s = str(pinfo.get("postfix_snapshot_id") or "").strip()
+                if not pid or not pre_s or not post_s or pre_s == post_s:
+                    raise RuntimeError(
+                        f"Incomplete Track B pair record in track_b_v5_gt_manifest.json: pair_id={pid!r}, pre={pre_s!r}, post={post_s!r}"
+                    )
+                if pid in seen_tb_pids:
+                    raise RuntimeError(f"Duplicate Track B pair_id {pid!r} in track_b_v5_gt_manifest.json!")
+                seen_tb_pids.add(pid)
+                if pre_s in sealed_pair_ids or post_s in sealed_pair_ids:
+                    raise RuntimeError(f"Duplicate Track B snapshot assignment in track_b_v5_gt_manifest.json for {pid!r}!")
+                sealed_pair_roles[pre_s] = (False, "pre_fix")
+                sealed_pair_roles[post_s] = (True, "post_fix")
+                sealed_pair_ids[pre_s] = pid
+                sealed_pair_ids[post_s] = pid
+
         tc_v5 = sealed_dir / "track_c_v5_seed_manifest.json"
+        if "track_c_v5_seed_manifest.json" in manifest_shas:
+            exp_tc_sha = str(manifest_shas["track_c_v5_seed_manifest.json"] or "").strip().lower()
+            if not re.fullmatch(r"[0-9a-f]{64}", exp_tc_sha) or not tc_v5.exists() or _sha256_file(tc_v5) != exp_tc_sha:
+                raise RuntimeError("Missing or SHA-256 drifted track_c_v5_seed_manifest.json!")
         if tc_v5.exists():
             tc_doc = json.loads(tc_v5.read_text(encoding="utf-8"))
             sroles = tc_doc.get("snapshot_roles") if isinstance(tc_doc, dict) else None
@@ -2079,13 +2257,30 @@ def load_tier_registry(out_root: Path, tier: str, *, verify_git_head: bool = Tru
                 raise RuntimeError(
                     f"Snapshot {sid} has non-boolean `in_phase4_core10`: {sp_copy['in_phase4_core10']!r}"
                 )
+            # Propagate & cross-verify authoritative Track B pair_id from sealed `track_b_v5_gt_manifest.json` (G3-06)!
+            if str(sp["track_code"]).strip().upper() == "B" and tb_v5.exists():
+                if sid not in sealed_pair_ids:
+                    raise RuntimeError(f"Track B snapshot {sid} missing from sealed track_b_v5_gt_manifest.json!")
+                raw_pid = sp_copy.get("pair_id")
+                if raw_pid is not None and str(raw_pid).strip() and str(raw_pid).strip() != sealed_pair_ids[sid]:
+                    raise RuntimeError(
+                        f"Track B pair_id mismatch for {sid}: spec={raw_pid!r} != sealed={sealed_pair_ids[sid]!r}"
+                    )
+                sp_copy["pair_id"] = sealed_pair_ids[sid]
             sp_copy["is_clean_control"] = is_clean
             sp_copy["pair_role"] = norm_role
             validated_specs[sid] = sp_copy
 
-        if any(sp.get("in_phase4_core10") is True for sp in validated_specs.values()):
+        sealed_core10_ids_raw = master_doc.get("phase4_core10_snapshot_ids")
+        if sealed_core10_ids_raw is None:
+            sealed_core10_ids_raw = raw_specs.get("phase4_core10_snapshot_ids")
+        if sealed_core10_ids_raw is not None:
+            if not isinstance(sealed_core10_ids_raw, list) or not all(isinstance(x, str) for x in sealed_core10_ids_raw):
+                raise RuntimeError("Malformed `phase4_core10_snapshot_ids` in sealed manifests (expected list[str])!")
+
+        if sealed_core10_ids_raw is not None or any(sp.get("in_phase4_core10") is True for sp in validated_specs.values()):
             try:
-                validate_phase4_core10_selection(validated_specs)
+                validate_phase4_core10_selection(validated_specs, sealed_core10_ids=sealed_core10_ids_raw)
             except ValueError as exc:
                 raise RuntimeError(f"Invalid Phase 4 core10 membership in fresh_holdout_v5_specs.json: {exc}") from exc
 
@@ -2098,6 +2293,7 @@ def load_tier_registry(out_root: Path, tier: str, *, verify_git_head: bool = Tru
             "prune_paths": dict(raw_specs.get("prune_paths") or {}),
             "auto_prune_duplicate_basenames": True,
             "expected_manifest_sha256": expected_hashes,
+            "phase4_core10_snapshot_ids": list(sealed_core10_ids_raw) if sealed_core10_ids_raw is not None else None,
         }
 
     raise ValueError(f"Unsupported tier: {tier!r}")
@@ -4141,8 +4337,94 @@ def seal_and_unblind_verdicts_v50(
 # ---------------------------------------------------------------------------
 
 
-def validate_phase4_core10_selection(specs: dict[str, Any]) -> list[str]:
-    """Enforce exact balanced 10-snapshot Phase 4 core membership (4 Track C + 4 Track B [2 pairs] + 2 Track A [1 C + 1 Rust], G3-06)."""
+def derive_prespecified_phase4_core10_ids(specs: dict[str, Any]) -> list[str]:
+    """Derive the exact prespecified 10-snapshot Phase 4 core cohort registered in `v50_change_register.json` (G3-06).
+
+    Registered Phase 4 cohort rule:
+      - Track C: all 4 Track C-Holdout snapshots (`C3_c_alpha/beta` + `C4_rust_alpha/beta`);
+      - Track B: first 2 complete matched Track B pairs (`B5` + `B6` = 4 snapshots, validated by authoritative `pair_id`);
+      - Track A: first Rust Track A snapshot (`A7` / `A7_*`) + first C Track A snapshot (`A10` / `A10_*`) = 2 snapshots.
+    """
+    c_all = [sid for sid, sp in specs.items() if str(sp.get("track_code") or "").upper() == "C"]
+    b_all = [sid for sid, sp in specs.items() if str(sp.get("track_code") or "").upper() == "B"]
+    a_all = [sid for sid, sp in specs.items() if str(sp.get("track_code") or "").upper() == "A"]
+
+    if len(c_all) < 4 or len(b_all) < 4 or len(a_all) < 2:
+        raise ValueError(
+            f"Cannot derive prespecified Phase 4 core10 cohort: insufficient track snapshots "
+            f"(C={len(c_all)}, B={len(b_all)}, A={len(a_all)})."
+        )
+
+    # 1. Track C: require `C3_c_alpha/beta` + `C4_rust_alpha/beta` when present, else exact 4 balanced Track C snapshots
+    reg_c_ids = ["C3_c_alpha", "C3_c_beta", "C4_rust_alpha", "C4_rust_beta"]
+    if all(sid in specs for sid in reg_c_ids):
+        exp_c = list(reg_c_ids)
+    else:
+        exp_c = list(c_all[:4])
+
+    # 2. Track B: require authoritative non-empty `pair_id` on every Track B snapshot and complete (pre_fix, post_fix) pairs!
+    pairs_map: dict[str, dict[str, list[str]]] = {}
+    pair_order: list[str] = []
+    for sid in b_all:
+        raw_pid = specs[sid].get("pair_id")
+        if not isinstance(raw_pid, str) or not raw_pid.strip():
+            raise ValueError(
+                f"Track B snapshot {sid!r} lacks authoritative non-empty `pair_id`; cannot verify matched pairs!"
+            )
+        pid = raw_pid.strip()
+        if pid not in pairs_map:
+            pairs_map[pid] = {"pre": [], "post": []}
+            pair_order.append(pid)
+        role_k = "post" if _is_clean_control_snapshot(sid, specs[sid]) else "pre"
+        pairs_map[pid][role_k].append(sid)
+
+    for pid, grp in pairs_map.items():
+        if len(grp["pre"]) != 1 or len(grp["post"]) != 1:
+            raise ValueError(
+                f"Track B pair {pid!r} is incomplete or duplicated: pre={grp['pre']}, post={grp['post']}"
+            )
+
+    reg_b_ids = ["B5_alpha", "B5_beta", "B6_alpha", "B6_beta"]
+    if all(sid in specs for sid in reg_b_ids):
+        b5_pids = {str(specs["B5_alpha"]["pair_id"]).strip(), str(specs["B5_beta"]["pair_id"]).strip()}
+        b6_pids = {str(specs["B6_alpha"]["pair_id"]).strip(), str(specs["B6_beta"]["pair_id"]).strip()}
+        if len(b5_pids) != 1 or len(b6_pids) != 1 or b5_pids == b6_pids:
+            raise ValueError(
+                f"Registered B5/B6 snapshots do not form two distinct matched pairs: B5={b5_pids}, B6={b6_pids}"
+            )
+        exp_b = list(reg_b_ids)
+    else:
+        if len(pair_order) < 2:
+            raise ValueError(f"Expected at least 2 complete Track B pairs, found {len(pair_order)}")
+        exp_b = []
+        for pid in pair_order[:2]:
+            exp_b.extend(pairs_map[pid]["pre"])
+            exp_b.extend(pairs_map[pid]["post"])
+
+    # 3. Track A: require first Rust (`A7` / `A7_*`) and first C (`A10` / `A10_*`) when registered IDs exist
+    a_rust_all = [sid for sid in a_all if str(specs[sid].get("language") or "").lower() == "rust"]
+    a_c_all = [sid for sid in a_all if str(specs[sid].get("language") or "").lower() == "c"]
+    if not a_rust_all or not a_c_all:
+        raise ValueError(f"Track A requires at least 1 Rust and 1 C snapshot (rust={a_rust_all}, c={a_c_all})")
+
+    a7_matches = [sid for sid in a_rust_all if sid == "A7" or sid.startswith("A7_")]
+    a10_matches = [sid for sid in a_c_all if sid == "A10" or sid.startswith("A10_")]
+    if a7_matches and a10_matches:
+        if len(a7_matches) != 1 or len(a10_matches) != 1:
+            raise ValueError(f"Ambiguous registered Track A core snapshots: A7={a7_matches}, A10={a10_matches}")
+        exp_a = [a7_matches[0], a10_matches[0]]
+    else:
+        exp_a = [a_rust_all[0], a_c_all[0]]
+
+    return exp_c + exp_b + exp_a
+
+
+def validate_phase4_core10_selection(
+    specs: dict[str, Any],
+    *,
+    sealed_core10_ids: list[str] | None = None,
+) -> list[str]:
+    """Enforce exact registered 10-snapshot Phase 4 core cohort & authoritative matched Track B pair IDs (G3-06)."""
     for sid, sp in specs.items():
         if "in_phase4_core10" in sp and sp["in_phase4_core10"] is not None and not isinstance(sp["in_phase4_core10"], bool):
             raise ValueError(f"Snapshot {sid} has non-boolean `in_phase4_core10`: {sp['in_phase4_core10']!r}")
@@ -4172,25 +4454,44 @@ def validate_phase4_core10_selection(specs: dict[str, Any]) -> list[str]:
         if sorted(c_roles) != [False, True]:
             raise ValueError(f"Phase 4 core10 Track C {lang} must have 1 seeded + 1 clean_control, got {dict(zip(lang_c, c_roles))}")
 
-    # Track B: 2 pre-fix + 2 post-fix (matching 2 complete pairs when `pair_id` is recorded)
+    # Track B: UNCONDITIONALLY require authoritative non-empty `pair_id` on every Track B snapshot & 2 matched pairs!
     b_pre = [sid for sid in b_sids if not _is_clean_control_snapshot(sid, specs[sid])]
     b_post = [sid for sid in b_sids if _is_clean_control_snapshot(sid, specs[sid])]
     if len(b_pre) != 2 or len(b_post) != 2:
         raise ValueError(
             f"Phase 4 core10 Track B requires 2 pre-fix + 2 post-fix snapshots, got pre={b_pre}, post={b_post}"
         )
-    if all(specs[sid].get("pair_id") for sid in b_sids):
-        pre_pids = {str(specs[sid]["pair_id"]) for sid in b_pre}
-        post_pids = {str(specs[sid]["pair_id"]) for sid in b_post}
-        if len(pre_pids) != 2 or pre_pids != post_pids:
-            raise ValueError(
-                f"Phase 4 core10 Track B must select 2 complete matched pairs, got pre_pairs={pre_pids}, post_pairs={post_pids}"
-            )
+    missing_pids = [sid for sid in b_sids if not (isinstance(specs[sid].get("pair_id"), str) and specs[sid]["pair_id"].strip())]
+    if missing_pids:
+        raise ValueError(
+            f"Phase 4 core10 Track B snapshots missing authoritative `pair_id` (refusing unmatched pair bypass): {missing_pids}"
+        )
+    pre_pids = {str(specs[sid]["pair_id"]).strip() for sid in b_pre}
+    post_pids = {str(specs[sid]["pair_id"]).strip() for sid in b_post}
+    if len(pre_pids) != 2 or pre_pids != post_pids:
+        raise ValueError(
+            f"Phase 4 core10 Track B must select 2 complete matched pairs, got pre_pairs={pre_pids}, post_pairs={post_pids}"
+        )
 
     # Track A: 1 C + 1 Rust
     a_langs = sorted(str(specs[sid].get("language") or "").lower() for sid in a_sids)
     if a_langs != ["c", "rust"]:
         raise ValueError(f"Phase 4 core10 Track A requires 1 C + 1 Rust snapshot, got {a_langs}: {a_sids}")
+
+    # Enforce exact prespecified registered cohort (`C3_c` + `C4_rust` + `B5/B6` + `A7/A10`, preventing post-hoc substitution!)
+    prespecified = derive_prespecified_phase4_core10_ids(specs)
+    if set(core) != set(prespecified):
+        raise ValueError(
+            f"Phase 4 core10 selection deviates from registered prespecified cohort: "
+            f"got {sorted(core)} != prespecified {sorted(prespecified)}"
+        )
+
+    if sealed_core10_ids is not None:
+        if len(sealed_core10_ids) != 10 or len(set(sealed_core10_ids)) != 10 or set(sealed_core10_ids) != set(core):
+            raise ValueError(
+                f"Sealed `phase4_core10_snapshot_ids` contradicts `in_phase4_core10` selection: "
+                f"sealed={sealed_core10_ids} vs core={core}"
+            )
 
     return core
 
