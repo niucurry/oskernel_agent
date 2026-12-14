@@ -25,6 +25,7 @@ import argparse
 import contextlib
 import dataclasses
 import hashlib
+import html.parser
 import json
 import math
 import os
@@ -4043,15 +4044,56 @@ def _is_unstarted_cell_status(status: Any) -> bool:
     return str(status or "").strip().lower() in ("", "not_started")
 
 
-def _is_nonzero_unstarted_metric(val: Any) -> bool:
+_UNSTARTED_INERT_RECORD_KEYS: frozenset[str] = frozenset({
+    "cell_id",
+    "snapshot_id",
+    "sandbox_name",
+    "track_code",
+    "language",
+    "model",
+    "arm",
+    "arm_config_sha256",
+    "arm_order_index",
+    "status",
+    "proxy",
+    "manifest_sha256",
+    "pre_manifest_sha256",
+    "post_manifest_sha256",
+    "schema_version",
+    "tier",
+    "phase_tag",
+    "source_kernel",
+    "pair_id",
+    "pair_role",
+    "is_clean_control",
+    "notes",
+})
+_UNSTARTED_INERT_PROXY_KEYS: frozenset[str] = frozenset({
+    "model",
+    "max_requests_cap",
+    "cell_cap_rmb",
+    "max_output_tokens_cap",
+    "disable_thinking",
+    "global_rmb_after",
+})
+
+
+def _is_zero_or_empty_activity_value(val: Any) -> bool:
+    """Return True strictly when an activity/telemetry metric value represents zero activity (G3-06C)."""
     if val is None:
-        return False
+        return True
     if isinstance(val, bool):
-        return bool(val)
+        return val is False
     if isinstance(val, (int, float)):
         fval = float(val)
-        return (not math.isfinite(fval)) or fval != 0.0
-    return bool(val)
+        return math.isfinite(fval) and fval == 0.0
+    if isinstance(val, str):
+        return val.strip() == ""
+    if isinstance(val, (list, tuple, set)):
+        return len(val) == 0
+    if isinstance(val, dict):
+        return len(val) == 0
+    return False
 
 
 def _assert_unstarted_record_has_zero_activity(
@@ -4060,35 +4102,24 @@ def _assert_unstarted_record_has_zero_activity(
     *,
     is_static: bool = False,
 ) -> None:
-    """Reject any explicit `not_started` dynamic or static record carrying findings, wall time, spend, requests, or tool output (G3-06C)."""
+    """Reject any explicit `not_started` dynamic or static record carrying ANY non-zero activity/telemetry field (G3-06C).
+
+    Uses an explicit inert-metadata whitelist so every production proxy counter (`uncached_in_tokens`,
+    `cached_in_tokens`, `total_in_tokens`, `out_tokens`, `cell_rmb`, `forwarded_requests`, tool counts,
+    refusals, etc.) and every top-level timing/spend/finding/compiler-output field is enforced with zero gaps.
+    """
     kind = "Static" if is_static else "Dynamic"
-    findings = list(record.get("findings") or [])
-    if findings:
+    if "returncode" in record and record["returncode"] is not None:
         raise ValueError(
-            f"{kind} cell {cid!r} has explicit unstarted status={record.get('status')!r} with non-empty "
-            f"findings ({len(findings)}); explicit not_started cells cannot carry findings or receive verdicts!"
+            f"{kind} cell {cid!r} has explicit unstarted status={record.get('status')!r} with returncode={record['returncode']!r}!"
         )
-    top_numeric_fields = (
-        "execution_wall_time_s",
-        "wall_time_s",
-        "total_wall_time_s",
-        "accounting_and_cleanup_time_s",
-        "sandbox_teardown_time_s",
-        "rmb",
-        "cell_rmb",
-        "forwarded_requests",
-        "refused_requests",
-        "total_requests",
-        "input_tokens",
-        "output_tokens",
-        "cached_input_tokens",
-        "uncached_input_tokens",
-    )
-    for k in top_numeric_fields:
-        if k in record and _is_nonzero_unstarted_metric(record[k]):
+    for k, v in record.items():
+        if k in _UNSTARTED_INERT_RECORD_KEYS:
+            continue
+        if not _is_zero_or_empty_activity_value(v):
             raise ValueError(
                 f"{kind} cell {cid!r} has explicit unstarted status={record.get('status')!r} with non-zero "
-                f"activity field {k}={record[k]!r}; explicit not_started cells must have zero activity!"
+                f"activity field {k}={v!r}; explicit not_started cells must have zero activity!"
             )
     proxy_obj = record.get("proxy")
     if proxy_obj is not None:
@@ -4096,41 +4127,14 @@ def _assert_unstarted_record_has_zero_activity(
             raise ValueError(
                 f"{kind} cell {cid!r} has explicit unstarted status with malformed proxy payload: {proxy_obj!r}"
             )
-        for pk in (
-            "cell_rmb",
-            "rmb",
-            "forwarded_requests",
-            "refused_requests",
-            "total_requests",
-            "unresolved_usage_retained_count",
-            "input_tokens",
-            "output_tokens",
-            "cached_input_tokens",
-            "uncached_input_tokens",
-            "total_input_tokens",
-            "total_output_tokens",
-        ):
-            if pk in proxy_obj and _is_nonzero_unstarted_metric(proxy_obj[pk]):
+        for pk, pv in proxy_obj.items():
+            if pk in _UNSTARTED_INERT_PROXY_KEYS:
+                continue
+            if not _is_zero_or_empty_activity_value(pv):
                 raise ValueError(
                     f"{kind} cell {cid!r} has explicit unstarted status={record.get('status')!r} with non-zero "
-                    f"proxy.{pk}={proxy_obj[pk]!r}; explicit not_started cells must have zero activity!"
+                    f"proxy.{pk}={pv!r}; explicit not_started cells must have zero activity!"
                 )
-    if "compiled_cleanly" in record and record["compiled_cleanly"] not in (None, False):
-        raise ValueError(
-            f"{kind} cell {cid!r} has explicit unstarted status with compiled_cleanly={record['compiled_cleanly']!r}!"
-        )
-    if "returncodes" in record and record["returncodes"]:
-        raise ValueError(
-            f"{kind} cell {cid!r} has explicit unstarted status with non-empty returncodes={record['returncodes']!r}!"
-        )
-    if "returncode" in record and record["returncode"] is not None:
-        raise ValueError(
-            f"{kind} cell {cid!r} has explicit unstarted status with returncode={record['returncode']!r}!"
-        )
-    if "stderr_tail" in record and str(record["stderr_tail"] or "").strip():
-        raise ValueError(
-            f"{kind} cell {cid!r} has explicit unstarted status with non-empty stderr_tail!"
-        )
 
 
 def build_blind_packet_v50(
@@ -4461,114 +4465,236 @@ def build_prespecified_cell_schedule(
     return schedule
 
 
+_HTML5_VOID_TAGS: frozenset[str] = frozenset({
+    "area",
+    "base",
+    "br",
+    "col",
+    "embed",
+    "hr",
+    "img",
+    "input",
+    "link",
+    "meta",
+    "param",
+    "source",
+    "track",
+    "wbr",
+})
+_HTML_BLOCK_BREAK_TAGS: frozenset[str] = frozenset({
+    "p",
+    "div",
+    "blockquote",
+    "pre",
+    "ul",
+    "ol",
+    "li",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "table",
+    "thead",
+    "tbody",
+    "tr",
+    "th",
+    "td",
+    "hr",
+    "br",
+    "section",
+    "article",
+    "aside",
+    "header",
+    "footer",
+    "nav",
+    "main",
+    "details",
+    "summary",
+    "figure",
+    "figcaption",
+    "dl",
+    "dt",
+    "dd",
+})
+
+
+class _CommonMarkReviewInspector(html.parser.HTMLParser):
+    """Inspect MD4C CommonMark HTML output for top-level block structure, balanced containers, and plain text (G3-06C)."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.open_tags: list[str] = []
+        self.unbalanced: bool = False
+        self.top_blocks: list[dict[str, Any]] = []
+        self.text_chunks: list[str] = []
+        self.extra_chunks: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if t in _HTML_BLOCK_BREAK_TAGS:
+            self.text_chunks.append("\n")
+        if not self.open_tags:
+            self.top_blocks.append({"tag": t, "has_child_tags": False, "text": []})
+        else:
+            self.top_blocks[-1]["has_child_tags"] = True
+        if t not in _HTML5_VOID_TAGS:
+            self.open_tags.append(t)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if t in _HTML_BLOCK_BREAK_TAGS:
+            self.text_chunks.append("\n")
+        if not self.open_tags:
+            self.top_blocks.append({"tag": t, "has_child_tags": False, "text": []})
+        else:
+            self.top_blocks[-1]["has_child_tags"] = True
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in _HTML_BLOCK_BREAK_TAGS:
+            self.text_chunks.append("\n")
+        if t in _HTML5_VOID_TAGS:
+            return
+        if not self.open_tags or self.open_tags[-1] != t:
+            self.unbalanced = True
+            return
+        self.open_tags.pop()
+
+    def handle_data(self, data: str) -> None:
+        self.text_chunks.append(data)
+        if not self.open_tags:
+            if data.strip():
+                self.top_blocks.append({"tag": "#text", "has_child_tags": False, "text": [data]})
+        else:
+            self.top_blocks[-1]["text"].append(data)
+
+    def handle_comment(self, data: str) -> None:
+        self.extra_chunks.append(data)
+        if not self.open_tags:
+            self.top_blocks.append({"tag": "#comment", "has_child_tags": False, "text": [data]})
+        else:
+            self.top_blocks[-1]["has_child_tags"] = True
+
+    def handle_pi(self, data: str) -> None:
+        self.extra_chunks.append(data)
+        self.top_blocks.append({"tag": "#pi", "has_child_tags": False, "text": [data]})
+
+    def unknown_decl(self, data: str) -> None:
+        self.extra_chunks.append(data)
+        self.top_blocks.append({"tag": "#decl", "has_child_tags": False, "text": [data]})
+
+
+def _render_commonmark_md4c(txt: str) -> str:
+    md2html_bin = shutil.which("md2html") or ("/usr/bin/md2html" if Path("/usr/bin/md2html").is_file() else None)
+    if not md2html_bin:
+        raise RuntimeError(
+            "Refusing to unblind: CommonMark reference renderer `md2html` (MD4C) is unavailable for sign-off verification!"
+        )
+    proc = subprocess.run(
+        [md2html_bin],
+        input=txt,
+        text=True,
+        capture_output=True,
+        timeout=15,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"Refusing to unblind: `md2html` failed with rc={proc.returncode}: {proc.stderr[:200]}")
+    return proc.stdout
+
+
 def verify_codex_blind_review_signoff(txt: str, review_path: Path) -> None:
-    """Require an unambiguous, unquoted, unfenced, top-level standalone terminal `VERDICT: BLIND_VERDICTS_VERIFIED` sign-off (G3-06C)."""
+    """Require an unambiguous, unquoted, unfenced, CommonMark top-level standalone terminal `VERDICT: BLIND_VERDICTS_VERIFIED` sign-off (G3-06C)."""
     if not txt or not txt.strip():
         raise RuntimeError(f"Refusing to unblind: Codex 6.3 review at {review_path} is empty!")
 
-    # 1. Inspect EVERY uppercase `VERDICT:` directive (even when formatted with Markdown/HTML/quotes or empty on-line RHS).
-    uppercase_verdicts = list(re.finditer(r"\bVERDICT[\*_`\"'\]\)]*\s*:[ \t]*([^\r\n]*)", txt))
-    if not uppercase_verdicts:
-        raise RuntimeError(
-            f"Refusing to unblind: Codex 6.3 review at {review_path} has no `VERDICT:` directive!"
-        )
-    for m_v in uppercase_verdicts:
-        rhs_raw = m_v.group(1).strip()
-        rhs_clean = re.sub(r"<[^>]+>", " ", rhs_raw)
-        rhs_clean = re.sub(r"^[\s\*_`\"'\[\(\{<]+", "", rhs_clean)
-        m_tok = re.match(r"([A-Za-z0-9_-]+)", rhs_clean)
-        tok = m_tok.group(1) if m_tok else ""
-        if tok != "BLIND_VERDICTS_VERIFIED" or re.search(
-            r"(?i)\b(revisions_required|revision_required|rejected|not_verified|fail|failed|blocked|pending|draft)\b",
-            rhs_clean,
+    # 1. Render with MD4C (`md2html`) + HTMLParser first so formatted/escaped directives and block nesting are resolved.
+    html_out = _render_commonmark_md4c(txt)
+    inspector = _CommonMarkReviewInspector()
+    inspector.feed(html_out)
+    inspector.close()
+
+    # 2. Verify unanimous affirmative verdict directives across BOTH MD4C-rendered plain text (resolves `__VERDICT__`,
+    #    `<strong>VERDICT</strong>`, `<span>VER</span><span>DICT</span>`, HTML entities, etc.) AND raw/comment/PI text!
+    rendered_text = "".join(inspector.text_chunks)
+    extra_text = "\n".join(inspector.extra_chunks)
+    verdict_seen = False
+    for corpus_name, corpus in (("rendered", rendered_text), ("raw", txt), ("extra", extra_text)):
+        for m_v in re.finditer(
+            r"(?<![A-Za-z0-9_])(?:[_*`\"'(\[{]|<[^>]+>)*VERDICT(?:[_*`\"')\]}]|<[^>]+>)*\s*:[ \t]*([^\r\n]*)",
+            corpus,
         ):
-            raise RuntimeError(
-                f"Refusing to unblind: Codex 6.3 review at {review_path} contains non-unanimous / non-affirmative or malformed "
-                f"verdict directive: {m_v.group(0)!r}"
-            )
-
-    # 2. Also reject any case-insensitive `verdict:` line containing a rejection/revision keyword (even formatted).
-    for m_ci in re.finditer(r"(?i)\bverdict[\*_`\"'\]\)]*\s*:[ \t]*([^\r\n]*)", txt):
-        ci_clean = re.sub(r"<[^>]+>", " ", m_ci.group(1))
-        ci_clean = re.sub(r"[\*_`\"'\[\(\{<\)\]\}>]+", " ", ci_clean)
-        if re.search(
-            r"(?i)\b(revisions_required|revision_required|rejected|not_verified|fail|failed|blocked|revise)\b",
-            ci_clean,
+            verdict_seen = True
+            rhs_raw = m_v.group(1).strip()
+            rhs_clean = re.sub(r"<[^>]+>", " ", rhs_raw)
+            rhs_clean = re.sub(r"^[\s\*_`\"'\[\(\{<~\\]+", "", rhs_clean)
+            m_tok = re.match(r"([A-Za-z0-9_-]+)", rhs_clean)
+            tok = m_tok.group(1) if m_tok else ""
+            if tok != "BLIND_VERDICTS_VERIFIED" or re.search(
+                r"(?i)\b(revisions_required|revision_required|rejected|not_verified|fail|failed|blocked|pending|draft)\b",
+                rhs_clean,
+            ):
+                raise RuntimeError(
+                    f"Refusing to unblind: Codex 6.3 review at {review_path} contains non-unanimous / non-affirmative "
+                    f"or malformed verdict directive in {corpus_name} text: {m_v.group(0)!r}"
+                )
+        for m_ci in re.finditer(
+            r"(?i)(?<![A-Za-z0-9_])(?:[_*`\"'(\[{]|<[^>]+>)*verdict(?:[_*`\"')\]}]|<[^>]+>)*\s*:[ \t]*([^\r\n]*)",
+            corpus,
         ):
-            raise RuntimeError(
-                f"Refusing to unblind: Codex 6.3 review at {review_path} contains conflicting verdict statement: "
-                f"{m_ci.group(0)!r}"
-            )
+            ci_clean = re.sub(r"<[^>]+>", " ", m_ci.group(1))
+            ci_clean = re.sub(r"[~\\\*_`\"'\[\(\{<\)\]\}>]+", " ", ci_clean)
+            if re.search(
+                r"(?i)\b(revisions_required|revision_required|rejected|not_verified|fail|failed|blocked|revise)\b",
+                ci_clean,
+            ):
+                raise RuntimeError(
+                    f"Refusing to unblind: Codex 6.3 review at {review_path} contains non-unanimous / conflicting "
+                    f"verdict statement in {corpus_name} text: {m_ci.group(0)!r}"
+                )
+    if not verdict_seen:
+        raise RuntimeError(f"Refusing to unblind: Codex 6.3 review at {review_path} has no `VERDICT:` directive!")
 
-    # 3. Track CommonMark fenced code blocks (```+ / ~~~+) AND raw HTML/comment blocks that can span blank lines!
-    raw_lines = txt.splitlines()
-    in_fence = False
-    fence_char = ""
-    fence_len = 0
-    in_html_comment = False
-    raw_html_tag: str | None = None
-    annotated_lines: list[tuple[int, str, bool]] = []
-    for idx, raw_ln in enumerate(raw_lines):
-        if in_fence:
-            annotated_lines.append((idx, raw_ln, True))
-            if re.match(rf"^ {{0,3}}{re.escape(fence_char)}{{{fence_len},}}[ \t]*$", raw_ln):
-                in_fence = False
-                fence_char = ""
-                fence_len = 0
-            continue
-        if in_html_comment:
-            annotated_lines.append((idx, raw_ln, True))
-            if "-->" in raw_ln:
-                in_html_comment = False
-            continue
-        if raw_html_tag is not None:
-            annotated_lines.append((idx, raw_ln, True))
-            if re.search(rf"(?i)</{raw_html_tag}\s*>", raw_ln):
-                raw_html_tag = None
-            continue
-
-        m_open = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", raw_ln)
-        if m_open and not (m_open.group(1)[0] == "`" and "`" in m_open.group(2)):
-            in_fence = True
-            fence_char = m_open.group(1)[0]
-            fence_len = len(m_open.group(1))
-            annotated_lines.append((idx, raw_ln, True))
-            continue
-        if re.match(r"^ {0,3}<!--", raw_ln):
-            annotated_lines.append((idx, raw_ln, True))
-            if "-->" not in raw_ln:
-                in_html_comment = True
-            continue
-        m_raw_html = re.match(r"(?i)^ {0,3}<(pre|script|style|textarea)(?:[\s>]|$)", raw_ln)
-        if m_raw_html:
-            tag_nm = m_raw_html.group(1).lower()
-            annotated_lines.append((idx, raw_ln, True))
-            if not re.search(rf"(?i)</{tag_nm}\s*>", raw_ln):
-                raw_html_tag = tag_nm
-            continue
-        annotated_lines.append((idx, raw_ln, False))
-
-    if in_fence or in_html_comment or raw_html_tag is not None:
+    # 3. Enforce exact CommonMark block structure & tag balance via MD4C AST (eliminates U+00A0 lazy blockquotes,
+    #    HTML-block + fenced-code interactions, unclosed CDATA / PI / comments / raw HTML, inline formatting, Setext).
+    if inspector.open_tags or inspector.unbalanced:
         raise RuntimeError(
-            f"Refusing to unblind: Codex 6.3 review at {review_path} contains an unclosed code/HTML block!"
+            f"Refusing to unblind: Codex 6.3 review at {review_path} has unclosed or unbalanced HTML/CommonMark "
+            f"structure (open_tags={inspector.open_tags}, unbalanced={inspector.unbalanced})!"
         )
-
-    non_empty_lines = [(idx, raw_ln, in_blk) for idx, raw_ln, in_blk in annotated_lines if raw_ln.strip()]
-    if not non_empty_lines:
-        raise RuntimeError(f"Refusing to unblind: Codex 6.3 review at {review_path} has no terminal verdict line!")
-    final_idx, final_raw_ln, final_in_block = non_empty_lines[-1]
-    # Require BOF or a strictly blank preceding line so CommonMark lazy blockquote/list/paragraph continuation is impossible!
-    preceded_by_blank_or_bof = (final_idx == 0) or (raw_lines[final_idx - 1].strip() == "")
+    if not inspector.top_blocks:
+        raise RuntimeError(f"Refusing to unblind: Codex 6.3 review at {review_path} produced no CommonMark blocks!")
+    last_blk = inspector.top_blocks[-1]
+    last_blk_text = "".join(last_blk["text"])
     if (
-        final_in_block
-        or not preceded_by_blank_or_bof
+        last_blk["tag"] != "p"
+        or last_blk["has_child_tags"]
+        or not re.fullmatch(r"VERDICT:[ ]+BLIND_VERDICTS_VERIFIED", last_blk_text.rstrip(" \t"))
+    ):
+        raise RuntimeError(
+            f"Refusing to unblind: Codex 6.3 review at {review_path} does not end with a standalone top-level "
+            f"CommonMark paragraph `VERDICT: BLIND_VERDICTS_VERIFIED` (last block={last_blk!r})!"
+        )
+
+    # 4. Strict CommonMark raw line-ending (`\r\n|\r|\n`) & ASCII blank-line (`[ \t]*` only) check on terminal line.
+    raw_lines = re.split(r"\r\n|\r|\n", txt)
+    non_blank_indices = [i for i, ln in enumerate(raw_lines) if not re.fullmatch(r"[ \t]*", ln)]
+    if not non_blank_indices:
+        raise RuntimeError(f"Refusing to unblind: Codex 6.3 review at {review_path} has no terminal verdict line!")
+    final_idx = non_blank_indices[-1]
+    final_raw_ln = raw_lines[final_idx]
+    preceded_by_cm_blank_or_bof = (final_idx == 0) or (re.fullmatch(r"[ \t]*", raw_lines[final_idx - 1]) is not None)
+    if (
+        not preceded_by_cm_blank_or_bof
         or final_raw_ln.startswith((" ", "\t"))
-        or not re.fullmatch(r"VERDICT:[ ]+BLIND_VERDICTS_VERIFIED", final_raw_ln.rstrip())
+        or not re.fullmatch(r"VERDICT:[ ]+BLIND_VERDICTS_VERIFIED", final_raw_ln.rstrip(" \t"))
     ):
         raise RuntimeError(
             f"Refusing to unblind: Codex 6.3 review at {review_path} does not terminate with an unquoted, "
-            f"unfenced, blank-line-separated standalone `VERDICT: BLIND_VERDICTS_VERIFIED` line "
-            f"(final line={final_raw_ln!r}, preceded_by_blank_or_bof={preceded_by_blank_or_bof})!"
+            f"unfenced, CommonMark blank-line-separated standalone `VERDICT: BLIND_VERDICTS_VERIFIED` line "
+            f"(final line={final_raw_ln!r}, preceded_by_cm_blank_or_bof={preceded_by_cm_blank_or_bof})!"
         )
 
 

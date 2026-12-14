@@ -4179,14 +4179,33 @@ def test_codex_round8_pure_5880_cache_pairs_and_unquoted_unfenced_terminal_verdi
         "VERDICT:\nREVISIONS_REQUIRED\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
         "<!--\nDraft template:\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
         "<pre>\nDraft template:\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        # Round-10 MD4C CommonMark counterexamples: underscore/HTML formatted rejections, U+00A0 lazy blockquote,
+        # HTML-block + fence interactions, unclosed CDATA / PI / raw HTML blocks!
+        "__VERDICT__: **REVISIONS_REQUIRED**\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        "<strong>VERDICT</strong>: REVISIONS_REQUIRED\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        "<span>VER</span><span>DICT</span>: REVISIONS_REQUIRED\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        "&#86;ERDICT: REVISIONS_REQUIRED\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        "> Draft only\n\u00a0\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        "- Draft only\n\u00a0\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        "<div>\n~~~\n\n~~~\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        "<div>\n```\n\n```\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        "<![CDATA[\nDraft:\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        "<?xml\nDraft:\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        "<blockquote>\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        "<p>VERDICT: BLIND_VERDICTS_VERIFIED</p>\n",
+        "Done.\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n\u00a0\n",
     ]
     for bad_txt in rejected_reviews:
         with pytest.raises(RuntimeError):
             bench_v50.verify_codex_blind_review_signoff(bad_txt, fake_p)
 
-    # Clean standalone unquoted unfenced blank-line-separated (or single-line) terminal verdict MUST pass!
+    # Clean standalone unquoted unfenced blank-line-separated (or single-line / rich Markdown) terminal verdict MUST pass!
     bench_v50.verify_codex_blind_review_signoff(
         "Independent source verification complete.\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        fake_p,
+    )
+    bench_v50.verify_codex_blind_review_signoff(
+        "# Blind Audit\n\n- Checked `a < b` and **100%** of items\n\n---\n\n```c\nint x = 0;\n```\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
         fake_p,
     )
     bench_v50.verify_codex_blind_review_signoff("VERDICT: BLIND_VERDICTS_VERIFIED\n", fake_p)
@@ -4558,6 +4577,85 @@ def test_codex_round8_proxy_nested_cache_read_static_identities_not_started_and_
             json.dumps({"cells": {"C3_c_alpha__static__gcc_fanalyzer": bad_st_cell}}), encoding="utf-8"
         )
         with pytest.raises(ValueError, match="explicit unstarted status"):
+            bench_v50.seal_and_unblind_verdicts_v50(
+                d_act, tier="fresh_holdout_v5", phase_tag="phase4_core10", verdicts_path=vp_act, verify_git_head=False
+            )
+        assert not seal_act.exists()
+
+    # 5d. Round-10 G3-06C-B: All 4 production `BailianRmbMeteringProxy.summary()` token counters
+    #     (`uncached_in_tokens`, `cached_in_tokens`, `total_in_tokens`, `out_tokens`) individually and combined
+    #     MUST be rejected on BOTH dynamic and static `not_started` records at packet build & scoring with ZERO seal!
+    prod_tok_cases = [
+        {"uncached_in_tokens": 12},
+        {"cached_in_tokens": 8},
+        {"total_in_tokens": 20},
+        {"out_tokens": 5},
+        {"uncached_in_tokens": 12, "cached_in_tokens": 8, "total_in_tokens": 20, "out_tokens": 5},
+    ]
+    clean_st_doc_r10 = {
+        "cells": {
+            "C3_c_alpha__static__gcc_fanalyzer": {
+                "cell_id": "C3_c_alpha__static__gcc_fanalyzer",
+                "snapshot_id": "C3_c_alpha",
+                "arm": "static_gcc_fanalyzer",
+                "status": "not_started",
+                "findings": [],
+                "wall_time_s": 0.0,
+                "rmb": 0.0,
+            }
+        }
+    }
+    for tok_patch in prod_tok_cases:
+        # Dynamic `not_started` with production proxy token counters
+        (st_dir_act / "static_results_fresh_holdout_v5.json").write_text(json.dumps(clean_st_doc_r10), encoding="utf-8")
+        bad_dyn = dict(
+            dyn_ns_clean,
+            proxy={"cell_rmb": 0.0, "forwarded_requests": 0, **tok_patch},
+        )
+        (act_dir / "cell_result.json").write_text(json.dumps(bad_dyn), encoding="utf-8")
+        with pytest.raises(ValueError, match="zero activity"):
+            bench_v50.build_blind_packet_v50(
+                d_act, tier="fresh_holdout_v5", phase_tag="phase4_core10", include_static=True, verify_git_head=False
+            )
+        # Clean packet -> tamper dynamic proxy token counters -> scorer MUST reject with ZERO seal!
+        (act_dir / "cell_result.json").write_text(json.dumps(dyn_ns_clean), encoding="utf-8")
+        bench_v50.build_blind_packet_v50(
+            d_act, tier="fresh_holdout_v5", phase_tag="phase4_core10", include_static=True, verify_git_head=False
+        )
+        (act_dir / "cell_result.json").write_text(json.dumps(bad_dyn), encoding="utf-8")
+        with pytest.raises(ValueError, match="zero activity"):
+            bench_v50.seal_and_unblind_verdicts_v50(
+                d_act, tier="fresh_holdout_v5", phase_tag="phase4_core10", verdicts_path=vp_act, verify_git_head=False
+            )
+        assert not seal_act.exists()
+
+        # Static `not_started` with production proxy token counters
+        (act_dir / "cell_result.json").write_text(json.dumps(dyn_ns_clean), encoding="utf-8")
+        bad_st_tok = {
+            "cells": {
+                "C3_c_alpha__static__gcc_fanalyzer": {
+                    "cell_id": "C3_c_alpha__static__gcc_fanalyzer",
+                    "snapshot_id": "C3_c_alpha",
+                    "arm": "static_gcc_fanalyzer",
+                    "status": "not_started",
+                    "findings": [],
+                    "wall_time_s": 0.0,
+                    "rmb": 0.0,
+                    "proxy": dict(tok_patch),
+                }
+            }
+        }
+        (st_dir_act / "static_results_fresh_holdout_v5.json").write_text(json.dumps(bad_st_tok), encoding="utf-8")
+        with pytest.raises(ValueError, match="zero activity"):
+            bench_v50.build_blind_packet_v50(
+                d_act, tier="fresh_holdout_v5", phase_tag="phase4_core10", include_static=True, verify_git_head=False
+            )
+        (st_dir_act / "static_results_fresh_holdout_v5.json").write_text(json.dumps(clean_st_doc_r10), encoding="utf-8")
+        bench_v50.build_blind_packet_v50(
+            d_act, tier="fresh_holdout_v5", phase_tag="phase4_core10", include_static=True, verify_git_head=False
+        )
+        (st_dir_act / "static_results_fresh_holdout_v5.json").write_text(json.dumps(bad_st_tok), encoding="utf-8")
+        with pytest.raises(ValueError, match="zero activity"):
             bench_v50.seal_and_unblind_verdicts_v50(
                 d_act, tier="fresh_holdout_v5", phase_tag="phase4_core10", verdicts_path=vp_act, verify_git_head=False
             )
