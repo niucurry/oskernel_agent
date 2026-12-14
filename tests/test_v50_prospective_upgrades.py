@@ -4208,6 +4208,11 @@ def test_codex_round8_pure_5880_cache_pairs_and_unquoted_unfenced_terminal_verdi
         '<span title="Verdict: REVISIONS_REQUIRED">Verdict: TP</span>\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n',
         '<!DOCTYPE html PUBLIC "Verdict: REVISIONS_REQUIRED">Verdict: TP\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n',
         "Verdict<Verdict: REVISIONS_REQUIRED>: TP\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        # Round-13 counterexamples: Unicode/entity/soft-break whitespace before directive colon!
+        "VERDICT\n: REVISIONS_REQUIRED\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        "VERDICT\u00a0: REVISIONS_REQUIRED\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        "VERDICT\u202f: REVISIONS_REQUIRED\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        "VERDICT&nbsp;: REVISIONS_REQUIRED\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
     ]
     for bad_txt in rejected_reviews:
         with pytest.raises(RuntimeError):
@@ -4693,6 +4698,10 @@ def test_codex_round8_proxy_nested_cache_read_static_identities_not_started_and_
         ("angle_bracket.txt", "<Verdict: REVISIONS_REQUIRED>Verdict: TP\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n"),
         ("html_attr.txt", '<span title="Verdict: REVISIONS_REQUIRED">Verdict: TP</span>\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n'),
         ("doctype_decl.txt", '<!DOCTYPE html PUBLIC "Verdict: REVISIONS_REQUIRED">Verdict: TP\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n'),
+        ("soft_break_colon.txt", "VERDICT\n: REVISIONS_REQUIRED\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n"),
+        ("nbsp_u00a0_colon.txt", "VERDICT\u00a0: REVISIONS_REQUIRED\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n"),
+        ("nnbsp_u202f_colon.txt", "VERDICT\u202f: REVISIONS_REQUIRED\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n"),
+        ("nbsp_entity_colon.txt", "VERDICT&nbsp;: REVISIONS_REQUIRED\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n"),
     ):
         rp_bad = bdir_act / bad_nm
         rp_bad.write_text(bad_body, encoding="utf-8")

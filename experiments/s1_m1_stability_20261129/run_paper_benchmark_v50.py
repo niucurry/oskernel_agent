@@ -4633,7 +4633,7 @@ def verify_codex_blind_review_signoff(txt: str, review_path: Path) -> None:
     rendered_text = "".join(inspector.text_chunks)
     extra_text = "\n".join(inspector.extra_chunks)
     directive_head_re = re.compile(
-        r"(?i)(?<![A-Za-z0-9])(verdict)(?:[_*`\"')\]}]|</?[A-Za-z][A-Za-z0-9-]*[ \t]*>)*[ \t]*:"
+        r"(?i)(?<![A-Za-z0-9])(verdict)(?:[_*`\"')\]}]|</?[A-Za-z][A-Za-z0-9-]*\s*>)*\s*:"
     )
     negation_re = re.compile(
         r"(?i)(?<![A-Za-z0-9_])("
