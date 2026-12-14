@@ -522,6 +522,11 @@ def _validate_openai_usage_dict(u: Any) -> dict[str, int] | None:
         )
         if prompt_mod_sum > prompt_tok:
             return None
+        prompt_cache_sum = sum(
+            int(details[k]) for k in ("cached_tokens", "uncached_tokens", "cache_creation_tokens") if k in details
+        )
+        if prompt_cache_sum > prompt_tok:
+            return None
         if "cached_tokens" in details:
             details_cached = _strict_nonneg_int(details["cached_tokens"])
             if details_cached is None or details_cached > prompt_tok:
@@ -562,10 +567,21 @@ def _validate_openai_usage_dict(u: Any) -> dict[str, int] | None:
             cv_i = _strict_nonneg_int(cv)
             if cv_i is None or cv_i > comp_tok:
                 return None
-        comp_disjoint_sum = sum(
-            int(cdet[k])
-            for k in ("reasoning_tokens", "audio_tokens", "text_tokens", "accepted_prediction_tokens")
-            if k in cdet
+        if (
+            "text_tokens" in cdet
+            and "accepted_prediction_tokens" in cdet
+            and int(cdet["accepted_prediction_tokens"]) > int(cdet["text_tokens"])
+        ):
+            return None
+        visible_text_lb = max(
+            int(cdet.get("text_tokens", 0)),
+            int(cdet.get("accepted_prediction_tokens", 0)),
+        )
+        comp_disjoint_sum = (
+            visible_text_lb
+            + int(cdet.get("rejected_prediction_tokens", 0))
+            + int(cdet.get("reasoning_tokens", 0))
+            + int(cdet.get("audio_tokens", 0))
         )
         if comp_disjoint_sum > comp_tok:
             return None
@@ -1627,8 +1643,34 @@ def build_pipeline_config_for_arm(arm: str) -> Any:
     raise ValueError(f"Not an internal pipeline arm: {arm}")
 
 
+REGISTERED_CONFIRMATORY_PHASES: frozenset[str] = frozenset({
+    "phase3_confirmatory",
+    "phase4_core10",
+    "phase4_core10_qwen38_max",
+    "phase4_core10_deepseek_v4_pro",
+    "phase4_core10_qwen38_flash",
+    "phase4_dev20_longitudinal",
+})
+
+
 def is_confirmatory_phase(phase: str) -> bool:
     return phase == "phase3_confirmatory" or phase.startswith("phase4_")
+
+
+def validate_phase_tier_binding(phase_tag: str, tier: str) -> None:
+    """Strictly bind registered phases to their authorized benchmark tier (G3-06A)."""
+    if is_confirmatory_phase(phase_tag) and phase_tag not in REGISTERED_CONFIRMATORY_PHASES:
+        raise ValueError(f"Unrecognized confirmatory phase_tag: {phase_tag!r}")
+    if phase_tag == "phase3_confirmatory" or phase_tag.startswith("phase4_core10"):
+        if tier != "fresh_holdout_v5":
+            raise ValueError(
+                f"Confirmatory phase {phase_tag!r} is strictly bound to tier 'fresh_holdout_v5', got tier={tier!r}!"
+            )
+    elif phase_tag in ("dev_calibration", "phase4_dev20_longitudinal"):
+        if tier != "dev20":
+            raise ValueError(
+                f"Phase {phase_tag!r} is strictly bound to tier 'dev20', got tier={tier!r}!"
+            )
 
 
 def get_arm_config(
@@ -2245,6 +2287,17 @@ def load_tier_registry(out_root: Path, tier: str, *, verify_git_head: bool = Tru
                     elif r_val == "seeded":
                         sealed_pair_roles[str(r_sid)] = (False, "seeded")
 
+        dev20_specs = _get_legacy_v42().SNAPSHOT_SPECS
+        overlap_dev20_ids = sorted(set(snaps_dict.keys()) & set(dev20_specs.keys()))
+        if overlap_dev20_ids:
+            raise RuntimeError(
+                f"fresh_holdout_v5_specs.json overlaps Tier-1 Dev-20 snapshot ID(s): {overlap_dev20_ids}"
+            )
+        dev20_target_files = {
+            (str(dsp.get("source_kernel") or "").strip().lower(), str(mf).strip())
+            for dsp in dev20_specs.values()
+            for mf in (dsp.get("manifest") or [])
+        }
         expected_hashes: dict[str, dict[str, str]] = {}
         validated_specs: dict[str, dict[str, Any]] = {}
         for sid, sp in snaps_dict.items():
@@ -2271,6 +2324,12 @@ def load_tier_registry(out_root: Path, tier: str, *, verify_git_head: bool = Tru
                 req_files_list.append(m_item)
             if len(set(req_files_list)) != len(req_files_list):
                 raise RuntimeError(f"Snapshot {sid} contains duplicate entries in `manifest`!")
+            sk_norm = str(sp["source_kernel"]).strip().lower()
+            overlap_targets = [f for f in req_files_list if (sk_norm, f) in dev20_target_files]
+            if overlap_targets:
+                raise RuntimeError(
+                    f"fresh_holdout_v5 snapshot {sid} overlaps Tier-1 Dev-20 target file(s) in {sk_norm}: {overlap_targets}"
+                )
 
             pinfo = pub_snaps.get(sid)
             if not isinstance(pinfo, dict) or not isinstance(pinfo.get("manifest_sha256"), dict) or not pinfo["manifest_sha256"]:
@@ -3853,18 +3912,45 @@ def build_blind_packet_v50(
     verify_git_head: bool = True,
 ) -> dict[str, Any]:
     """Pool findings, strip all arm/model/schema fingerprints, shuffle with fixed seed, isolate `0600` unblind key."""
+    validate_phase_tier_binding(phase_tag, tier)
     registry = load_tier_registry(out_root, tier, verify_git_head=verify_git_head)
     specs = registry["specs"]
+
+    resolved_sids: set[str] | None = None
+    effective_models: set[str] | None = None
+    allowed_arms_by_sid: dict[str, set[str]] | None = None
     if is_confirmatory_phase(phase_tag):
-        _ = resolve_phase_snapshots(
-            phase_tag,
-            specs,
-            snapshot_ids,
-            allow_recovery_subset=False,
-            sealed_core10_ids=registry.get("phase4_core10_snapshot_ids"),
+        resolved_sids = set(
+            resolve_phase_snapshots(
+                phase_tag,
+                specs,
+                snapshot_ids,
+                allow_recovery_subset=False,
+                sealed_core10_ids=registry.get("phase4_core10_snapshot_ids"),
+            )
         )
-    elif snapshot_ids is not None:
-        _ = resolve_phase_snapshots(phase_tag, specs, snapshot_ids, allow_recovery_subset=True)
+        reg_models = set(prespecified_models_for_phase(phase_tag))
+        if model_filter is not None:
+            if not model_filter or set(model_filter) != reg_models:
+                raise ValueError(
+                    f"Confirmatory blind packet for {phase_tag!r} requires exact registered model set "
+                    f"{sorted(reg_models)}, got {sorted(model_filter)}"
+                )
+        effective_models = reg_models
+        allowed_arms_by_sid = {
+            sid: set(default_arms_for_snapshot(phase_tag, specs[sid], None))
+            for sid in resolved_sids
+        }
+    else:
+        if snapshot_ids is not None:
+            resolved_sids = set(resolve_phase_snapshots(phase_tag, specs, snapshot_ids, allow_recovery_subset=True))
+        elif phase_tag == "dev_calibration":
+            resolved_sids = set(default_snapshots_for_phase(phase_tag, specs))
+        if model_filter is not None:
+            if not model_filter:
+                raise ValueError("Explicit model_filter cannot be empty.")
+            effective_models = set(model_filter)
+
     blind_dir = out_root / "blind_audit" / phase_tag
     vault_dir = out_root / "blind_audit_vault" / phase_tag
     blind_dir.mkdir(parents=True, exist_ok=True)
@@ -3878,9 +3964,13 @@ def build_blind_packet_v50(
             sid = str(d["snapshot_id"])
             if sid not in specs:
                 continue
-            if snapshot_ids is not None and sid not in snapshot_ids:
+            if resolved_sids is not None and sid not in resolved_sids:
                 continue
-            if model_filter is not None and str(d["model"]) not in model_filter:
+            model_s = str(d.get("model") or "")
+            arm_s = str(d.get("arm") or "")
+            if effective_models is not None and model_s not in effective_models:
+                continue
+            if allowed_arms_by_sid is not None and arm_s not in allowed_arms_by_sid[sid]:
                 continue
             spec = specs[sid]
             for idx, f in enumerate(d.get("findings") or [], start=1):
@@ -3891,8 +3981,8 @@ def build_blind_packet_v50(
                     "sandbox_name": spec["sandbox_name"],
                     "track_code": spec["track_code"],
                     "language": spec["language"],
-                    "model": d["model"],
-                    "arm": d["arm"],
+                    "model": model_s,
+                    "arm": arm_s,
                     "orig_index": idx,
                     "finding": {
                         "file": str(f.get("file") or ""),
@@ -3911,7 +4001,7 @@ def build_blind_packet_v50(
             sd = sd_doc.get("cells") if isinstance(sd_doc.get("cells"), dict) else sd_doc
             for cid, d in sorted(sd.items()):
                 sid = str(d["snapshot_id"])
-                if sid not in specs or (snapshot_ids is not None and sid not in snapshot_ids):
+                if sid not in specs or (resolved_sids is not None and sid not in resolved_sids):
                     continue
                 spec = specs[sid]
                 for idx, f in enumerate(d.get("findings") or [], start=1):
@@ -4049,10 +4139,15 @@ def build_prespecified_cell_schedule(
     requested_arms: list[str] | None = None,
     requested_snapshots: list[str] | None = None,
     sealed_core10_ids: list[str] | None = None,
+    tier: str | None = None,
 ) -> list[dict[str, Any]]:
     """Construct the exact prespecified Intention-to-Treat schedule independent of observed result files (G3-06)."""
+    if tier is not None:
+        validate_phase_tier_binding(phase_tag, tier)
     if not models:
         raise ValueError("Prespecified `models` list must be non-empty.")
+    if is_confirmatory_phase(phase_tag) and phase_tag not in REGISTERED_CONFIRMATORY_PHASES:
+        raise ValueError(f"Unrecognized confirmatory phase_tag: {phase_tag!r}")
     sids = resolve_phase_snapshots(
         phase_tag,
         specs,
@@ -4061,36 +4156,35 @@ def build_prespecified_cell_schedule(
         sealed_core10_ids=sealed_core10_ids,
     )
     if is_confirmatory_phase(phase_tag):
-        prespec_models = set(prespecified_models_for_phase(phase_tag))
-        bad_models = [m for m in models if m not in prespec_models]
-        if bad_models:
+        prespec_models = prespecified_models_for_phase(phase_tag)
+        if set(models) != set(prespec_models):
             raise ValueError(
-                f"Confirmatory phase {phase_tag!r} rejects unregistered model(s) {bad_models} "
-                f"(registered={sorted(prespec_models)})"
+                f"Confirmatory phase {phase_tag!r} requires exact prespecified model cohort "
+                f"{prespec_models}, got {models}"
             )
     if requested_arms is not None:
+        if not requested_arms:
+            raise ValueError("Explicit requested_arms cannot be empty.")
         unknown_arms = [a for a in requested_arms if a not in ALL_ARMS]
         if unknown_arms:
             raise ValueError(f"Unknown requested_arms: {unknown_arms}")
-        if phase_tag.startswith("phase4_core10") and set(requested_arms) != set(PRIMARY_6_DYNAMIC_ARMS):
-            raise ValueError(
-                f"Confirmatory phase {phase_tag!r} requires all 6 primary dynamic arms {PRIMARY_6_DYNAMIC_ARMS}, "
-                f"got {requested_arms}"
-            )
     schedule: list[dict[str, Any]] = []
     seen_cids: set[str] = set()
     for model in dict.fromkeys(models):
         for sid in sids:
             sp = specs[sid]
-            if is_confirmatory_phase(phase_tag) and requested_arms is not None:
-                allowed_arms = set(default_arms_for_snapshot(phase_tag, sp, None))
-                bad_arms = [a for a in requested_arms if a not in allowed_arms]
-                if bad_arms:
+            if is_confirmatory_phase(phase_tag):
+                registered_arms = default_arms_for_snapshot(phase_tag, sp, None)
+                if requested_arms is not None and set(requested_arms) != set(registered_arms):
                     raise ValueError(
-                        f"Confirmatory phase {phase_tag!r} snapshot {sid} rejects out-of-design arm(s) {bad_arms} "
-                        f"(allowed={sorted(allowed_arms)})"
+                        f"Confirmatory phase {phase_tag!r} snapshot {sid} (Track {sp.get('track_code')}) "
+                        f"requires exact registered arm matrix {registered_arms} to preserve the ITT denominator; "
+                        f"explicit arm override {requested_arms} is permitted only for operational recovery (`run`), "
+                        f"never in ITT scheduling or scoring!"
                     )
-            arms = default_arms_for_snapshot(phase_tag, sp, requested_arms)
+                arms = registered_arms
+            else:
+                arms = default_arms_for_snapshot(phase_tag, sp, requested_arms)
             for arm in dict.fromkeys(arms):
                 cid = f"{sid}__{model}__{arm}"
                 if cid in seen_cids:
@@ -4121,20 +4215,36 @@ def seal_and_unblind_verdicts_v50(
     verify_git_head: bool = True,
 ) -> dict[str, Any]:
     """Verify Codex 6.3 `BLIND_VERDICTS_VERIFIED` sign-off (when supplied), seal SHA-256, and compute prespecified ITT metrics (G3-06)."""
+    # G3-06A/C: Validate tier binding, registry provenance, models, arms, and complete ITT schedule
+    # STRICTLY BEFORE writing `adjudication_seal.json` so failed scoring calls leave ZERO stale seal artifacts!
+    validate_phase_tier_binding(phase_tag, tier)
     registry = load_tier_registry(out_root, tier, verify_git_head=verify_git_head)
     specs = registry["specs"]
-    # Validate confirmatory cohort membership BEFORE writing adjudication_seal.json (G3-06B)
-    _ = resolve_phase_snapshots(
+    if scheduled_models is not None:
+        if len(scheduled_models) == 0:
+            raise ValueError("Explicit `scheduled_models` cannot be empty.")
+        eff_models = list(scheduled_models)
+    else:
+        eff_models = prespecified_models_for_phase(phase_tag)
+    schedule = build_prespecified_cell_schedule(
         phase_tag,
         specs,
-        requested_snapshots,
-        allow_recovery_subset=False,
+        eff_models,
+        requested_arms=requested_arms,
+        requested_snapshots=requested_snapshots,
         sealed_core10_ids=registry.get("phase4_core10_snapshot_ids"),
+        tier=tier,
     )
+
     blind_dir = out_root / "blind_audit" / phase_tag
     vault_dir = out_root / "blind_audit_vault" / phase_tag
     packet = json.loads((blind_dir / "blind_findings_packet.json").read_text(encoding="utf-8"))
     unblind_key = json.loads((vault_dir / "unblind_key.json").read_text(encoding="utf-8"))
+    if packet.get("tier") != tier or packet.get("phase_tag") != phase_tag:
+        raise ValueError(
+            f"Blind packet provenance mismatch: packet=({packet.get('tier')!r}, {packet.get('phase_tag')!r}) "
+            f"!= requested=({tier!r}, {phase_tag!r})"
+        )
 
     codex_verified = False
     codex_review_sha = ""
@@ -4180,26 +4290,9 @@ def seal_and_unblind_verdicts_v50(
         "codex_blind_review_verified": codex_verified,
         "codex_blind_review_sha256": codex_review_sha,
         "total_adjudicated_items": len(by_bid),
+        "prespecified_schedule_cells": len(schedule),
     }
     _write_json(blind_dir / "adjudication_seal.json", seal)
-
-    # G3-06: Construct the primary ITT schedule STRICTLY independently of observed files or unblind_key!
-    eff_models = list(scheduled_models) if scheduled_models else prespecified_models_for_phase(phase_tag)
-    if is_confirmatory_phase(phase_tag):
-        prespec_models = prespecified_models_for_phase(phase_tag)
-        if set(eff_models) != set(prespec_models):
-            raise ValueError(
-                f"Confirmatory scoring for {phase_tag!r} requires exact prespecified model cohort "
-                f"{prespec_models}, got {eff_models}"
-            )
-    schedule = build_prespecified_cell_schedule(
-        phase_tag,
-        specs,
-        eff_models,
-        requested_arms=requested_arms,
-        requested_snapshots=requested_snapshots,
-        sealed_core10_ids=registry.get("phase4_core10_snapshot_ids"),
-    )
 
     per_cell: dict[str, dict[str, Any]] = {}
     for row_s in schedule:
@@ -4604,7 +4697,9 @@ def validate_phase4_core10_selection(
 
 
 def default_arms_for_snapshot(phase: str, spec: dict[str, Any], requested_arms: list[str] | None) -> list[str]:
-    if requested_arms:
+    if requested_arms is not None:
+        if len(requested_arms) == 0:
+            raise ValueError("Explicit requested_arms cannot be empty.")
         return list(requested_arms)
     if phase == "dev_calibration" or phase == "phase4_dev20_longitudinal":
         return ["v50_full"]
@@ -4633,6 +4728,12 @@ def default_snapshots_for_phase(
         if len(specs) != 20:
             raise ValueError(f"phase4_dev20_longitudinal expects 20 Dev-20 snapshots, got {len(specs)}")
         return list(specs.keys())
+    if phase == "phase3_confirmatory" or phase.startswith("phase4_core10"):
+        dev20_overlap = sorted(set(specs.keys()) & set(_get_legacy_v42().SNAPSHOT_SPECS.keys()))
+        if dev20_overlap:
+            raise ValueError(
+                f"Confirmatory fresh-holdout phase {phase!r} forbids Tier-1 Dev-20 snapshots: {dev20_overlap[:5]}"
+            )
     if phase == "phase3_confirmatory":
         if not specs:
             raise ValueError("phase3_confirmatory tier registry has no snapshots")
@@ -4880,6 +4981,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "run":
         if args.phase == "phase0":
             raise RuntimeError("Phase 0 does not run full benchmark cells.")
+        validate_phase_tier_binding(args.phase, args.tier)
         verify_arm_treatment_orthogonality()
         registry = load_tier_registry(args.out_root, args.tier)
         specs = registry["specs"]
@@ -4937,7 +5039,9 @@ def main(argv: list[str] | None = None) -> int:
                     f"Confirmatory phase {args.phase!r} rejects unregistered model {args.model!r} "
                     f"(registered={prespec_models})"
                 )
-            if args.arms:
+            if args.arms is not None:
+                if len(args.arms) == 0:
+                    raise ValueError("Explicit --arms cannot be empty.")
                 for sid in sids:
                     allowed_arms = set(default_arms_for_snapshot(args.phase, specs[sid], None))
                     bad_arms = [a for a in args.arms if a not in allowed_arms]
@@ -5087,7 +5191,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "build_blind_packet":
-        sids_set = set(args.snapshots) if args.snapshots else None
+        sids_set = set(args.snapshots) if args.snapshots is not None else None
+        mod_set = set(args.scheduled_models) if args.scheduled_models is not None else None
         info = build_blind_packet_v50(
             args.out_root,
             tier=args.tier,
@@ -5095,6 +5200,7 @@ def main(argv: list[str] | None = None) -> int:
             cells_subdir=args.cells_subdir,
             include_static=args.include_static,
             snapshot_ids=sids_set,
+            model_filter=mod_set,
         )
         print(json.dumps(info, ensure_ascii=False, indent=2))
         return 0

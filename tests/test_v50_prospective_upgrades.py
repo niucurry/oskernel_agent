@@ -1774,7 +1774,6 @@ def test_codex_g3_04_g3_05_g3_06_temporal_seal_override_hash_and_itt_denominator
         phase_tag="phase3_confirmatory",
         verdicts_path=verdicts_p,
         scheduled_models=["deepseek-v4.1-flash"],
-        requested_arms=["v50_full"],
         verify_git_head=False,
     )
     agg = scored["arm_model_aggregates"]["v50_full__deepseek-v4.1-flash"]
@@ -2485,19 +2484,34 @@ def test_codex_round2_g3_04_g3_05_g3_06_nan_provenance_resume_retry_and_authorit
         "S_UNSCHED__deepseek-v4.1-flash__v50_full",
     }
 
-    # 4b. Prespecified 2-snapshot confirmatory schedule (scheduled_models=None -> prespecified `deepseek-v4.1-flash`)
-    #     isolates BOTH unscheduled `qwen3.8-max` AND unscheduled `S_UNSCHED` without expanding primary ITT denominator!
+    # 4b. Confirmatory phase refuses partial `requested_arms=["v50_full"]` WITHOUT leaving an adjudication_seal.json,
+    #     while full prespecified 2-snapshot Track-C confirmatory schedule (2 x 7 = 14 cells) isolates BOTH
+    #     unscheduled `qwen3.8-max` AND unscheduled `S_UNSCHED` without expanding primary ITT denominator!
+    seal_p3 = out_root / "blind_audit" / "phase3_confirmatory" / "adjudication_seal.json"
+    if seal_p3.exists():
+        seal_p3.unlink()
+    with pytest.raises(ValueError, match="registered arm matrix"):
+        bench_v50.seal_and_unblind_verdicts_v50(
+            out_root,
+            tier="fresh_holdout_v5",
+            phase_tag="phase3_confirmatory",
+            verdicts_path=vp,
+            scheduled_models=None,
+            requested_arms=["v50_full"],
+            verify_git_head=False,
+        )
+    assert not seal_p3.exists()
+
     sc2 = bench_v50.seal_and_unblind_verdicts_v50(
         out_root,
         tier="fresh_holdout_v5",
         phase_tag="phase3_confirmatory",
         verdicts_path=vp,
         scheduled_models=None,
-        requested_arms=["v50_full"],
         verify_git_head=False,
     )
-    assert sc2["prespecified_schedule_cells"] == 2
-    assert set(sc2["arm_model_aggregates"].keys()) == {"v50_full__deepseek-v4.1-flash"}
+    assert sc2["prespecified_schedule_cells"] == 14
+    assert len(sc2["arm_model_aggregates"]) == 7
     assert sc2["arm_model_aggregates"]["v50_full__deepseek-v4.1-flash"]["scheduled_cells_total"] == 2
     assert sc2["unscheduled_observations_count"] == 2
     assert set(sc2["unscheduled_per_cell"].keys()) == {
@@ -3412,3 +3426,323 @@ def test_codex_round5_g2_01b_ternary_types_oversized_dec_g3_02_blocks_buckets_po
         verify_git_head=False,
     )
     assert scored_p4["prespecified_schedule_cells"] == 180
+
+
+# ---------------------------------------------------------------------------
+# Codex 6.3 Round-6 Code-Freeze Regression Tests (G3-02 & G3-06A/B/C)
+# ---------------------------------------------------------------------------
+
+
+def test_codex_round6_g3_02_rejected_prediction_sum_and_g3_06_tier_arm_matrix_blind_packet_preseal(
+    tmp_path: Path,
+) -> None:
+    # 1. G3-02: OpenAI `completion_tokens_details` mutually exclusive aggregate bounds including
+    #    `rejected_prediction_tokens` (both direct parser AND full proxy + GlobalRmbLedger SSE settlement)!
+    def _mk_oai_sse(cdet: dict[str, int]) -> bytes:
+        usage_chunk = json.dumps({
+            "choices": [],
+            "usage": {
+                "prompt_tokens": 6,
+                "completion_tokens": 2,
+                "total_tokens": 8,
+                "completion_tokens_details": cdet,
+            },
+        })
+        return (
+            b'data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}],"usage":null}\n\n'
+            + f"data: {usage_chunk}\n\n".encode("utf-8")
+            + b"data: [DONE]\n\n"
+        )
+
+    sse_acc_rej_4 = _mk_oai_sse({"accepted_prediction_tokens": 2, "rejected_prediction_tokens": 2})
+    sse_reas_rej_4 = _mk_oai_sse({"reasoning_tokens": 2, "rejected_prediction_tokens": 2})
+    sse_reas_aud_4 = _mk_oai_sse({"reasoning_tokens": 2, "audio_tokens": 2})
+    sse_acc_rej_ok = _mk_oai_sse({"accepted_prediction_tokens": 1, "rejected_prediction_tokens": 1})
+    sse_txt_acc_ok = _mk_oai_sse({"text_tokens": 1, "accepted_prediction_tokens": 1, "rejected_prediction_tokens": 1})
+    sse_txt_acc_bad = _mk_oai_sse({"text_tokens": 1, "accepted_prediction_tokens": 2})
+
+    assert bench_v50._parse_openai_usage_strict_v5(sse_acc_rej_4, is_sse=True) is None
+    assert bench_v50._parse_openai_usage_strict_v5(sse_reas_rej_4, is_sse=True) is None
+    assert bench_v50._parse_openai_usage_strict_v5(sse_reas_aud_4, is_sse=True) is None
+    assert bench_v50._parse_openai_usage_strict_v5(sse_txt_acc_bad, is_sse=True) is None
+    assert bench_v50._parse_openai_usage_strict_v5(sse_acc_rej_ok, is_sse=True) == {"uncached_in": 6, "cached_in": 0, "out": 2}
+    assert bench_v50._parse_openai_usage_strict_v5(sse_txt_acc_ok, is_sse=True) == {"uncached_in": 6, "cached_in": 0, "out": 2}
+
+    r6_payloads: dict[str, bytes] = {
+        "acc_rej_4": sse_acc_rej_4,
+        "reas_rej_4": sse_reas_rej_4,
+        "acc_rej_ok": sse_acc_rej_ok,
+    }
+    r6_mode: dict[str, str] = {"mode": "acc_rej_4"}
+
+    class Round6BillingUpstream(BaseHTTPRequestHandler):
+        def log_message(self, *args: Any) -> None:
+            pass
+
+        def do_POST(self) -> None:
+            raw_len = int(self.headers.get("Content-Length") or 0)
+            _ = self.rfile.read(raw_len)
+            payload = r6_payloads[r6_mode["mode"]]
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    srv_r6 = ThreadingHTTPServer(("127.0.0.1", 0), Round6BillingUpstream)
+    threading.Thread(target=srv_r6.serve_forever, daemon=True).start()
+    up_r6_url = f"http://127.0.0.1:{srv_r6.server_port}"
+    try:
+        ledger_r6 = bench_v50.GlobalRmbLedger(tmp_path / "r6_ledger.json", global_cap_rmb=20.0, phase_name="r6_test")
+        for mname, expect_retained in (("acc_rej_4", True), ("reas_rej_4", True), ("acc_rej_ok", False)):
+            r6_mode["mode"] = mname
+            before_tot = ledger_r6.total_rmb()
+            with bench_v50.BailianRmbMeteringProxy(
+                api_key="dummy-key",
+                model="qwen3.8-max",
+                cell_id=f"c_r6_{mname}",
+                log_dir=tmp_path / f"log_r6_{mname}",
+                global_ledger=ledger_r6,
+                cell_cap_rmb=5.0,
+                max_requests=64,
+                openai_upstream=up_r6_url,
+                anthropic_upstream=up_r6_url,
+            ) as prx:
+                req = urllib.request.Request(
+                    prx.openai_base_url + "/chat/completions",
+                    data=json.dumps({"messages": [{"role": "user", "content": "hi"}], "max_tokens": 1000, "stream": True}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    _ = resp.read()
+            sm = prx.summary()
+            delta_ledger = round(ledger_r6.total_rmb() - before_tot, 6)
+            assert abs(delta_ledger - sm["cell_rmb"]) < 1e-5
+            if expect_retained:
+                assert sm["unresolved_usage_retained_count"] == 1, f"{mname} failed conservative retention: {sm}"
+                assert sm["cell_rmb"] >= 0.036, f"{mname} under-retained worst_case_rmb: {sm}"
+            else:
+                assert sm["unresolved_usage_retained_count"] == 0, f"{mname} rejected valid completion_tokens_details: {sm}"
+                assert 0.0 < sm["cell_rmb"] < 0.005
+    finally:
+        srv_r6.shutdown()
+        srv_r6.server_close()
+
+    # 2. G3-06A/B/C: Build a canonical 22-snapshot `fresh_holdout_v5` registry and verify:
+    #    - Phase-tier binding (`phase3_confirmatory`/`phase4_core10*` -> `fresh_holdout_v5` only; `dev_calibration`/`phase4_dev20_longitudinal` -> `dev20` only)
+    #    - Complete per-track Phase-3 arm matrix (148 cells; rejecting `--arms v50_full` [22], 6 primary arms [132], and 7 dynamic arms [154])
+    #    - Default blind-packet construction filters BOTH dynamic AND static findings to resolved Phase-4 snapshots + registered models + registered arms
+    #    - ZERO stale `adjudication_seal.json` left on disk when ANY scoring validation fails!
+    root_r6 = tmp_path / "r6_canon_22"
+    sealed_d = root_r6 / "sealed_manifests"
+    sealed_d.mkdir(parents=True)
+    snaps: dict[str, dict[str, Any]] = {}
+    pub_snaps: dict[str, dict[str, Any]] = {}
+    tb_pairs: dict[str, dict[str, str]] = {}
+    core10_ids: list[str] = []
+
+    for sid, lang, role in (
+        ("C3_c_alpha", "c", "clean_control"),
+        ("C3_c_beta", "c", "seeded"),
+        ("C4_rust_alpha", "rust", "seeded"),
+        ("C4_rust_beta", "rust", "clean_control"),
+    ):
+        fname = f"{sid}.c" if lang == "c" else f"{sid}.rs"
+        snaps[sid] = {
+            "sandbox_name": sid.lower(), "track": "Track C", "track_code": "C",
+            "language": lang, "source_kernel": "synth", "domain_note": "d",
+            "manifest": [fname], "pair_role": role, "in_phase4_core10": True,
+        }
+        pub_snaps[sid] = {"manifest_sha256": {fname: "a" * 64}}
+        core10_ids.append(sid)
+
+    for idx_b in range(5, 11):
+        pid = f"B{idx_b}_pair"
+        pre_sid, post_sid = f"B{idx_b}_alpha", f"B{idx_b}_beta"
+        tb_pairs[pid] = {"pair_id": pid, "prefix_snapshot_id": pre_sid, "postfix_snapshot_id": post_sid}
+        in_core = idx_b in (5, 6)
+        for sid, role in ((pre_sid, "pre_fix"), (post_sid, "post_fix")):
+            snaps[sid] = {
+                "sandbox_name": sid.lower(), "track": "Track B", "track_code": "B",
+                "language": "c", "source_kernel": "synth", "domain_note": "d",
+                "manifest": [f"{sid}.c"], "pair_role": role, "pair_id": pid, "in_phase4_core10": in_core,
+            }
+            pub_snaps[sid] = {"manifest_sha256": {f"{sid}.c": "b" * 64}}
+            if in_core:
+                core10_ids.append(sid)
+
+    for idx_a, lang in ((7, "rust"), (8, "rust"), (9, "rust"), (10, "c"), (11, "c"), (12, "c")):
+        sid = f"A{idx_a}_{lang}"
+        fname = f"{sid}.c" if lang == "c" else f"{sid}.rs"
+        in_core = idx_a in (7, 10)
+        snaps[sid] = {
+            "sandbox_name": sid.lower(), "track": "Track A", "track_code": "A",
+            "language": lang, "source_kernel": "synth", "domain_note": "d",
+            "manifest": [fname], "pair_role": "open_ended", "in_phase4_core10": in_core,
+        }
+        pub_snaps[sid] = {"manifest_sha256": {fname: "c" * 64}}
+        if in_core:
+            core10_ids.append(sid)
+
+    freeze_p = root_r6 / "v50_code_freeze_seal.json"
+    specs_p = sealed_d / "fresh_holdout_v5_specs.json"
+    pub_p = sealed_d / "public_snapshots_manifest.json"
+    tb_p = sealed_d / "track_b_v5_gt_manifest.json"
+    master_p = sealed_d / "fresh_holdout_v5_master_seal.json"
+
+    freeze_p.write_text(json.dumps({"frozen_v50_commit_sha": "4" * 40, "sealed_at_epoch_s": 1_800_000_000.0}), encoding="utf-8")
+    specs_p.write_text(json.dumps({"snapshots": snaps, "phase4_core10_snapshot_ids": core10_ids}), encoding="utf-8")
+    pub_p.write_text(json.dumps({"snapshots": pub_snaps}), encoding="utf-8")
+    tb_p.write_text(json.dumps({"pairs": tb_pairs}), encoding="utf-8")
+    master_p.write_text(
+        json.dumps({
+            "v50_code_freeze_seal_sha256": bench_v50._sha256_file(freeze_p),
+            "sealed_at_epoch_s": 1_800_000_200.0,
+            "phase4_core10_snapshot_ids": core10_ids,
+            "manifest_files_sha256": {
+                "fresh_holdout_v5_specs.json": bench_v50._sha256_file(specs_p),
+                "public_snapshots_manifest.json": bench_v50._sha256_file(pub_p),
+                "track_b_v5_gt_manifest.json": bench_v50._sha256_file(tb_p),
+            },
+        }),
+        encoding="utf-8",
+    )
+
+    # 2a. G3-06B: Populate mixed dynamic + static cells and verify default Phase-4 blind packet keeps ONLY registered cohort!
+    cells_d = root_r6 / "cells"
+    mixed_dyn = [
+        ("B5_alpha", "qwen3.8-max", "v50_full", "registered_p4_finding"),
+        ("B7_alpha", "deepseek-v4.1-flash", "v50_full", "out_of_cohort_p3_finding"),
+        ("A8_rust", "qwen3.8-max", "v50_full", "out_of_cohort_a8_finding"),
+        ("A7_rust", "deepseek-v4.1-flash", "v50_full", "unregistered_model_on_a7"),
+        ("A7_rust", "qwen3.8-max", "v50_ablation_unsym_stage2", "unregistered_arm_on_a7"),
+    ]
+    for sid_m, mod_m, arm_m, title_m in mixed_dyn:
+        cid_m = f"{sid_m}__{mod_m}__{arm_m}"
+        cd_m = cells_d / cid_m
+        cd_m.mkdir(parents=True, exist_ok=True)
+        (cd_m / "cell_result.json").write_text(
+            json.dumps({
+                "cell_id": cid_m,
+                "snapshot_id": sid_m,
+                "model": mod_m,
+                "arm": arm_m,
+                "status": "completed",
+                "execution_wall_time_s": 5.0,
+                "findings": [{"file": snaps[sid_m]["manifest"][0], "in_manifest": True, "start_line": 1, "end_line": 2, "title": title_m, "description": title_m}],
+                "proxy": {"cell_rmb": 0.05, "forwarded_requests": 5},
+            }),
+            encoding="utf-8",
+        )
+    static_d = root_r6 / "static_zero_cost"
+    static_d.mkdir(parents=True)
+    (static_d / "static_results_fresh_holdout_v5.json").write_text(
+        json.dumps({
+            "cells": {
+                "A8_rust__static__static_baselines": {
+                    "snapshot_id": "A8_rust",
+                    "arm": "static_baselines",
+                    "status": "completed",
+                    "findings": [{"file": "A8_rust.rs", "in_manifest": True, "start_line": 3, "end_line": 4, "title": "static_a8_out", "description": "static_a8_out"}],
+                },
+                "A7_rust__static__static_baselines": {
+                    "snapshot_id": "A7_rust",
+                    "arm": "static_baselines",
+                    "status": "completed",
+                    "findings": [{"file": "A7_rust.rs", "in_manifest": True, "start_line": 3, "end_line": 4, "title": "static_a7_in", "description": "static_a7_in"}],
+                },
+            }
+        }),
+        encoding="utf-8",
+    )
+
+    pkt_info = bench_v50.build_blind_packet_v50(
+        root_r6,
+        tier="fresh_holdout_v5",
+        phase_tag="phase4_core10",
+        include_static=True,
+        verify_git_head=False,
+    )
+    assert pkt_info["total_blind_items"] == 2
+    pkt_doc = json.loads((root_r6 / "blind_audit" / "phase4_core10" / "blind_findings_packet.json").read_text(encoding="utf-8"))
+    assert {it["title"] for it in pkt_doc["items"]} == {"registered_p4_finding", "static_a7_in"}
+
+    # 2b. G3-06A & G3-06C: Tier binding, Phase-3 full per-track arm matrix, AND zero stale `adjudication_seal.json` on failure!
+    for bad_phase, bad_tier in (
+        ("phase3_confirmatory", "dev20"),
+        ("phase4_core10", "dev20"),
+        ("phase4_core10_qwen38_max", "dev20"),
+        ("phase4_dev20_longitudinal", "fresh_holdout_v5"),
+        ("dev_calibration", "fresh_holdout_v5"),
+    ):
+        with pytest.raises(ValueError, match="strictly bound to tier"):
+            bench_v50.validate_phase_tier_binding(bad_phase, bad_tier)
+        with pytest.raises(ValueError, match="strictly bound to tier"):
+            bench_v50.build_blind_packet_v50(root_r6, tier=bad_tier, phase_tag=bad_phase, verify_git_head=False)
+
+    bench_v50.build_blind_packet_v50(root_r6, tier="fresh_holdout_v5", phase_tag="phase3_confirmatory", verify_git_head=False)
+    pkt_p3 = json.loads((root_r6 / "blind_audit" / "phase3_confirmatory" / "blind_findings_packet.json").read_text(encoding="utf-8"))
+    vp_p3 = root_r6 / "blind_audit" / "phase3_confirmatory" / "verdicts.json"
+    vp_p3.write_text(json.dumps({"verdicts": [{"blind_id": it["blind_id"], "verdict": "FP"} for it in pkt_p3["items"]]}), encoding="utf-8")
+    seal_p3_p = root_r6 / "blind_audit" / "phase3_confirmatory" / "adjudication_seal.json"
+
+    for bad_p3_kwargs in (
+        {"tier": "dev20"},
+        {"requested_arms": ["v50_full"]},
+        {"requested_arms": list(bench_v50.PRIMARY_6_DYNAMIC_ARMS)},
+        {"requested_arms": list(bench_v50.ALL_DYNAMIC_ARMS)},
+        {"requested_snapshots": ["C3_c_alpha"]},
+    ):
+        kw = dict(
+            tier="fresh_holdout_v5",
+            phase_tag="phase3_confirmatory",
+            verdicts_path=vp_p3,
+            verify_git_head=False,
+        )
+        kw.update(bad_p3_kwargs)
+        with pytest.raises(ValueError):
+            bench_v50.seal_and_unblind_verdicts_v50(root_r6, **kw)
+        assert not seal_p3_p.exists(), f"Stale adjudication_seal.json written for invalid Phase-3 override {bad_p3_kwargs}!"
+
+    # Default Phase-3 confirmatory scoring succeeds with exact 148-cell denominator!
+    scored_p3 = bench_v50.seal_and_unblind_verdicts_v50(
+        root_r6,
+        tier="fresh_holdout_v5",
+        phase_tag="phase3_confirmatory",
+        verdicts_path=vp_p3,
+        verify_git_head=False,
+    )
+    assert scored_p3["prespecified_schedule_cells"] == 148
+    assert seal_p3_p.exists()
+
+    # Phase-4 invalid overrides (single model, single arm, partial snapshots, dev20 tier) MUST leave ZERO `adjudication_seal.json`!
+    vp_p4_r6 = root_r6 / "blind_audit" / "phase4_core10" / "verdicts.json"
+    vp_p4_r6.write_text(json.dumps({"verdicts": [{"blind_id": it["blind_id"], "verdict": "FP"} for it in pkt_doc["items"]]}), encoding="utf-8")
+    seal_p4_p = root_r6 / "blind_audit" / "phase4_core10" / "adjudication_seal.json"
+    for bad_p4_kwargs in (
+        {"scheduled_models": ["qwen3.8-max"]},
+        {"requested_arms": ["v50_full"]},
+        {"requested_snapshots": ["C3_c_alpha"]},
+        {"tier": "dev20"},
+    ):
+        kw = dict(
+            tier="fresh_holdout_v5",
+            phase_tag="phase4_core10",
+            verdicts_path=vp_p4_r6,
+            verify_git_head=False,
+        )
+        kw.update(bad_p4_kwargs)
+        with pytest.raises(ValueError):
+            bench_v50.seal_and_unblind_verdicts_v50(root_r6, **kw)
+        assert not seal_p4_p.exists(), f"Stale adjudication_seal.json written for invalid Phase-4 override {bad_p4_kwargs}!"
+
+    scored_p4_r6 = bench_v50.seal_and_unblind_verdicts_v50(
+        root_r6,
+        tier="fresh_holdout_v5",
+        phase_tag="phase4_core10",
+        verdicts_path=vp_p4_r6,
+        verify_git_head=False,
+    )
+    assert scored_p4_r6["prespecified_schedule_cells"] == 180
+    assert seal_p4_p.exists()
