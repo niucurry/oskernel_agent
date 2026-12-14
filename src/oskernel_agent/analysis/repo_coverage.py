@@ -29,6 +29,8 @@ _EXEC_MACRO_BODY_RE = re.compile(
     r"|\?\s*[^:]+\s*:"
     r"|(?:^|[^A-Za-z0-9_])[<>](?!=|<|>))"
 )
+_ARITH_OR_PTR_OP_RE = re.compile(r"(?:\+|\-|\*|/|%|<<|>>|&|\||\^|~)")
+_IDENT_TOKEN_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\b")
 
 
 def header_has_executable_logic(raw_text: str, function_count: int = 0) -> bool:
@@ -47,7 +49,8 @@ def header_has_executable_logic(raw_text: str, function_count: int = 0) -> bool:
             idx += 1
             continue
         end_idx = idx
-        while end_idx + 1 < n and lines[end_idx].rstrip().endswith("\\") and (end_idx - idx) < 200:
+        # Inclusive 200-line bound (`end_idx - idx + 1 <= 200`).
+        while end_idx + 1 < n and lines[end_idx].rstrip().endswith("\\") and (end_idx - idx) < 199:
             end_idx += 1
         joined = "\n".join(ln.rstrip().rstrip("\\") for ln in lines[idx : end_idx + 1])
         # Strip block comments, line comments, and string/char literals before checking operators/control-flow.
@@ -55,12 +58,15 @@ def header_has_executable_logic(raw_text: str, function_count: int = 0) -> bool:
         cleaned = re.sub(r"//[^\n]*", " ", cleaned)
         cleaned = re.sub(r'"(?:\\.|[^"\\])*"', '""', cleaned)
         cleaned = re.sub(r"'(?:\\.|[^'\\])*'", "''", cleaned)
-        # Remove `#define NAME(params)` header prefix so parameter lists don't false-trigger.
+        # Extract parameter names from `#define NAME(params)` so parameter lists don't false-trigger.
         pdepth = 0
+        first_lparen = -1
         body_pos = 0
         seen_lparen = False
         for ci, ch in enumerate(cleaned):
             if ch == "(":
+                if not seen_lparen:
+                    first_lparen = ci
                 pdepth += 1
                 seen_lparen = True
             elif ch == ")" and seen_lparen:
@@ -68,9 +74,18 @@ def header_has_executable_logic(raw_text: str, function_count: int = 0) -> bool:
                 if pdepth == 0:
                     body_pos = ci + 1
                     break
+        param_names: set[str] = set()
+        if first_lparen >= 0 and body_pos > first_lparen + 1:
+            param_text = cleaned[first_lparen + 1 : body_pos - 1]
+            param_names = {pm.group(1) for pm in _IDENT_TOKEN_RE.finditer(param_text)}
         body = cleaned[body_pos:].strip()
-        if body and _EXEC_MACRO_BODY_RE.search(body):
-            return True
+        if body:
+            if _EXEC_MACRO_BODY_RE.search(body):
+                return True
+            if param_names and _ARITH_OR_PTR_OP_RE.search(body):
+                body_idents = {bm.group(1) for bm in _IDENT_TOKEN_RE.finditer(body)}
+                if body_idents & param_names:
+                    return True
         idx = end_idx + 1
     return False
 _SKIP_DIRS = {

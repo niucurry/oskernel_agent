@@ -1164,3 +1164,704 @@ def test_u7_stage2_corroboration_priority_ordering_preserves_full_pool() -> None
     assert [c["candidate_id"] for c in sorted(pool, key=bench_v50._stage2_corroboration_priority_key)] == [
         "cand-004", "cand-003", "cand-002", "cand-005", "cand-001"
     ]
+
+
+# ---------------------------------------------------------------------------
+# Codex 6.3 Phase-1 Code-Freeze Audit Regression & Zero-Cost Rehearsal Tests
+# (G2-01..G2-04, G3-01..G3-06, G4-01)
+# ---------------------------------------------------------------------------
+
+
+def test_codex_g2_01_nested_pp_guards_forward_decl_and_rust_lib_start(tmp_path: Path) -> None:
+    # 1. C library with `#if 0` and `#ifdef TEST` separated from `main` by 6 intervening comment lines
+    #    plus a C forward prototype `static int private_helper(int v);` that MUST NOT become an entry root!
+    c_repo = tmp_path / "c_lib"
+    (c_repo / "include").mkdir(parents=True)
+    (c_repo / "src").mkdir(parents=True)
+    (c_repo / "include" / "api.h").write_text("int public_lib_op(int x);\n", encoding="utf-8")
+    (c_repo / "src" / "api.c").write_text(
+        '#include "../include/api.h"\n'
+        "static int private_helper(int v);\n"
+        "static int private_helper(int v) { return v + 1; }\n"
+        "int public_lib_op(int x) { return x > 0 ? x : -1; }\n"
+        "#if 0\n"
+        "/* comment 1 */\n/* comment 2 */\n/* comment 3 */\n"
+        "/* comment 4 */\n/* comment 5 */\n/* comment 6 */\n"
+        "int main(void) { return public_lib_op(1); }\n"
+        "#endif\n"
+        "#ifdef TEST\n"
+        "/* c1 */\n/* c2 */\n/* c3 */\n/* c4 */\n/* c5 */\n/* c6 */\n"
+        "int main(void) { return 0; }\n"
+        "#endif\n",
+        encoding="utf-8",
+    )
+    c_idx = FrozenRepoIndex(c_repo)
+    assert c_idx.has_monolithic_entry_roots is False
+    # Forward prototype MUST NOT create a top-level caller or entry root for `private_helper`!
+    assert len(c_idx.callers.get("private_helper", [])) == 0
+    assert not any(n[1] == "private_helper" for n in c_idx.entry_root_fns)
+
+    c_sh = build_coverage_shards(c_repo, scope_files=["src/api.c"])
+    sb_pub = build_obligation_gap_slice(
+        c_repo,
+        {
+            "candidate_id": "g2-01-pub",
+            "taxonomy_class": "S1",
+            "location": "src/api.c:4-4",
+            "title": "public_lib_op boundary check",
+            "description": "public library API check",
+        },
+        scope_graph=c_sh["graph"],
+        repo_index=c_idx,
+    )
+    assert sb_pub["enclosing_reachability_census"]["status"] == "exported_public_api_no_intree_caller"
+
+    sb_priv = build_obligation_gap_slice(
+        c_repo,
+        {
+            "candidate_id": "g2-01-priv",
+            "taxonomy_class": "S1",
+            "location": "src/api.c:3-3",
+            "title": "private_helper check",
+            "description": "unreferenced static helper",
+        },
+        scope_graph=c_sh["graph"],
+        repo_index=c_idx,
+    )
+    assert sb_priv["enclosing_reachability_census"]["status"] == "no_observed_reference_in_indexed_sources"
+
+    # 2. Pure Rust library crate (`src/lib.rs`) with ordinary `pub fn start()` and `pub fn exported_op()`
+    rs_repo = tmp_path / "rs_lib"
+    (rs_repo / "src").mkdir(parents=True)
+    (rs_repo / "src" / "lib.rs").write_text(
+        "pub fn start() -> i32 { 0 }\n"
+        "pub fn exported_op(x: i32) -> i32 { x + 1 }\n",
+        encoding="utf-8",
+    )
+    rs_idx = FrozenRepoIndex(rs_repo)
+    assert rs_idx.has_monolithic_entry_roots is False
+    rs_sh = build_coverage_shards(rs_repo, scope_files=["src/lib.rs"])
+    sb_rs = build_obligation_gap_slice(
+        rs_repo,
+        {
+            "candidate_id": "g2-01-rs",
+            "taxonomy_class": "S1",
+            "location": "src/lib.rs:2-2",
+            "title": "exported_op overflow",
+            "description": "Rust library public API",
+        },
+        scope_graph=rs_sh["graph"],
+        repo_index=rs_idx,
+    )
+    assert sb_rs["enclosing_reachability_census"]["status"] == "exported_public_api_no_intree_caller"
+
+
+def test_codex_g2_02_dual_window_66_and_67_line_callees_stay_disjoint(tmp_path: Path) -> None:
+    for callee_lines in (66, 67):
+        repo = tmp_path / f"repo_{callee_lines}"
+        repo.mkdir()
+        body_lines = [f"    acc += {i};" for i in range(1, callee_lines - 2)]
+        (repo / "callee.c").write_text(
+            "int target_callee(int acc) {\n" + "\n".join(body_lines) + "\n    return acc;\n}\n",
+            encoding="utf-8",
+        )
+        (repo / "caller.c").write_text(
+            "int target_callee(int acc);\n"
+            "int entry_fn(int v) {\n"
+            "    return target_callee(v);\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        sh = build_coverage_shards(repo, scope_files=["caller.c", "callee.c"])
+        sb = build_reserved_quota_slices(
+            repo,
+            sh["graph"],
+            {
+                "candidate_id": f"c-dw-{callee_lines}",
+                "taxonomy_class": "S2",
+                "location": "caller.c:2-4",
+                "title": "entry_fn calls target_callee",
+                "description": "verify target_callee behavior",
+            },
+            item_id=f"c-dw-{callee_lines}",
+            enable_dual_window_slicing=True,
+        )
+        c_slices = sorted(
+            [(s["start_line"], s["end_line"]) for s in sb["slices"] if s["path"] == "callee.c"]
+        )
+        expected_tail_lo = callee_lines - 26 + 1
+        assert c_slices == [(1, 39), (expected_tail_lo, callee_lines)]
+        assert sum(hi - lo + 1 for lo, hi in c_slices) == 65
+        # Citation spanning omitted line(s) 40 (or 40..41) MUST be rejected by check_slice_span!
+        sp_gap, err_gap = check_slice_span(repo, sb, "callee.c:39-42")
+        assert sp_gap is None and err_gap is not None
+        sp_hd, err_hd = check_slice_span(repo, sb, "callee.c:1-5")
+        assert sp_hd is not None and err_hd is None
+        sp_tl, err_tl = check_slice_span(repo, sb, f"callee.c:{expected_tail_lo}-{callee_lines}")
+        assert sp_tl is not None and err_tl is None
+
+
+def test_codex_g2_03_pointer_arith_macro_200_bound_3hop_cap_bare_abc_and_nested_rust_comments(tmp_path: Path) -> None:
+    from oskernel_agent.analysis.repo_coverage import header_has_executable_logic
+    from oskernel_agent.audit.adjudicator import _span_has_executable_code_line
+
+    # 1. Pointer-arithmetic function-like macro recognized as executable header logic
+    assert header_has_executable_logic("#define ADVANCE(p,n) ((p)+(n))\n", function_count=0) is True
+    assert header_has_executable_logic("#define PLAIN_CONST (64 + 16)\n", function_count=0) is False
+
+    # 2. Inclusive 200-line multiline macro bound (never 201 lines!)
+    r_mac = tmp_path / "mac200"
+    r_mac.mkdir()
+    m_lines = ["#define HUGE_MACRO(x) ( \\"] + [f"    ((x) + {i}) + \\" for i in range(240)] + ["    0)"]
+    (r_mac / "big.h").write_text("\n".join(m_lines) + "\n", encoding="utf-8")
+    idx_m = FrozenRepoIndex(r_mac)
+    mdef = idx_m.definitions["HUGE_MACRO"][0]
+    assert (mdef["end_line"] - mdef["start_line"] + 1) == 200
+
+    # 3. Direct linear call chain f0 -> f1 -> f2 -> f3 -> f4 stops at <= 3 edges (excludes f4!)
+    r_hop = tmp_path / "hop3"
+    (r_hop / "kern").mkdir(parents=True)
+    (r_hop / "kern" / "f0.c").write_text("int fn_hop1(int x);\nint fn_root(int x) { return fn_hop1(x); }\n", encoding="utf-8")
+    (r_hop / "kern" / "f1.c").write_text("int fn_hop2(int x);\nint fn_hop1(int x) { return fn_hop2(x); }\n", encoding="utf-8")
+    (r_hop / "kern" / "f2.c").write_text("int fn_hop3(int x);\nint fn_hop2(int x) { return fn_hop3(x); }\n", encoding="utf-8")
+    (r_hop / "kern" / "f3.c").write_text("int fn_hop4(int x);\nint fn_hop3(int x) { return fn_hop4(x); }\n", encoding="utf-8")
+    (r_hop / "kern" / "f4.c").write_text("int fn_hop4(int x) { return x * 7; }\n", encoding="utf-8")
+    idx_h = FrozenRepoIndex(r_hop)
+    sh_h = build_coverage_shards(r_hop, scope_files=["kern/f0.c"])
+    sb_h = build_obligation_gap_slice(
+        r_hop,
+        {
+            "candidate_id": "c-hop3",
+            "taxonomy_class": "S2",
+            "location": "kern/f0.c:2-2",
+            "title": "fn_root delegates through fn_hop1",
+            "description": "fn_hop1 delegates into underlying wrapper chain",
+        },
+        scope_graph=sh_h["graph"],
+        repo_index=idx_h,
+    )
+    sliced_h = {s["path"] for s in sb_h["slices"]}
+    assert {"kern/f1.c", "kern/f2.c", "kern/f3.c"}.issubset(sliced_h)
+    assert "kern/f4.c" not in sliced_h
+
+    # 4. Bare 1-character Rust qualified path `a::b::c` resolves cleanly
+    r_abc = tmp_path / "abc_rs"
+    (r_abc / "a").mkdir(parents=True)
+    (r_abc / "a" / "b.rs").write_text("pub fn c(x: usize) -> usize { x + 1 }\n", encoding="utf-8")
+    (r_abc / "entry.rs").write_text(
+        "pub fn register_cb() -> fn(usize) -> usize {\n"
+        "    a::b::c\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    idx_abc = FrozenRepoIndex(r_abc)
+    assert any(d["file"] == "a/b.rs" for d in idx_abc.qual_definitions.get("a::b::c", []))
+    assert any(r["file"] == "entry.rs" for r in idx_abc.address_taken_refs.get("c", []))
+    sh_abc = build_coverage_shards(r_abc, scope_files=["entry.rs"])
+    sb_abc = build_obligation_gap_slice(
+        r_abc,
+        {
+            "candidate_id": "c-abc",
+            "taxonomy_class": "S2",
+            "location": "entry.rs:1-3",
+            "title": "register_cb exposes a::b::c",
+            "description": "inspect bare qualified path a::b::c",
+        },
+        scope_graph=sh_abc["graph"],
+        repo_index=idx_abc,
+    )
+    assert any(s["path"] == "a/b.rs" for s in sb_abc["slices"])
+
+    # 5. Nested Rust block comments `/* outer /* inner */ STILL COMMENT */` rejected by non-comment gate
+    r_nc = tmp_path / "nested_rs"
+    r_nc.mkdir()
+    (r_nc / "nested.rs").write_text(
+        "/* outer comment\n"
+        "   /* inner comment */\n"
+        "   still_inside_outer_comment();\n"
+        "*/\n"
+        "pub fn real_code() -> i32 { 1 }\n",
+        encoding="utf-8",
+    )
+    assert _span_has_executable_code_line(r_nc, {"path": "nested.rs", "start_line": 3, "end_line": 3}) is False
+    assert _span_has_executable_code_line(r_nc, {"path": "nested.rs", "start_line": 5, "end_line": 5}) is True
+
+
+def test_codex_g2_04_readonly_vertical_and_lifecycle_codelivery_telemetry(tmp_path: Path) -> None:
+    (tmp_path / "in_scope.c").write_text(
+        "struct Res { int state_flag; int ref_count; };\n"
+        "int ext_backend_op(int v);\n"
+        "int entry_dispatch(int v) { return ext_backend_op(v); }\n"
+        "int allocate_res(struct Res *r) { r->state_flag = 1; r->ref_count = 1; return 0; }\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "out_scope.c").write_text(
+        "struct Res { int state_flag; int ref_count; };\n"
+        "int ext_backend_op(int v) { return v + 2; }\n"
+        "void delete_res(struct Res *r) { r->state_flag = 0; r->ref_count = 0; }\n",
+        encoding="utf-8",
+    )
+    idx = FrozenRepoIndex(tmp_path)
+    sh = build_coverage_shards(tmp_path, scope_files=["in_scope.c"], enable_header_sharding=True)
+    cart = HostCartographer(idx, ["in_scope.c"], enable_1hop_readonly_context=True)
+
+    # Lifecycle pair MUST record true external release endpoint (not duplicate primary endpoint!)
+    ro_lps = [lp for lp in cart.lifecycle_pairs if lp.get("readonly_counterpart")]
+    assert len(ro_lps) == 1
+    assert ro_lps[0]["acquire"]["file"] == "in_scope.c"
+    assert ro_lps[0]["release"]["file"] == "out_scope.c"
+
+    # Base shards alone (no readonly_context_ranges) MUST get 0 co-delivery credit for external relations!
+    base_cov = cart.evaluate_relation_codelivery(sh["shards"])
+    assert base_cov["cross_file_lifecycle_codelivered"] == 0
+    assert base_cov["vertical_chains_codelivered"] == 0
+
+    # Multi-view units delivering readonly_context_ranges get accurate read-only co-delivery credit!
+    mv = cart.build_multi_view_units(clean_base_shards=sh["shards"])
+    mv_cov = mv["relation_codelivery"]
+    assert mv_cov["vertical_readonly_external_codelivered"] == 1
+    assert mv_cov["vertical_chains_codelivered"] == 1
+    assert mv_cov["cross_file_lifecycle_readonly_codelivered"] == 1
+    assert mv_cov["cross_file_lifecycle_codelivered"] == 1
+
+
+def test_codex_g3_01_real_internal_worker_subprocess_and_v42_full_zero_cost_rehearsal(tmp_path: Path) -> None:
+    """Zero-cost local-HTTP rehearsal executing actual `internal_worker` subprocess for BOTH `v42_full` and `v50_full`."""
+    sb = tmp_path / "synth_sandbox"
+    sb.mkdir()
+    (sb / "mod.c").write_text(
+        "int check_len(int n) {\n"
+        "    if (n < 0) return -1;\n"
+        "    return n;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    spec = {
+        "sandbox_name": "synth_rehearsal",
+        "track": "Track C",
+        "track_code": "C",
+        "language": "c",
+        "source_kernel": "synth",
+        "domain_note": "synthetic zero-cost rehearsal",
+        "manifest": ["mod.c"],
+    }
+
+    class MockOpenAIHandler(BaseHTTPRequestHandler):
+        def log_message(self, *args: Any) -> None:
+            pass
+
+        def do_POST(self) -> None:
+            raw_len = int(self.headers.get("Content-Length") or 0)
+            req_body = self.rfile.read(raw_len).decode("utf-8", errors="replace")
+            # Return empty candidate array for Stage-1 so execution completes cleanly in 1-2 requests!
+            content = json.dumps({"candidates": []})
+            if '"reviews"' in req_body or "reviews" in req_body:
+                content = json.dumps({"reviews": []})
+            resp = json.dumps({
+                "id": "mock-rehearsal",
+                "object": "chat.completion",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 120, "completion_tokens": 12, "total_tokens": 132},
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), MockOpenAIHandler)
+    t_srv = threading.Thread(target=srv.serve_forever, daemon=True)
+    t_srv.start()
+    mock_up = f"http://127.0.0.1:{srv.server_port}"
+
+    try:
+        ledger = bench_v50.GlobalRmbLedger(tmp_path / "ledger.json", global_cap_rmb=10.0, phase_name="rehearsal")
+        wt_src = (bench_v50.ensure_readonly_v42_worktree() / "src").resolve()
+        v5_src = (bench_v50.AGENT_DIR / "src").resolve()
+
+        r42 = bench_v50.run_arm_internal_pipeline(
+            snapshot_id="SYNTH_1",
+            spec=spec,
+            model="deepseek-v4.1-flash",
+            arm="v42_full",
+            sandbox=sb,
+            cell_dir=tmp_path / "cell_v42",
+            api_key="dummy-key",
+            global_ledger=ledger,
+            cell_cap_rmb=5.0,
+            max_requests=64,
+            timeout_s=120,
+            openai_upstream=mock_up,
+            anthropic_upstream=mock_up,
+        )
+        assert r42["returncode"] == 0, f"v42_full worker failed: {(tmp_path / 'cell_v42' / 'worker_stderr.txt').read_text() if (tmp_path / 'cell_v42' / 'worker_stderr.txt').exists() else r42}"
+        assert r42["status"] == "completed"
+        assert Path(r42["resolved_oskernel_agent_file"]).resolve().is_relative_to(wt_src)
+
+        r50 = bench_v50.run_arm_internal_pipeline(
+            snapshot_id="SYNTH_1",
+            spec=spec,
+            model="deepseek-v4.1-flash",
+            arm="v50_full",
+            sandbox=sb,
+            cell_dir=tmp_path / "cell_v50",
+            api_key="dummy-key",
+            global_ledger=ledger,
+            cell_cap_rmb=5.0,
+            max_requests=64,
+            timeout_s=120,
+            openai_upstream=mock_up,
+            anthropic_upstream=mock_up,
+        )
+        assert r50["returncode"] == 0
+        assert r50["status"] == "completed"
+        assert Path(r50["resolved_oskernel_agent_file"]).resolve().is_relative_to(v5_src)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_codex_g3_02_g3_03_strict_usage_settlement_402_incomplete_sse_and_undrained_handler(tmp_path: Path) -> None:
+    mode_box = {"mode": "partial_openai"}
+    release_slow = threading.Event()
+
+    class ProbeUpstream(BaseHTTPRequestHandler):
+        def log_message(self, *args: Any) -> None:
+            pass
+
+        def do_POST(self) -> None:
+            raw_len = int(self.headers.get("Content-Length") or 0)
+            _ = self.rfile.read(raw_len)
+            m = mode_box["mode"]
+            if m == "partial_openai":
+                body = json.dumps({"choices": [], "usage": {"prompt_tokens": 100}}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif m == "malformed_usage":
+                body = json.dumps({"choices": [], "usage": {"prompt_tokens": "bad", "completion_tokens": None}}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif m == "http_402_no_usage":
+                body = json.dumps({"error": {"message": "insufficient_balance"}}).encode("utf-8")
+                self.send_response(402)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif m == "incomplete_anthropic_sse":
+                sse = (
+                    "event: message_start\n"
+                    'data: {"type":"message_start","message":{"usage":{"input_tokens":50,"output_tokens":0}}}\n\n'
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(sse)))
+                self.end_headers()
+                self.wfile.write(sse)
+            elif m == "slow_hang":
+                release_slow.wait(timeout=3.0)
+                body = json.dumps({"choices": [], "usage": {"prompt_tokens": 50, "completion_tokens": 10}}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), ProbeUpstream)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    up_url = f"http://127.0.0.1:{srv.server_port}"
+
+    def _post(url: str, body: dict[str, Any]) -> int:
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                _ = r.read()
+                return int(r.status)
+        except urllib.error.HTTPError as exc:
+            _ = exc.read()
+            return int(exc.code)
+
+    try:
+        ledger = bench_v50.GlobalRmbLedger(tmp_path / "g3_ledger.json", global_cap_rmb=10.0, phase_name="g3_test")
+        for mname, path_suffix, extra_body, expected_code in (
+            ("partial_openai", "/v1/chat/completions", {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 1000}, 200),
+            ("malformed_usage", "/v1/chat/completions", {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 1000}, 200),
+            ("http_402_no_usage", "/v1/chat/completions", {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 1000}, 402),
+            ("incomplete_anthropic_sse", "/v1/messages", {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 1000, "stream": True}, 200),
+        ):
+            mode_box["mode"] = mname
+            with bench_v50.BailianRmbMeteringProxy(
+                api_key="dummy-secret",
+                model="qwen3.8-max",
+                cell_id=f"cell_{mname}",
+                log_dir=tmp_path / f"log_{mname}",
+                global_ledger=ledger,
+                cell_cap_rmb=5.0,
+                max_requests=64,
+                openai_upstream=up_url,
+                anthropic_upstream=up_url,
+            ) as prx:
+                code = _post(prx.base_url + path_suffix, extra_body)
+            sm = prx.summary()
+            assert code == expected_code
+            assert sm["unresolved_usage_retained_count"] == 1, f"{mname} failed conservative retention: {sm}"
+            assert sm["inflight_reserved_rmb_at_summary"] == 0.0
+            assert sm["cell_rmb"] >= 0.036, f"{mname} released output liability: {sm}"
+            if mname == "http_402_no_usage":
+                assert sm["provider_billing_402_count"] == 1
+
+        # G3-03: Undrained handler exceeding drain_timeout_s is force-settled cleanly without stranding inflight_reserved_rmb!
+        mode_box["mode"] = "slow_hang"
+        prx_slow = bench_v50.BailianRmbMeteringProxy(
+            api_key="dummy-secret",
+            model="qwen3.8-max",
+            cell_id="cell_slow",
+            log_dir=tmp_path / "log_slow",
+            global_ledger=ledger,
+            cell_cap_rmb=5.0,
+            max_requests=64,
+            openai_upstream=up_url,
+            anthropic_upstream=up_url,
+        )
+        prx_slow.__enter__()
+        client_t = threading.Thread(
+            target=lambda: _post(
+                prx_slow.openai_base_url + "/chat/completions",
+                {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 1000},
+            ),
+            daemon=True,
+        )
+        client_t.start()
+        time.sleep(0.15)
+        prx_slow.close_and_drain(drain_timeout_s=0.15)
+        sm_slow = prx_slow.summary()
+        assert sm_slow["force_settled_undrained_count"] == 1
+        assert sm_slow["inflight_reserved_rmb_at_summary"] == 0.0
+        assert ledger.inflight_reserved_rmb == 0.0
+        assert sm_slow["cell_rmb"] >= 0.036
+        release_slow.set()
+        client_t.join(timeout=3.0)
+        # After late handler wakes up, liability must NOT double-charge!
+        sm_after = prx_slow.summary()
+        assert sm_after["cell_rmb"] == sm_slow["cell_rmb"]
+    finally:
+        release_slow.set()
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_codex_g3_04_g3_05_g3_06_temporal_seal_override_hash_and_itt_denominator(tmp_path: Path) -> None:
+    # 1. G3-04: Reject empty freeze doc, missing specs_sha256, and post-seal spec tamper!
+    out_root = tmp_path / "p9"
+    sealed = out_root / "sealed_manifests"
+    sealed.mkdir(parents=True)
+    freeze_p = out_root / "v50_code_freeze_seal.json"
+    specs_p = sealed / "fresh_holdout_v5_specs.json"
+    pub_p = sealed / "public_snapshots_manifest.json"
+    master_p = sealed / "fresh_holdout_v5_master_seal.json"
+
+    # Empty freeze doc must be rejected even if master seal embeds its SHA-256!
+    freeze_p.write_text("{}\n", encoding="utf-8")
+    specs_doc = {
+        "snapshots": {
+            "S_CLEAN": {"sandbox_name": "s_clean", "track": "Track C", "track_code": "C", "language": "c", "source_kernel": "synth", "domain_note": "d", "manifest": ["a.c"], "pair_role": "clean"},
+            "S_SEED": {"sandbox_name": "s_seed", "track": "Track C", "track_code": "C", "language": "c", "source_kernel": "synth", "domain_note": "d", "manifest": ["b.c"], "pair_role": "seeded"},
+        }
+    }
+    pub_doc = {
+        "snapshots": {
+            "S_CLEAN": {"manifest_sha256": {"a.c": "a" * 64}},
+            "S_SEED": {"manifest_sha256": {"b.c": "b" * 64}},
+        }
+    }
+    specs_p.write_text(json.dumps(specs_doc), encoding="utf-8")
+    pub_p.write_text(json.dumps(pub_doc), encoding="utf-8")
+    master_p.write_text(
+        json.dumps({
+            "v50_code_freeze_seal_sha256": bench_v50._sha256_file(freeze_p),
+            "sealed_at_epoch_s": 1_800_000_100.0,
+            "manifest_files_sha256": {
+                "fresh_holdout_v5_specs.json": bench_v50._sha256_file(specs_p),
+                "public_snapshots_manifest.json": bench_v50._sha256_file(pub_p),
+            },
+        }),
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError, match="frozen_v50_commit_sha"):
+        bench_v50.load_tier_registry(out_root, "fresh_holdout_v5", verify_git_head=False)
+
+    # Valid freeze doc -> missing specs_sha256 must fail!
+    freeze_p.write_text(
+        json.dumps({"frozen_v50_commit_sha": "1" * 40, "sealed_at_epoch_s": 1_800_000_000.0}),
+        encoding="utf-8",
+    )
+    master_p.write_text(
+        json.dumps({
+            "v50_code_freeze_seal_sha256": bench_v50._sha256_file(freeze_p),
+            "sealed_at_epoch_s": 1_800_000_100.0,
+            "manifest_files_sha256": {"public_snapshots_manifest.json": bench_v50._sha256_file(pub_p)},
+        }),
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError, match="fresh_holdout_v5_specs.json"):
+        bench_v50.load_tier_registry(out_root, "fresh_holdout_v5", verify_git_head=False)
+
+    # Complete valid seals succeed when verify_git_head=False, and fail on post-seal spec tamper!
+    master_p.write_text(
+        json.dumps({
+            "v50_code_freeze_seal_sha256": bench_v50._sha256_file(freeze_p),
+            "sealed_at_epoch_s": 1_800_000_100.0,
+            "manifest_files_sha256": {
+                "fresh_holdout_v5_specs.json": bench_v50._sha256_file(specs_p),
+                "public_snapshots_manifest.json": bench_v50._sha256_file(pub_p),
+            },
+        }),
+        encoding="utf-8",
+    )
+    reg = bench_v50.load_tier_registry(out_root, "fresh_holdout_v5", verify_git_head=False)
+    assert set(reg["specs"].keys()) == {"S_CLEAN", "S_SEED"}
+    # Post-seal tamper detected immediately:
+    specs_p.write_text(json.dumps({"snapshots": {"S_CLEAN": specs_doc["snapshots"]["S_CLEAN"]}}), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="SHA-256 drift"):
+        bench_v50.load_tier_registry(out_root, "fresh_holdout_v5", verify_git_head=False)
+    specs_p.write_text(json.dumps(specs_doc), encoding="utf-8")
+
+    # 2. G3-05: Runtime budget override MUST produce a distinct arm_config_sha256 and be marked non-canonical!
+    canon = bench_v50.get_arm_config("v50_full")
+    overridden = bench_v50.get_arm_config("v50_full", max_requests=32)
+    assert canon["is_canonical_envelope"] is True
+    assert overridden["is_canonical_envelope"] is False
+    assert overridden["arm_config_sha256"] != canon["arm_config_sha256"]
+    assert bench_v50.is_confirmatory_phase("phase3_confirmatory") is True
+    assert bench_v50.is_confirmatory_phase("phase4_core10_qwen38_max") is True
+    assert bench_v50.is_confirmatory_phase("dev_calibration") is False
+
+    # 3. G3-06: Prespecified ITT denominator preserves unstarted cells and restricts clean_zero_fp to clean controls!
+    cells_dir = out_root / "cells"
+    # Only write S_SEED completed with 0 findings (NOT a clean control!) and leave S_CLEAN unstarted!
+    c_seed = cells_dir / "S_SEED__deepseek-v4.1-flash__v50_full"
+    c_seed.mkdir(parents=True)
+    (c_seed / "cell_result.json").write_text(
+        json.dumps({
+            "cell_id": "S_SEED__deepseek-v4.1-flash__v50_full",
+            "snapshot_id": "S_SEED",
+            "model": "deepseek-v4.1-flash",
+            "arm": "v50_full",
+            "status": "completed",
+            "execution_wall_time_s": 10.0,
+            "findings": [],
+            "proxy": {"cell_rmb": 0.1, "forwarded_requests": 10},
+        }),
+        encoding="utf-8",
+    )
+    bench_v50.build_blind_packet_v50(out_root, tier="fresh_holdout_v5", phase_tag="phase3_confirmatory", verify_git_head=False)
+    verdicts_p = out_root / "blind_audit" / "phase3_confirmatory" / "verdicts.json"
+    verdicts_p.write_text(json.dumps({"verdicts": []}), encoding="utf-8")
+    scored = bench_v50.seal_and_unblind_verdicts_v50(
+        out_root,
+        tier="fresh_holdout_v5",
+        phase_tag="phase3_confirmatory",
+        verdicts_path=verdicts_p,
+        scheduled_models=["deepseek-v4.1-flash"],
+        requested_arms=["v50_full"],
+        verify_git_head=False,
+    )
+    agg = scored["arm_model_aggregates"]["v50_full__deepseek-v4.1-flash"]
+    assert agg["scheduled_cells_total"] == 2
+    assert agg["scheduled_cells_observed"] == 1
+    assert agg["unstarted_or_missing_cells"] == 1
+    assert agg["eligible_clean_control_cells"] == 1
+    # S_SEED has 0 FP and completed, but is NOT a clean control -> clean_zero_fp_completed_cells MUST be 0!
+    assert agg["clean_zero_fp_completed_cells"] == 0
+    assert agg["all_completed_zero_fp_cells"] == 1
+    assert scored["per_cell"]["S_CLEAN__deepseek-v4.1-flash__v50_full"]["status"] == "not_started"
+
+
+def test_codex_g4_01_pillar_c_ablation_disables_class_reclassification_and_isolates_same_line_candidates() -> None:
+    # Two distinct candidates sharing the exact same (file, start_line) with different calibrated classes!
+    v_s3 = [_mk_grounded_vote(1, "supported", cal_cls="S3"), _mk_grounded_vote(2, "supported", cal_cls="S3")]
+    v_s2 = [_mk_grounded_vote(1, "supported", cal_cls="S2"), _mk_grounded_vote(2, "supported", cal_cls="S2")]
+
+    # 1. Under v50_full (`enable_class_calibration=True`), S1 calibrates to S3/S2 cleanly
+    m_on = aggregate_msprt_votes(v_s3, expected_k=3, min_refute_votes=2, single_pass_prior=0.50, enable_class_calibration=True)
+    assert m_on["calibrated_class"] == "S3"
+    assert m_on["raw_calibrated_class"] == "S3"
+
+    # 2. Under RQ3-B ablation (`enable_class_calibration=False`), effective calibrated_class is disabled while raw is preserved
+    m_off = aggregate_msprt_votes(v_s3, expected_k=3, min_refute_votes=1, single_pass_prior=0.45, enable_class_calibration=False)
+    assert m_off["calibrated_class"] == ""
+    assert m_off["raw_calibrated_class"] == "S3"
+
+    # 3. `build_delivery_report` and `_summarize_stage2_outcomes_v5` preserve original taxonomy in ablation
+    #    and isolate two distinct candidates at the exact same `(file, start_line)` by `item_id`!
+    cand_a = {"candidate_id": "cand-a", "taxonomy_class": "S1", "subtype": "S1-B", "location": "mod.c:10-14", "title": "bug A", "description": "desc A"}
+    cand_b = {"candidate_id": "cand-b", "taxonomy_class": "S1", "subtype": "S1-C", "location": "mod.c:10-14", "title": "bug B", "description": "desc B"}
+    s2_full = {
+        "stage2_comment_gate_and_calibration": True,
+        "items": [
+            {"item_id": "cand-a", "candidate": cand_a, "decision": "confirmed", "effective_verdict": "supported", "votes": v_s3, "scheduled_k": 3, "completed_k": 2, "effective_k": 2, "execution_incomplete": False, "unanimous": True, "reason": "r1", "vote_counts": {"supported": 2, "contradicted": 0, "insufficient": 0}, "calibrated_class": "S3", "raw_calibrated_class": "S3", "verified_spans": v_s3[0]["verified_spans"], "verified_counterevidence_spans": []},
+            {"item_id": "cand-b", "candidate": cand_b, "decision": "confirmed", "effective_verdict": "supported", "votes": v_s2, "scheduled_k": 3, "completed_k": 2, "effective_k": 2, "execution_incomplete": False, "unanimous": True, "reason": "r2", "vote_counts": {"supported": 2, "contradicted": 0, "insufficient": 0}, "calibrated_class": "S2", "raw_calibrated_class": "S2", "verified_spans": v_s2[0]["verified_spans"], "verified_counterevidence_spans": []},
+        ],
+    }
+    rep_full = build_delivery_report(
+        kernel_name="k",
+        family_id="k",
+        track="Track C",
+        guides_sha={},
+        exposure_audit={},
+        plugin_counts={},
+        merged_candidates=[cand_a, cand_b],
+        stage2_result=s2_full,
+        policy="majority",
+    )
+    assert len(rep_full["confirmed_s1"]) == 0
+    assert len(rep_full["confirmed_s2s3"]) == 2
+    by_id_rep_full = {r["item_id"]: r for r in (rep_full["confirmed_s1"] + rep_full["confirmed_s2s3"])}
+    assert by_id_rep_full["cand-a"]["taxonomy_class"] == "S3"
+    assert by_id_rep_full["cand-b"]["taxonomy_class"] == "S2"
+
+    sum_full = bench_v50._summarize_stage2_outcomes_v5(
+        s2=s2_full, eligible_candidates=2, s1_aborted=False, manifest=["mod.c"], enable_class_calibration=True
+    )
+    by_id_sum_full = {f["item_id"]: f for f in sum_full["findings"]}
+    assert by_id_sum_full["cand-a"]["v4_taxonomy"] == "S3"
+    assert by_id_sum_full["cand-b"]["v4_taxonomy"] == "S2"
+
+    s2_ablation = {**s2_full, "stage2_comment_gate_and_calibration": False}
+    rep_abl = build_delivery_report(
+        kernel_name="k",
+        family_id="k",
+        track="Track C",
+        guides_sha={},
+        exposure_audit={},
+        plugin_counts={},
+        merged_candidates=[cand_a, cand_b],
+        stage2_result=s2_ablation,
+        policy="majority",
+    )
+    assert len(rep_abl["confirmed_s1"]) == 2
+    assert len(rep_abl["confirmed_s2s3"]) == 0
+    by_id_rep_abl = {r["item_id"]: r for r in (rep_abl["confirmed_s1"] + rep_abl["confirmed_s2s3"])}
+    assert by_id_rep_abl["cand-a"]["taxonomy_class"] == "S1"
+    assert by_id_rep_abl["cand-a"]["calibrated_class"] == ""
+    assert by_id_rep_abl["cand-a"]["raw_calibrated_class"] == "S3"
+
+    sum_abl = bench_v50._summarize_stage2_outcomes_v5(
+        s2=s2_ablation, eligible_candidates=2, s1_aborted=False, manifest=["mod.c"], enable_class_calibration=False
+    )
+    by_id_sum_abl = {f["item_id"]: f for f in sum_abl["findings"]}
+    assert by_id_sum_abl["cand-a"]["v4_taxonomy"] == "S1"
+    assert by_id_sum_abl["cand-a"]["calibrated_class"] == ""
+    assert by_id_sum_abl["cand-b"]["v4_taxonomy"] == "S1"
+    assert by_id_sum_abl["cand-b"]["calibrated_class"] == ""

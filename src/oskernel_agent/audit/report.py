@@ -61,14 +61,23 @@ def build_delivery_report(
             agg.get("status")
             or ("unavailable_early_stopped" if agg.get("final_decision") is None else ("execution_incomplete" if exec_inc else "ok"))
         )
+        cal_enabled = bool(stage2_result.get("stage2_comment_gate_and_calibration", True))
         orig_cls = str(cand.get("taxonomy_class") or "S1").upper()
-        cal_cls = str(agg.get("calibrated_class") or row.get("calibrated_class") or "").upper()
-        eff_cls = cal_cls if (orig_cls in {"S1", "S2", "S3"} and cal_cls in {"S1", "S2", "S3"}) else orig_cls
+        raw_cal_cls = str(
+            agg.get("raw_calibrated_class")
+            or row.get("raw_calibrated_class")
+            or agg.get("calibrated_class")
+            or row.get("calibrated_class")
+            or ""
+        ).upper()
+        cal_cls = str(agg.get("calibrated_class") or row.get("calibrated_class") or "").upper() if cal_enabled else ""
+        eff_cls = cal_cls if (cal_enabled and orig_cls in {"S1", "S2", "S3"} and cal_cls in {"S1", "S2", "S3"}) else orig_cls
         entry = {
             "item_id": row["item_id"],
             "taxonomy_class": eff_cls,
             "original_taxonomy_class": orig_cls,
             "calibrated_class": cal_cls,
+            "raw_calibrated_class": raw_cal_cls,
             "subtype": cand.get("subtype", ""),
             "location": cand.get("location", ""),
             "enclosing_symbol": cand.get("enclosing_symbol", ""),

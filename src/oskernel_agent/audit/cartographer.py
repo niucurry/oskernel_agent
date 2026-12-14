@@ -689,8 +689,15 @@ class HostCartographer:
                     "owner_type": acq.get("impl_type") or ext_rel_fn.get("impl_type") or "",
                     "shared_fields": shared_flds[:5],
                     "cross_file": True,
+                    "primary_manifest_role": "acquire",
                     "acquire": {"file": acq["file"], "name": acq["name"], "start_line": acq["start_line"], "end_line": acq["end_line"]},
-                    "release": {"file": acq["file"], "name": acq["name"], "start_line": acq["start_line"], "end_line": acq["end_line"]},
+                    "release": {
+                        "file": ext_rel_fn["file"],
+                        "name": ext_rel_fn["name"],
+                        "start_line": int(ext_rel_fn["start_line"]),
+                        "end_line": int(ext_rel_fn["end_line"]),
+                        "readonly_external": True,
+                    },
                     "readonly_counterpart": {
                         "role": "release",
                         "file": ext_rel_fn["file"],
@@ -720,7 +727,14 @@ class HostCartographer:
                     "owner_type": rel_fn.get("impl_type") or ext_acq_fn.get("impl_type") or "",
                     "shared_fields": shared_flds[:5],
                     "cross_file": True,
-                    "acquire": {"file": rel_fn["file"], "name": rel_fn["name"], "start_line": rel_fn["start_line"], "end_line": rel_fn["end_line"]},
+                    "primary_manifest_role": "release",
+                    "acquire": {
+                        "file": ext_acq_fn["file"],
+                        "name": ext_acq_fn["name"],
+                        "start_line": int(ext_acq_fn["start_line"]),
+                        "end_line": int(ext_acq_fn["end_line"]),
+                        "readonly_external": True,
+                    },
                     "release": {"file": rel_fn["file"], "name": rel_fn["name"], "start_line": rel_fn["start_line"], "end_line": rel_fn["end_line"]},
                     "readonly_counterpart": {
                         "role": "acquire",
@@ -1010,8 +1024,11 @@ class HostCartographer:
                     (rc["file"], int(rc["start_line"]), int(rc["end_line"]), str(rc.get("tag") or "readonly_callee"))
                     for rc in (vc.get("readonly_external_callees") or [])
                 ]
-                ro_callsite_reqs = [
-                    list(rc.get("entry_callsite_lines") or [])
+                ro_vc_reqs = [
+                    {
+                        "target": (rc["file"], int(rc["start_line"]), int(rc["end_line"])),
+                        "entry_callsite_lines": list(rc.get("entry_callsite_lines") or []),
+                    }
                     for rc in (vc.get("readonly_external_callees") or [])
                 ]
                 for rc in (vc.get("readonly_external_callees") or []):
@@ -1035,7 +1052,7 @@ class HostCartographer:
                     "entry": (ep_f, int(ep["start_line"]), int(ep["end_line"])),
                     "cross_h1_reqs": cross_h1_reqs,
                     "cross_h2_reqs": cross_h2_reqs,
-                    "ro_callsite_reqs": ro_callsite_reqs,
+                    "ro_callee_reqs": ro_vc_reqs,
                     "spans": c_spans,
                     "ro_spans": ro_vc_spans,
                     "note": note,
@@ -1087,19 +1104,25 @@ class HostCartographer:
 
             for lp in self.lifecycle_pairs:
                 a, r = lp["acquire"], lp["release"]
-                af, al, ar = _fn_span_cap(a, 120)
-                rf, rl, rr = _fn_span_cap(r, 120)
                 ro_cp = lp.get("readonly_counterpart")
                 if ro_cp:
-                    c_spans = [(af, al, ar, f"lifecycle_primary:{a['name']}")]
+                    prim_fn = a if lp.get("primary_manifest_role") != "release" else r
+                    pf, pl, pr = _fn_span_cap(prim_fn, 120)
+                    c_spans = [(pf, pl, pr, f"lifecycle_primary:{prim_fn['name']}")]
                     ro_lp_spans = [(ro_cp["file"], int(ro_cp["start_line"]), int(ro_cp["end_line"]), str(ro_cp.get("tag") or "readonly_lifecycle"))]
+                    pair_req_val = ((pf, pl, pr), (pf, pl, pr))
+                    ro_pair_req_val: tuple[str, int, int] | None = (ro_cp["file"], int(ro_cp["start_line"]), int(ro_cp["end_line"]))
                     note = (
                         f"- 生命周期对（含清单外只读配对）`{lp['pair_id']}` (owner=`{lp['owner_type']}`, shared_fields={lp['shared_fields']}): "
-                        f"清单内 `{a['file']}:{a['start_line']}-{a['end_line']}` <-> [只读参考 {ro_cp['role']}] `{ro_cp['file']}:{ro_cp['start_line']}-{ro_cp['end_line']}`"
+                        f"清单内 `{prim_fn['file']}:{prim_fn['start_line']}-{prim_fn['end_line']}` <-> [只读参考 {ro_cp['role']}] `{ro_cp['file']}:{ro_cp['start_line']}-{ro_cp['end_line']}`"
                     )
                 else:
+                    af, al, ar = _fn_span_cap(a, 120)
+                    rf, rl, rr = _fn_span_cap(r, 120)
                     c_spans = [(af, al, ar, f"acquire:{a['name']}"), (rf, rl, rr, f"release:{r['name']}")]
                     ro_lp_spans = []
+                    pair_req_val = ((af, al, ar), (rf, rl, rr))
+                    ro_pair_req_val = None
                     note = (
                         f"- 生命周期对 `{lp['pair_id']}` (owner=`{lp['owner_type']}`, shared_fields={lp['shared_fields']}): "
                         f"获取 `{a['file']}:{a['start_line']}-{a['end_line']}` <-> 释放/清理 `{r['file']}:{r['start_line']}-{r['end_line']}`"
@@ -1111,7 +1134,8 @@ class HostCartographer:
                     "rel_id": lp["pair_id"],
                     "view_kind": "lifecycle_coupling",
                     "weight": round(w, 4),
-                    "pair_req": ((af, al, ar), (rf, rl, rr)),
+                    "pair_req": pair_req_val,
+                    "ro_pair_req": ro_pair_req_val,
                     "spans": c_spans,
                     "ro_spans": ro_lp_spans,
                     "note": note,
@@ -1140,18 +1164,28 @@ class HostCartographer:
                     "note": f"- {ah['note']}",
                 }
 
-            def _bundle_witnesses(slices: list[dict[str, Any]], cand_rel_ids: list[str] | None = None) -> set[str]:
-                """Return the exact set R_u of relations COMPLETELY witnessed by `slices`.
-
-                For vertical contract chains, requires BOTH entry/target endpoint span overlap
-                AND delivery of the specific connecting call-site line(s) in the entry (and hop-1
-                bridge for 2-hop backends).
-                """
+            def _bundle_witnesses(
+                slices: list[dict[str, Any]],
+                cand_rel_ids: list[str] | None = None,
+                ro_spans_raw: list[tuple[str, int, int, str]] | None = None,
+            ) -> set[str]:
+                """Return the exact set R_u of relations COMPLETELY witnessed by `slices` (+ `ro_spans_raw` for 1-hop external refs)."""
                 def _cov(fp: str, lo: int, hi: int, min_req: int = 8) -> bool:
                     req_lines = min(min_req, max(1, hi - lo + 1))
                     for sl in slices:
                         if sl["path"] == fp:
                             ov = min(int(sl["end_line"]), hi) - max(int(sl["start_line"]), lo) + 1
+                            if ov >= req_lines:
+                                return True
+                    return False
+
+                def _cov_ro(fp: str, lo: int, hi: int, min_req: int = 8) -> bool:
+                    if not ro_spans_raw:
+                        return False
+                    req_lines = min(min_req, max(1, hi - lo + 1))
+                    for rf, rlo, rhi, _rtag in ro_spans_raw:
+                        if rf == fp:
+                            ov = min(int(rhi), hi) - max(int(rlo), lo) + 1
                             if ov >= req_lines:
                                 return True
                     return False
@@ -1191,11 +1225,10 @@ class HostCartographer:
                             and _cov(req["target"][0], req["target"][1], req["target"][2], min_req=8)
                             for req in rinfo.get("cross_h2_reqs", [])
                         )
-                        ro_ok = (
-                            not rinfo.get("cross_h1_reqs")
-                            and not rinfo.get("cross_h2_reqs")
-                            and bool(rinfo.get("ro_callsite_reqs"))
-                            and any(_cov_any_line(ef, req_lns) for req_lns in rinfo.get("ro_callsite_reqs", []))
+                        ro_ok = any(
+                            _cov_any_line(ef, req["entry_callsite_lines"])
+                            and _cov_ro(req["target"][0], req["target"][1], req["target"][2], min_req=8)
+                            for req in rinfo.get("ro_callee_reqs", [])
                         )
                         if h1_ok or h2_ok or ro_ok:
                             witnessed.add(rid)
@@ -1205,7 +1238,11 @@ class HostCartographer:
                             witnessed.add(rid)
                     elif "pair_req" in rinfo:
                         (af, alo, ahi), (rf, rlo, rhi) = rinfo["pair_req"]
-                        if _cov(af, alo, ahi) and _cov(rf, rlo, rhi):
+                        ro_pr = rinfo.get("ro_pair_req")
+                        if ro_pr is not None:
+                            if _cov(af, alo, ahi) and _cov_ro(ro_pr[0], ro_pr[1], ro_pr[2]):
+                                witnessed.add(rid)
+                        elif _cov(af, alo, ahi) and _cov(rf, rlo, rhi):
                             witnessed.add(rid)
                     elif "hazard_span" in rinfo:
                         hf, hlo, hhi = rinfo["hazard_span"]
@@ -1280,7 +1317,7 @@ class HostCartographer:
                         cur_notes.append(rel_universe[add_id]["note"])
 
                     # Complete-witness credit set R_u over same-view relations (exact set cover ground truth!).
-                    witnessed_ids = _bundle_witnesses(cur_slices, remaining_ids)
+                    witnessed_ids = _bundle_witnesses(cur_slices, remaining_ids, ro_spans_raw=cur_ro_spans)
                     title_s, note_hdr = view_meta[vk]
                     rendered_notes = note_hdr + "\n" + "\n".join(cur_notes)
                     note_line_cost = max(2, len(rendered_notes.splitlines()))
@@ -1444,6 +1481,8 @@ class HostCartographer:
             for lp in ranked_lc:
                 if lc_added >= max_lifecycle_units:
                     break
+                if lp.get("readonly_counterpart"):
+                    continue
                 a, r = lp["acquire"], lp["release"]
                 cand_spans = [
                     (a["file"], a["start_line"], min(a["end_line"], a["start_line"] + 100), f"acquire:{a['name']}"),
@@ -1599,12 +1638,38 @@ class HostCartographer:
                 return [(int(ch["start_line"]), int(ch["end_line"])) for ch in chunks if ch.get("path") == fpath]
             return []
 
-        def _unit_covers_fn(unit: dict[str, Any], fpath: str, start_ln: int, end_ln: int, min_req: int = 8) -> bool:
+        def _unit_readonly_ranges_for_file(unit: dict[str, Any], fpath: str) -> list[tuple[int, int]]:
+            ro_ranges = unit.get("readonly_context_ranges")
+            if isinstance(ro_ranges, list) and ro_ranges:
+                return [(int(r["start_line"]), int(r["end_line"])) for r in ro_ranges if r.get("path") == fpath]
+            return []
+
+        def _unit_covers_fn(
+            unit: dict[str, Any],
+            fpath: str,
+            start_ln: int,
+            end_ln: int,
+            min_req: int = 8,
+            *,
+            readonly_only: bool = False,
+        ) -> bool:
             req = min(min_req, max(1, end_ln - start_ln + 1))
-            for lo, hi in _unit_ranges_for_file(unit, fpath):
+            segs = _unit_readonly_ranges_for_file(unit, fpath) if readonly_only else _unit_ranges_for_file(unit, fpath)
+            for lo, hi in segs:
                 if min(hi, end_ln) - max(lo, start_ln) + 1 >= req:
                     return True
             return False
+
+        def _unit_covers_endpoint(unit: dict[str, Any], ep_info: dict[str, Any], min_req: int = 8) -> bool:
+            is_ext = bool(ep_info.get("readonly_external")) or (ep_info["file"] not in self.manifest_set)
+            return _unit_covers_fn(
+                unit,
+                ep_info["file"],
+                int(ep_info["start_line"]),
+                int(ep_info["end_line"]),
+                min_req=min_req,
+                readonly_only=is_ext,
+            )
 
         def _unit_covers_any_line(unit: dict[str, Any], fpath: str, line_nos: list[int]) -> bool:
             if not line_nos:
@@ -1638,22 +1703,42 @@ class HostCartographer:
                 and _unit_covers_fn(unit, h2["file"], h2["start_line"], h2["end_line"], min_req=8)
             )
 
+        def _unit_witnesses_ro_callee(unit: dict[str, Any], ep: dict[str, Any], rc: dict[str, Any]) -> bool:
+            return (
+                _unit_covers_fn(unit, ep["file"], ep["start_line"], ep["end_line"], min_req=6)
+                and _unit_covers_any_line(unit, ep["file"], list(rc.get("entry_callsite_lines") or []))
+                and _unit_covers_fn(unit, rc["file"], int(rc["start_line"]), int(rc["end_line"]), min_req=8, readonly_only=True)
+            )
+
         vert_total = len(self.vertical_chains)
         vert_codeliv = 0
+        vert_primary_codeliv = 0
+        vert_ro_codeliv = 0
         vert_full_witness = 0
         for vc in self.vertical_chains:
             ep = vc["entry"]
             h1_cross = [t for t in vc["hop1_forwarders"] if t["file"] != ep["file"]]
             h2_cross = [t for t in vc["hop2_backends"] if t["file"] != ep["file"]]
-            if any(
+            ro_ext = list(vc.get("readonly_external_callees") or [])
+            prim_hit = any(
                 any(_unit_witnesses_h1(u, ep, h1) for h1 in h1_cross)
                 or any(_unit_witnesses_h2(u, ep, h2) for h2 in h2_cross)
                 for u in shards_or_units
-            ):
+            )
+            ro_hit = bool(ro_ext) and any(
+                any(_unit_witnesses_ro_callee(u, ep, rc) for rc in ro_ext)
+                for u in shards_or_units
+            )
+            if prim_hit:
+                vert_primary_codeliv += 1
+            if ro_hit:
+                vert_ro_codeliv += 1
+            if prim_hit or ro_hit:
                 vert_codeliv += 1
-            if (h1_cross or h2_cross) and any(
+            if (h1_cross or h2_cross or ro_ext) and any(
                 all(_unit_witnesses_h1(u, ep, h1) for h1 in h1_cross)
                 and all(_unit_witnesses_h2(u, ep, h2) for h2 in h2_cross)
+                and all(_unit_witnesses_ro_callee(u, ep, rc) for rc in ro_ext)
                 for u in shards_or_units
             ):
                 vert_full_witness += 1
@@ -1675,18 +1760,26 @@ class HostCartographer:
 
         lc_cross = [lp for lp in self.lifecycle_pairs if lp["cross_file"]]
         lc_codeliv = 0
+        lc_primary_codeliv = 0
+        lc_ro_codeliv = 0
         for lp in lc_cross:
             a, r = lp["acquire"], lp["release"]
+            has_ro_end = bool(lp.get("readonly_counterpart")) or bool(a.get("readonly_external")) or bool(r.get("readonly_external"))
             if any(
-                _unit_covers_fn(u, a["file"], a["start_line"], a["end_line"])
-                and _unit_covers_fn(u, r["file"], r["start_line"], r["end_line"])
+                _unit_covers_endpoint(u, a) and _unit_covers_endpoint(u, r)
                 for u in shards_or_units
             ):
                 lc_codeliv += 1
+                if has_ro_end:
+                    lc_ro_codeliv += 1
+                else:
+                    lc_primary_codeliv += 1
 
         return {
             "vertical_chains_total": vert_total,
             "vertical_chains_codelivered": vert_codeliv,
+            "vertical_primary_chains_codelivered": vert_primary_codeliv,
+            "vertical_readonly_external_codelivered": vert_ro_codeliv,
             "vertical_codelivery_rate": round(vert_codeliv / max(1, vert_total), 4) if vert_total else None,
             "vertical_full_witness_codelivered": vert_full_witness,
             "vertical_full_witness_rate": round(vert_full_witness / max(1, vert_total), 4) if vert_total else None,
@@ -1697,6 +1790,8 @@ class HostCartographer:
             "peer_full_witness_rate": round(peer_full_witness / max(1, len(peer_cross)), 4) if peer_cross else None,
             "cross_file_lifecycle_total": len(lc_cross),
             "cross_file_lifecycle_codelivered": lc_codeliv,
+            "cross_file_lifecycle_primary_codelivered": lc_primary_codeliv,
+            "cross_file_lifecycle_readonly_codelivered": lc_ro_codeliv,
             "lifecycle_codelivery_rate": round(lc_codeliv / max(1, len(lc_cross)), 4) if lc_cross else None,
         }
 

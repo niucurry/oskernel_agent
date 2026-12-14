@@ -50,11 +50,89 @@ from .schema import VALID_VERDICTS
 from .slicer import check_slice_span, render_slice_bundle
 
 
+def _strip_comments_preserving_lines(text: str, *, nested_block_comments: bool) -> list[str]:
+    """Strip C/Rust comments deterministically while preserving 1-based line positions (supports nested Rust `/* /* */ */`)."""
+    out: list[str] = []
+    n = len(text)
+    i = 0
+    block_depth = 0
+    in_line_comment = False
+    in_str = False
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if in_line_comment:
+            if ch == "\n":
+                in_line_comment = False
+                out.append("\n")
+            i += 1
+            continue
+        if block_depth > 0:
+            if nested_block_comments and ch == "/" and nxt == "*":
+                block_depth += 1
+                i += 2
+                continue
+            if ch == "*" and nxt == "/":
+                block_depth -= 1
+                i += 2
+                continue
+            if ch == "\n":
+                out.append("\n")
+            i += 1
+            continue
+        if in_str:
+            if ch == "\\" and i + 1 < n:
+                if nxt == "\n":
+                    out.append("\n")
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+                out.append('"')
+                i += 1
+                continue
+            if ch == "\n":
+                out.append("\n")
+            i += 1
+            continue
+        # Normal code state
+        if ch == "/" and nxt == "/":
+            in_line_comment = True
+            i += 2
+            continue
+        if ch == "/" and nxt == "*":
+            block_depth = 1
+            i += 2
+            continue
+        if ch == '"':
+            in_str = True
+            out.append('"')
+            i += 1
+            continue
+        if ch == "'":
+            # Handle C/Rust character literals ('a', '\n', '\x7f', '\u{...}') without confusing Rust lifetimes ('a).
+            j = i + 1
+            if j < n and text[j] == "\\":
+                j += 2
+                while j < n and text[j] not in ("'", "\n") and (j - i) <= 12:
+                    j += 1
+            elif j < n and text[j] not in ("'", "\n"):
+                j += 1
+            if j < n and text[j] == "'":
+                out.append("''")
+                i = j + 1
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out).splitlines()
+
+
 def _span_has_executable_code_line(repo: Path, sp: dict[str, Any]) -> bool:
     """Verify deterministically that a verified span contains >=1 non-comment, non-blank source line (U6)."""
     rel = str(sp.get("path") or "")
     lo = int(sp.get("start_line") or 0)
     hi = int(sp.get("end_line") or 0)
+    is_rust = rel.endswith(".rs")
     full_text = ""
     if rel and lo >= 1 and hi >= lo:
         fpath = (repo / rel).resolve()
@@ -65,30 +143,17 @@ def _span_has_executable_code_line(repo: Path, sp: dict[str, Any]) -> bool:
         except (OSError, ValueError):
             full_text = ""
     if full_text:
-        no_block = re.sub(
-            r"/\*.*?\*/",
-            lambda m: "\n" * m.group(0).count("\n"),
-            full_text,
-            flags=re.S,
-        )
-        all_lines = no_block.splitlines()
+        all_lines = _strip_comments_preserving_lines(full_text, nested_block_comments=is_rust)
         target_lines = all_lines[max(0, lo - 1) : min(len(all_lines), hi)]
     else:
         quote = str(sp.get("quote") or "")
-        no_block = re.sub(
-            r"/\*.*?\*/",
-            lambda m: "\n" * m.group(0).count("\n"),
-            quote,
-            flags=re.S,
-        )
-        target_lines = no_block.splitlines()
+        target_lines = _strip_comments_preserving_lines(quote, nested_block_comments=True)
 
     for raw_ln in target_lines:
-        no_str = re.sub(r'"(?:\\.|[^"\\])*"', '""', raw_ln)
-        no_line_comment = re.sub(r"//.*$", "", no_str).strip()
-        if not no_line_comment or no_line_comment in ("/*", "*/", "*"):
+        cleaned = raw_ln.strip()
+        if not cleaned or cleaned in ("/*", "*/", "*"):
             continue
-        if not full_text and re.match(r"^\*(?:\s|$|\*)", no_line_comment):
+        if not full_text and re.match(r"^\*(?:\s|$|\*)", cleaned):
             continue
         return True
     return False
@@ -485,6 +550,7 @@ def aggregate_msprt_votes(
     expected_k: int | None = None,
     min_refute_votes: int = 1,
     single_pass_prior: float = 0.45,
+    enable_class_calibration: bool = True,
 ) -> dict[str, Any]:
     """Three-Hypothesis Prior-Weighted Sequential Likelihood-Ratio Decision Rule.
 
@@ -721,7 +787,10 @@ def aggregate_msprt_votes(
             "vs_null": round(thresh_vs_null, 4),
         },
         "reason": rep["reason"],
-        "calibrated_class": _aggregate_calibrated_class(matching) if eff_verdict == "supported" else "",
+        "raw_calibrated_class": _aggregate_calibrated_class(matching) if eff_verdict == "supported" else "",
+        "calibrated_class": (
+            _aggregate_calibrated_class(matching) if (enable_class_calibration and eff_verdict == "supported") else ""
+        ),
         "min_refute_votes": max(1, int(min_refute_votes)),
         "verified_spans": merged_ev,
         "verified_counterevidence_spans": merged_ce,
@@ -739,6 +808,7 @@ def msprt_should_stop(
     scheduled_k: int = 3,
     min_refute_votes: int = 1,
     single_pass_prior: float = 0.45,
+    enable_class_calibration: bool = True,
 ) -> tuple[bool, dict[str, Any]]:
     """Online stopping predicate for MSPRT: returns `(should_stop_now, msprt_state)`."""
     state = aggregate_msprt_votes(
@@ -751,6 +821,7 @@ def msprt_should_stop(
         expected_k=scheduled_k,
         min_refute_votes=min_refute_votes,
         single_pass_prior=single_pass_prior,
+        enable_class_calibration=enable_class_calibration,
     )
     return bool(state["stop_hypothesis"] != "none"), state
 
@@ -765,6 +836,7 @@ def aggregate_self_consistency_votes(
     beta_fn: float = 0.10,
     min_refute_votes: int = 1,
     single_pass_prior: float = 0.45,
+    enable_class_calibration: bool = True,
 ) -> dict[str, Any]:
     """Aggregate K grounded votes into a final calibrated decision.
 
@@ -793,6 +865,7 @@ def aggregate_self_consistency_votes(
             expected_k=expected_k,
             min_refute_votes=min_refute_votes,
             single_pass_prior=single_pass_prior,
+            enable_class_calibration=enable_class_calibration,
         )
     completed_k = len(votes)
     scheduled_k = max(int(expected_k), completed_k) if expected_k is not None else completed_k
@@ -940,7 +1013,10 @@ def aggregate_self_consistency_votes(
         "execution_incomplete": execution_incomplete,
         "unanimous": unanimous,
         "reason": rep["reason"],
-        "calibrated_class": _aggregate_calibrated_class(matching) if eff_verdict == "supported" else "",
+        "raw_calibrated_class": _aggregate_calibrated_class(matching) if eff_verdict == "supported" else "",
+        "calibrated_class": (
+            _aggregate_calibrated_class(matching) if (enable_class_calibration and eff_verdict == "supported") else ""
+        ),
         "verified_spans": merged_ev,
         "verified_counterevidence_spans": merged_ce,
     }
@@ -1372,6 +1448,7 @@ def run_stage2_adjudication(
             beta_fn=msprt_beta_fn,
             min_refute_votes=msprt_min_refute_votes,
             single_pass_prior=msprt_single_pass_prior,
+            enable_class_calibration=bool(stage2_comment_gate_and_calibration),
         )
         counts_v = Counter(v.get("verdict") for v in vlist)
         maj_need = (k_votes // 2) + 1
@@ -1402,24 +1479,35 @@ def run_stage2_adjudication(
                 "verified_counterevidence_spans": [],
             }
 
+        cal_enabled_flag = bool(stage2_comment_gate_and_calibration)
         agg_all = {
-            "k1_first": aggregate_self_consistency_votes(vlist, policy="k1_first", expected_k=k_votes),
+            "k1_first": aggregate_self_consistency_votes(
+                vlist, policy="k1_first", expected_k=k_votes, enable_class_calibration=cal_enabled_flag
+            ),
             "majority": (
-                aggregate_self_consistency_votes(vlist, policy="majority", expected_k=k_votes)
+                aggregate_self_consistency_votes(
+                    vlist, policy="majority", expected_k=k_votes, enable_class_calibration=cal_enabled_flag
+                )
                 if (maj_settled or not is_early_k2)
                 else _unavailable_comparator("majority")
             ),
             "strict_consensus": (
-                aggregate_self_consistency_votes(vlist, policy="strict_consensus", expected_k=k_votes)
+                aggregate_self_consistency_votes(
+                    vlist, policy="strict_consensus", expected_k=k_votes, enable_class_calibration=cal_enabled_flag
+                )
                 if (strict_settled or not is_early_k2)
                 else _unavailable_comparator("strict_consensus")
             ),
             "adaptive_k2_early_stop": (
-                aggregate_self_consistency_votes(vlist, policy="adaptive_k2_early_stop", expected_k=k_votes)
+                aggregate_self_consistency_votes(
+                    vlist, policy="adaptive_k2_early_stop", expected_k=k_votes, enable_class_calibration=cal_enabled_flag
+                )
                 if (len(vlist) >= min(2, k_votes) or not is_early_k2)
                 else _unavailable_comparator("adaptive_k2_early_stop")
             ),
-            "selective_k2": aggregate_self_consistency_votes(vlist, policy="selective_k2", expected_k=k_votes),
+            "selective_k2": aggregate_self_consistency_votes(
+                vlist, policy="selective_k2", expected_k=k_votes, enable_class_calibration=cal_enabled_flag
+            ),
             "msprt": aggregate_msprt_votes(
                 vlist,
                 alpha_fp=msprt_alpha_fp,
@@ -1428,6 +1516,7 @@ def run_stage2_adjudication(
                 expected_k=k_votes,
                 min_refute_votes=msprt_min_refute_votes,
                 single_pass_prior=msprt_single_pass_prior,
+                enable_class_calibration=cal_enabled_flag,
             ),
         }
         exec_inc = (len(vlist) < k_votes) and (not is_early_k2)
@@ -1453,7 +1542,8 @@ def run_stage2_adjudication(
             "vote_counts": agg_primary["vote_counts"],
             "unanimous": agg_primary["unanimous"],
             "reason": agg_primary["reason"],
-            "calibrated_class": agg_primary.get("calibrated_class", ""),
+            "raw_calibrated_class": agg_primary.get("raw_calibrated_class", ""),
+            "calibrated_class": agg_primary.get("calibrated_class", "") if cal_enabled_flag else "",
             "verified_spans": agg_primary["verified_spans"],
             "verified_counterevidence_spans": agg_primary["verified_counterevidence_spans"],
             "policy_aggregations": agg_all,
@@ -1473,6 +1563,7 @@ def run_stage2_adjudication(
         "batch_size": batch_size,
         "temperature": temperature,
         "include_guides": include_guides,
+        "stage2_comment_gate_and_calibration": bool(stage2_comment_gate_and_calibration),
         "legacy_finding_mode": legacy_finding_mode,
         "aggregation_policy": aggregation_policy,
         "early_stop_k2": early_stop_k2,

@@ -306,7 +306,8 @@ def _resolve_c_macros_and_consts(
             dm = def_rx.match(line)
             if dm and dm.group(1) in tok_set:
                 end = idx
-                while end < len(flines) and flines[end - 1].rstrip().endswith("\\") and end - idx < 200:
+                # Inclusive 200-line bound (`end - idx + 1 <= 200`).
+                while end < len(flines) and flines[end - 1].rstrip().endswith("\\") and end - idx < 199:
                     end += 1
                 defined_at.setdefault(dm.group(1), []).append((rel, idx, end))
             nm = notdef_rx.search(line)
@@ -458,6 +459,10 @@ def build_reserved_quota_slices(
         symbol: str,
         score: float = 0.0,
         truncated: bool = False,
+        preserve_disjoint: bool = False,
+        window_part: str | None = None,
+        requested_span: str | None = None,
+        dual_group_id: str | None = None,
     ) -> None:
         flines, _ = get_file(rel)
         if not flines:
@@ -472,6 +477,10 @@ def build_reserved_quota_slices(
             "symbol": symbol,
             "score": float(score),
             "truncated": truncated,
+            "preserve_disjoint": bool(preserve_disjoint),
+            "window_part": window_part,
+            "requested_span": requested_span,
+            "dual_group_id": dual_group_id,
         })
 
     # 1. Enclosing function(s) overlapping target location (always guaranteed).
@@ -649,10 +658,17 @@ def build_reserved_quota_slices(
                 tail_len = 26  # 40% of 65
                 h_hi = c_lo + head_len - 1
                 t_lo = max(h_hi + 1, c_hi - tail_len + 1)
-                add_req("callees", cfn["path"], c_lo, h_hi, role="callee", symbol=f"{sym_lbl}:head", score=sc, truncated=True)
-                add_req("callees", cfn["path"], t_lo, c_hi, role="callee", symbol=f"{sym_lbl}:tail", score=sc - 0.1, truncated=True)
-                truncation_notes.append(
-                    f"Callee {sym_lbl} ({cfn['path']}:{c_lo}-{c_hi}) sliced via dual-window Head 60% ({c_lo}-{h_hi}) + Effect-Tail 40% ({t_lo}-{c_hi})."
+                req_span = f"{cfn['path']}:{c_lo}-{c_hi}"
+                d_gid = f"callee:{cfn['path']}:{c_lo}-{c_hi}:{sym_lbl}"
+                add_req(
+                    "callees", cfn["path"], c_lo, h_hi,
+                    role="callee", symbol=f"{sym_lbl}:head", score=sc, truncated=True,
+                    preserve_disjoint=True, window_part="head_60pct", requested_span=req_span, dual_group_id=d_gid,
+                )
+                add_req(
+                    "callees", cfn["path"], t_lo, c_hi,
+                    role="callee", symbol=f"{sym_lbl}:tail", score=sc - 0.1, truncated=True,
+                    preserve_disjoint=True, window_part="tail_40pct", requested_span=req_span, dual_group_id=d_gid,
                 )
             else:
                 add_req("callees", cfn["path"], c_lo, c_lo + 64, role="callee", symbol=sym_lbl, score=sc, truncated=True)
@@ -919,7 +935,8 @@ def build_reserved_quota_slices(
                 f"due to per-item line cap ({max_lines_per_item})."
             )
 
-    # Coalesce adjacent/overlapping selected ranges per file cleanly.
+    # Coalesce adjacent/overlapping selected ranges per file cleanly while strictly
+    # preserving deliberate disjoint dual-window boundaries (`preserve_disjoint`, G2-02).
     by_file: dict[str, list[dict[str, Any]]] = {}
     for req in selected:
         by_file.setdefault(req["path"], []).append(req)
@@ -928,6 +945,7 @@ def build_reserved_quota_slices(
     ordered_paths = [target_rel] + sorted(p for p in by_file if p != target_rel)
     total_lines = 0
     total_bytes = 0
+    dual_groups_selected: dict[str, dict[str, Any]] = {}
     for rel in ordered_paths:
         reqs = sorted(by_file.get(rel) or [], key=lambda r: (r["start_line"], r["end_line"]))
         if not reqs:
@@ -935,7 +953,15 @@ def build_reserved_quota_slices(
         flines, fsha = get_file(rel)
         merged_groups: list[dict[str, Any]] = []
         for req in reqs:
-            if merged_groups and req["start_line"] <= merged_groups[-1]["end_line"] + 3:
+            has_disjoint = bool(req.get("preserve_disjoint") or (merged_groups and merged_groups[-1].get("preserve_disjoint")))
+            can_merge = False
+            if merged_groups:
+                if has_disjoint:
+                    # Never bridge omitted middle lines across a deliberate dual-window boundary!
+                    can_merge = req["start_line"] <= merged_groups[-1]["end_line"]
+                else:
+                    can_merge = req["start_line"] <= merged_groups[-1]["end_line"] + 3
+            if can_merge:
                 grp = merged_groups[-1]
                 grp["end_line"] = max(grp["end_line"], req["end_line"])
                 if req["role"] not in grp["roles"]:
@@ -943,6 +969,7 @@ def build_reserved_quota_slices(
                 if req["symbol"] not in grp["symbols"]:
                     grp["symbols"].append(req["symbol"])
                 grp["truncated"] = grp["truncated"] or req["truncated"]
+                grp["preserve_disjoint"] = grp["preserve_disjoint"] or bool(req.get("preserve_disjoint"))
             else:
                 merged_groups.append({
                     "start_line": req["start_line"],
@@ -950,6 +977,10 @@ def build_reserved_quota_slices(
                     "roles": [req["role"]],
                     "symbols": [req["symbol"]],
                     "truncated": req["truncated"],
+                    "preserve_disjoint": bool(req.get("preserve_disjoint")),
+                    "window_part": req.get("window_part"),
+                    "requested_span": req.get("requested_span"),
+                    "dual_group_id": req.get("dual_group_id"),
                 })
         for grp in merged_groups:
             lo_g, hi_g = grp["start_line"], grp["end_line"]
@@ -957,7 +988,7 @@ def build_reserved_quota_slices(
             snippet_bytes = snippet.encode("utf-8")
             total_lines += hi_g - lo_g + 1
             total_bytes += len(snippet_bytes)
-            final_slices.append({
+            sl_ent: dict[str, Any] = {
                 "path": rel,
                 "file_sha256": fsha,
                 "start_line": lo_g,
@@ -968,7 +999,34 @@ def build_reserved_quota_slices(
                 "line_count": hi_g - lo_g + 1,
                 "byte_count": len(snippet_bytes),
                 "slice_sha256": _sha256_bytes(snippet_bytes),
-            })
+            }
+            if grp.get("window_part"):
+                sl_ent["window_part"] = grp["window_part"]
+            if grp.get("requested_span"):
+                sl_ent["requested_span"] = grp["requested_span"]
+            final_slices.append(sl_ent)
+            dgid = grp.get("dual_group_id")
+            if dgid and grp.get("window_part") in ("head_60pct", "tail_40pct"):
+                dg = dual_groups_selected.setdefault(dgid, {"path": rel, "requested_span": grp.get("requested_span")})
+                dg[grp["window_part"]] = (lo_g, hi_g)
+
+    dual_window_truncations: list[dict[str, Any]] = []
+    for dgid, dg in sorted(dual_groups_selected.items()):
+        if "head_60pct" in dg and "tail_40pct" in dg:
+            h_lo, h_hi = dg["head_60pct"]
+            t_lo, t_hi = dg["tail_40pct"]
+            if t_lo > h_hi:
+                rel_d = dg["path"]
+                dual_window_truncations.append({
+                    "path": rel_d,
+                    "requested_span": dg["requested_span"],
+                    "head_span": f"{rel_d}:{h_lo}-{h_hi}",
+                    "tail_span": f"{rel_d}:{t_lo}-{t_hi}",
+                    "omitted_middle_span": f"{rel_d}:{h_hi + 1}-{t_lo - 1}",
+                })
+                truncation_notes.append(
+                    f"Callee ({dg['requested_span']}) sliced via disjoint dual-window Head 60% ({h_lo}-{h_hi}) + Effect-Tail 40% ({t_lo}-{t_hi}); middle {h_hi + 1}-{t_lo - 1} omitted."
+                )
 
     return {
         "slicer_version": "reserved_quota_v2",
@@ -979,6 +1037,7 @@ def build_reserved_quota_slices(
         "total_supplied_lines": total_lines,
         "total_supplied_bytes": total_bytes,
         "slices": final_slices,
+        "dual_window_truncations": dual_window_truncations,
         "missing_or_external_symbols": missing_or_external,
         "context_truncation_notes": truncation_notes,
     }

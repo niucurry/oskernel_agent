@@ -60,14 +60,38 @@ CLAUDE_BIN = Path("/home/niu/.cache/oskernel_pilot_env/npm/node_modules/.bin/cla
 CARGO_BIN = Path.home() / ".cargo" / "bin" / "cargo"
 
 SRC_DIR = AGENT_DIR / "src"
-if str(SRC_DIR) not in sys.path:
-    sys.path.insert(0, str(SRC_DIR))
 EXP_DIR = Path(__file__).resolve().parent
-if str(EXP_DIR) not in sys.path:
-    sys.path.insert(0, str(EXP_DIR))
 
-from oskernel_agent.audit.pipeline import AuditPipelineConfig, semantic_pipeline_config_diff
-import run_paper_benchmark_v42 as legacy_v42
+_HOST_IMPORTS_CACHE: dict[str, Any] = {}
+
+
+def _get_host_pipeline_symbols() -> tuple[Any, Any]:
+    """Lazily import v5.0 `AuditPipelineConfig` and `semantic_pipeline_config_diff` for host-process orchestration only.
+
+    NEVER called inside `internal_worker` subprocesses so `v42_full` can bind `sys.path[0]` strictly
+    to the frozen read-only v4.2 worktree before any `oskernel_agent` module is imported (G3-01).
+    """
+    if "AuditPipelineConfig" not in _HOST_IMPORTS_CACHE:
+        if str(SRC_DIR) not in sys.path:
+            sys.path.insert(0, str(SRC_DIR))
+        from oskernel_agent.audit.pipeline import AuditPipelineConfig, semantic_pipeline_config_diff
+
+        _HOST_IMPORTS_CACHE["AuditPipelineConfig"] = AuditPipelineConfig
+        _HOST_IMPORTS_CACHE["semantic_pipeline_config_diff"] = semantic_pipeline_config_diff
+    return _HOST_IMPORTS_CACHE["AuditPipelineConfig"], _HOST_IMPORTS_CACHE["semantic_pipeline_config_diff"]
+
+
+def _get_legacy_v42() -> Any:
+    """Lazily import historical `run_paper_benchmark_v42` helper utilities for host-process orchestration only."""
+    if "legacy_v42" not in _HOST_IMPORTS_CACHE:
+        if str(SRC_DIR) not in sys.path:
+            sys.path.insert(0, str(SRC_DIR))
+        if str(EXP_DIR) not in sys.path:
+            sys.path.insert(0, str(EXP_DIR))
+        import run_paper_benchmark_v42 as legacy_v42_mod
+
+        _HOST_IMPORTS_CACHE["legacy_v42"] = legacy_v42_mod
+    return _HOST_IMPORTS_CACHE["legacy_v42"]
 
 # Conservative upper-bound Bailian RMB tariffs (RMB per 1M tokens, strictly >= pay-as-you-go rates).
 BAILIAN_CONSERVATIVE_RMB_PER_M: dict[str, dict[str, float]] = {
@@ -107,8 +131,29 @@ CANONICAL_CELL_STATUSES: frozenset[str] = frozenset({
     "compile_unavailable",
 })
 
-REPOAUDIT_STATUS = dict(legacy_v42.REPOAUDIT_STATUS)
-SKIP_DIR_NAMES = legacy_v42.SKIP_DIR_NAMES
+REPOAUDIT_STATUS = {
+    "status": "environment_incompatible_py314_treesitter_pin",
+    "reason": (
+        "PurCL/RepoAudit pins `tree-sitter>=0.20.0,<0.22.0` in requirements.txt and calls removed "
+        "`Language.build_library` in lib/build.py:54, plus requires `torch` and `transformers`. "
+        "Host environment has Python 3.14.10 only; legacy tree-sitter<0.22 has no cp314 wheel."
+    ),
+}
+SKIP_DIR_NAMES = frozenset({
+    ".git",
+    ".github",
+    "target",
+    "build",
+    "tests",
+    "examples",
+    "doc",
+    "docs",
+    "regression-tests",
+    "tools",
+    "History.txt",
+    "CHANGELOG.md",
+    "user",
+})
 
 ALL_DYNAMIC_ARMS: tuple[str, ...] = (
     "v50_full",
@@ -395,8 +440,149 @@ class GlobalRmbLedger:
             )
 
 
-_parse_openai_usage_from_body = legacy_v42._parse_openai_usage_from_body
-_parse_anthropic_usage_from_body = legacy_v42._parse_anthropic_usage_from_body
+def _strict_nonneg_int(val: Any) -> int | None:
+    if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+        return None
+    return int(val)
+
+
+def _parse_openai_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[str, int] | None:
+    """Strictly validate complete OpenAI usage (prompt + completion non-negative ints; terminal marker on SSE, G3-02)."""
+    try:
+        text = resp_bytes.decode("utf-8", errors="replace").strip()
+        if not text:
+            return None
+        if is_sse:
+            saw_terminal = False
+            last_usage: dict[str, Any] | None = None
+            for raw_ln in text.splitlines():
+                ln = raw_ln.strip()
+                if not ln.startswith("data:"):
+                    continue
+                payload_s = ln[5:].strip()
+                if payload_s == "[DONE]":
+                    saw_terminal = True
+                    continue
+                try:
+                    chunk = json.loads(payload_s)
+                except ValueError:
+                    continue
+                if not isinstance(chunk, dict):
+                    continue
+                for ch in (chunk.get("choices") or []):
+                    if isinstance(ch, dict) and ch.get("finish_reason") is not None:
+                        saw_terminal = True
+                if isinstance(chunk.get("usage"), dict):
+                    last_usage = chunk["usage"]
+            if not saw_terminal or last_usage is None:
+                return None
+            u = last_usage
+        else:
+            obj = json.loads(text)
+            if not isinstance(obj, dict) or not isinstance(obj.get("usage"), dict):
+                return None
+            u = obj["usage"]
+
+        prompt_tok = _strict_nonneg_int(u.get("prompt_tokens"))
+        comp_tok = _strict_nonneg_int(u.get("completion_tokens"))
+        if prompt_tok is None or comp_tok is None:
+            return None
+        details = u.get("prompt_tokens_details")
+        if details is None:
+            cached_tok = 0
+        elif isinstance(details, dict):
+            raw_cached = details.get("cached_tokens", 0)
+            cached_tok_opt = _strict_nonneg_int(0 if raw_cached is None else raw_cached)
+            if cached_tok_opt is None:
+                return None
+            cached_tok = cached_tok_opt
+        else:
+            return None
+        if cached_tok > prompt_tok:
+            return None
+        return {
+            "uncached_in": prompt_tok - cached_tok,
+            "cached_in": cached_tok,
+            "out": comp_tok,
+        }
+    except Exception:
+        return None
+
+
+def _parse_anthropic_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[str, int] | None:
+    """Strictly validate complete Anthropic usage (start+delta+stop required on SSE, both in+out ints, G3-02)."""
+    try:
+        text = resp_bytes.decode("utf-8", errors="replace").strip()
+        if not text:
+            return None
+        if is_sse:
+            saw_start = False
+            saw_delta_out = False
+            saw_stop = False
+            in_tok: int | None = None
+            cached_tok = 0
+            out_tok: int | None = None
+            for raw_ln in text.splitlines():
+                ln = raw_ln.strip()
+                if ln == "event: message_stop":
+                    saw_stop = True
+                    continue
+                if not ln.startswith("data:"):
+                    continue
+                payload_s = ln[5:].strip()
+                try:
+                    ev = json.loads(payload_s)
+                except ValueError:
+                    continue
+                if not isinstance(ev, dict):
+                    continue
+                ev_type = str(ev.get("type") or "")
+                if ev_type == "message_stop":
+                    saw_stop = True
+                elif ev_type == "message_start":
+                    msg = ev.get("message")
+                    u = msg.get("usage") if isinstance(msg, dict) else None
+                    if not isinstance(u, dict):
+                        return None
+                    base_in = _strict_nonneg_int(u.get("input_tokens"))
+                    cc_in = _strict_nonneg_int(u.get("cache_creation_input_tokens", 0) or 0)
+                    cr_in = _strict_nonneg_int(u.get("cache_read_input_tokens", 0) or 0)
+                    if base_in is None or cc_in is None or cr_in is None:
+                        return None
+                    in_tok = base_in + cc_in
+                    cached_tok = cr_in
+                    saw_start = True
+                elif ev_type == "message_delta":
+                    u = ev.get("usage")
+                    if isinstance(u, dict):
+                        ot = _strict_nonneg_int(u.get("output_tokens"))
+                        if ot is None:
+                            return None
+                        out_tok = ot
+                        saw_delta_out = True
+            if not (saw_start and saw_delta_out and saw_stop and in_tok is not None and out_tok is not None):
+                return None
+            return {"uncached_in": in_tok, "cached_in": cached_tok, "out": out_tok}
+
+        obj = json.loads(text)
+        if not isinstance(obj, dict) or obj.get("type") == "error":
+            return None
+        u = obj.get("usage")
+        if not isinstance(u, dict):
+            return None
+        base_in = _strict_nonneg_int(u.get("input_tokens"))
+        out_tok = _strict_nonneg_int(u.get("output_tokens"))
+        cc_in = _strict_nonneg_int(u.get("cache_creation_input_tokens", 0) or 0)
+        cr_in = _strict_nonneg_int(u.get("cache_read_input_tokens", 0) or 0)
+        if base_in is None or out_tok is None or cc_in is None or cr_in is None:
+            return None
+        return {"uncached_in": base_in + cc_in, "cached_in": cr_in, "out": out_tok}
+    except Exception:
+        return None
+
+
+_parse_openai_usage_from_body = _parse_openai_usage_strict_v5
+_parse_anthropic_usage_from_body = _parse_anthropic_usage_strict_v5
 
 
 class BailianRmbMeteringProxy:
@@ -448,8 +634,10 @@ class BailianRmbMeteringProxy:
         self.refusal_codes: list[str] = []
         self.provider_billing_402_count = 0
         self.unresolved_usage_retained_count = 0
+        self.force_settled_undrained_count = 0
         self.settlement_overrun_rmb = 0.0
         self.inflight_reserved_rmb = 0.0
+        self._inflight_map: dict[int, dict[str, Any]] = {}
         self.cell_spent_rmb = 0.0
         self.uncached_in_tokens = 0
         self.cached_in_tokens = 0
@@ -651,6 +839,11 @@ class BailianRmbMeteringProxy:
                             proxy.global_ledger.inflight_reserved_rmb = round(
                                 proxy.global_ledger.inflight_reserved_rmb + worst_case_rmb, 6
                             )
+                            proxy._inflight_map[seq] = {
+                                "worst_in": worst_case_in_tok,
+                                "max_out": eff_max_out,
+                                "worst_rmb": worst_case_rmb,
+                            }
 
                 _append_jsonl(
                     proxy.requests_log,
@@ -769,29 +962,50 @@ class BailianRmbMeteringProxy:
                         err_msg = f"{type(exc).__name__}: {exc}"
                         self._send_json(502, {"type": "error", "error": {"type": "upstream_error", "message": err_msg}})
                 finally:
-                    is_sse = "text/event-stream" in resp_ctype.lower() or bool(payload.get("stream"))
-                    parsed_usage = (
-                        _parse_anthropic_usage_from_body(resp_bytes, is_sse)
-                        if is_anthropic
-                        else _parse_openai_usage_from_body(resp_bytes, is_sse)
-                    )
                     usage_unresolved_retained = False
-                    if parsed_usage is not None:
-                        settled_usage = parsed_usage
-                        settled_rmb = _rmb_cost_for_tokens(
-                            proxy.model,
-                            settled_usage["uncached_in"],
-                            settled_usage["cached_in"],
-                            settled_usage["out"],
+                    parsed_usage: dict[str, int] | None = None
+                    matched_tools: list[str] = []
+                    try:
+                        is_sse = "text/event-stream" in resp_ctype.lower() or bool(payload.get("stream"))
+                        parsed_usage = (
+                            _parse_anthropic_usage_strict_v5(resp_bytes, is_sse)
+                            if is_anthropic
+                            else _parse_openai_usage_strict_v5(resp_bytes, is_sse)
                         )
-                    elif status in (400, 401, 402, 403, 404, 422):
-                        # Upstream pre-execution HTTP 4xx rejection (0 completion tokens generated)
-                        settled_usage = {"uncached_in": 0, "cached_in": 0, "out": 0}
-                        settled_rmb = 0.0
-                    else:
-                        # U7 Mandatory Conservative Accounting:
-                        # Any forwarded request lacking authoritative provider usage (HTTP 200 without usage,
-                        # truncated stream, upstream 5xx/429, or socket timeout) retains 100% of worst_case_rmb!
+                        resp_txt_preview = resp_bytes.decode("utf-8", errors="replace")
+                        matched_tools = [
+                            m.group(1) for m in re.finditer(r'"name"\s*:\s*"([A-Za-z0-9_\-]+)"', resp_txt_preview)
+                        ]
+                    except Exception:
+                        parsed_usage = None
+                        matched_tools = []
+
+                    try:
+                        if parsed_usage is not None:
+                            settled_usage = parsed_usage
+                            settled_rmb = _rmb_cost_for_tokens(
+                                proxy.model,
+                                settled_usage["uncached_in"],
+                                settled_usage["cached_in"],
+                                settled_usage["out"],
+                            )
+                        elif status in (400, 401, 403, 404, 422):
+                            # Deterministic pre-execution client/auth/route rejection (HTTP 402 is NOT exempted, G3-02).
+                            settled_usage = {"uncached_in": 0, "cached_in": 0, "out": 0}
+                            settled_rmb = 0.0
+                        else:
+                            # U7 / G3-02 Mandatory Conservative Accounting:
+                            # Any forwarded request lacking complete, valid provider usage (HTTP 200 partial/missing/malformed
+                            # usage, incomplete SSE stream, HTTP 402 without authoritative usage, 5xx/429, or timeout)
+                            # retains 100% of `worst_case_rmb`!
+                            usage_unresolved_retained = True
+                            settled_usage = {
+                                "uncached_in": worst_case_in_tok,
+                                "cached_in": 0,
+                                "out": eff_max_out,
+                            }
+                            settled_rmb = worst_case_rmb
+                    except Exception:
                         usage_unresolved_retained = True
                         settled_usage = {
                             "uncached_in": worst_case_in_tok,
@@ -801,42 +1015,56 @@ class BailianRmbMeteringProxy:
                         settled_rmb = worst_case_rmb
 
                     overrun_rmb = max(0.0, settled_rmb - worst_case_rmb)
-                    resp_txt_preview = resp_bytes.decode("utf-8", errors="replace")
-                    matched_tools = [
-                        m.group(1) for m in re.finditer(r'"name"\s*:\s*"([A-Za-z0-9_\-]+)"', resp_txt_preview)
-                    ]
 
+                    # Fixed lock order everywhere: global_ledger._lock -> proxy._lock (G3-03).
                     with proxy.global_ledger._lock:
                         with proxy._lock:
-                            proxy.inflight_reserved_rmb = max(
-                                0.0, round(proxy.inflight_reserved_rmb - worst_case_rmb, 6)
-                            )
-                            proxy.global_ledger.inflight_reserved_rmb = max(
-                                0.0, round(proxy.global_ledger.inflight_reserved_rmb - worst_case_rmb, 6)
-                            )
+                            inflight_entry = proxy._inflight_map.pop(seq, None)
                             if status == 402:
                                 proxy.provider_billing_402_count += 1
-                            if usage_unresolved_retained:
-                                proxy.unresolved_usage_retained_count += 1
-                            if overrun_rmb > 0.0:
-                                proxy.settlement_overrun_rmb = round(proxy.settlement_overrun_rmb + overrun_rmb, 6)
                             for tn in matched_tools:
                                 if tn in proxy.observed_tool_names:
                                     proxy.invoked_tool_names.append(tn)
 
-                            proxy.uncached_in_tokens += int(settled_usage["uncached_in"])
-                            proxy.cached_in_tokens += int(settled_usage["cached_in"])
-                            proxy.out_tokens += int(settled_usage["out"])
-                            proxy.cell_spent_rmb = round(proxy.cell_spent_rmb + settled_rmb, 6)
-                            if settled_rmb > 0.0 or status == 200 or usage_unresolved_retained:
+                            if inflight_entry is not None:
+                                proxy.inflight_reserved_rmb = max(
+                                    0.0, round(proxy.inflight_reserved_rmb - worst_case_rmb, 6)
+                                )
+                                proxy.global_ledger.inflight_reserved_rmb = max(
+                                    0.0, round(proxy.global_ledger.inflight_reserved_rmb - worst_case_rmb, 6)
+                                )
+                                if usage_unresolved_retained:
+                                    proxy.unresolved_usage_retained_count += 1
+                                if overrun_rmb > 0.0:
+                                    proxy.settlement_overrun_rmb = round(proxy.settlement_overrun_rmb + overrun_rmb, 6)
+
+                                proxy.uncached_in_tokens += int(settled_usage["uncached_in"])
+                                proxy.cached_in_tokens += int(settled_usage["cached_in"])
+                                proxy.out_tokens += int(settled_usage["out"])
+                                proxy.cell_spent_rmb = round(proxy.cell_spent_rmb + settled_rmb, 6)
+                                if settled_rmb > 0.0 or status == 200 or usage_unresolved_retained:
+                                    proxy.global_ledger._record_spend_unlocked(
+                                        proxy.cell_id,
+                                        proxy.model,
+                                        int(settled_usage["uncached_in"]),
+                                        int(settled_usage["cached_in"]),
+                                        int(settled_usage["out"]),
+                                        settled_rmb,
+                                        usage_unresolved=usage_unresolved_retained,
+                                        settlement_overrun_rmb=overrun_rmb,
+                                    )
+                            elif overrun_rmb > 0.0:
+                                # Already force-settled at `worst_case_rmb` during close_and_drain; record only overrun delta!
+                                proxy.settlement_overrun_rmb = round(proxy.settlement_overrun_rmb + overrun_rmb, 6)
+                                proxy.cell_spent_rmb = round(proxy.cell_spent_rmb + overrun_rmb, 6)
                                 proxy.global_ledger._record_spend_unlocked(
                                     proxy.cell_id,
                                     proxy.model,
-                                    int(settled_usage["uncached_in"]),
-                                    int(settled_usage["cached_in"]),
-                                    int(settled_usage["out"]),
-                                    settled_rmb,
-                                    usage_unresolved=usage_unresolved_retained,
+                                    0,
+                                    0,
+                                    0,
+                                    overrun_rmb,
+                                    usage_unresolved=False,
                                     settlement_overrun_rmb=overrun_rmb,
                                 )
                             cell_cum = proxy.cell_spent_rmb
@@ -880,46 +1108,78 @@ class BailianRmbMeteringProxy:
             self._server.server_close()
         if self._thread is not None:
             self._thread.join(timeout=5.0)
-        deadline = time.monotonic() + max(0.5, drain_timeout_s)
+        deadline = time.monotonic() + max(0.05, float(drain_timeout_s))
         with self._handler_cv:
             while self._active_handlers > 0:
                 rem = deadline - time.monotonic()
                 if rem <= 0:
                     break
                 self._handler_cv.wait(timeout=rem)
+        # G3-03: Conservatively force-settle any remaining undrained in-flight liabilities under fixed lock order
+        # (`global_ledger._lock -> proxy._lock`) so `summary()` NEVER observes unsettled reservations!
+        with self.global_ledger._lock:
+            with self._lock:
+                for seq_k in list(self._inflight_map.keys()):
+                    info = self._inflight_map.pop(seq_k)
+                    w_rmb = float(info["worst_rmb"])
+                    w_in = int(info["worst_in"])
+                    w_out = int(info["max_out"])
+                    self.inflight_reserved_rmb = max(0.0, round(self.inflight_reserved_rmb - w_rmb, 6))
+                    self.global_ledger.inflight_reserved_rmb = max(
+                        0.0, round(self.global_ledger.inflight_reserved_rmb - w_rmb, 6)
+                    )
+                    self.unresolved_usage_retained_count += 1
+                    self.force_settled_undrained_count += 1
+                    self.uncached_in_tokens += w_in
+                    self.out_tokens += w_out
+                    self.cell_spent_rmb = round(self.cell_spent_rmb + w_rmb, 6)
+                    self.global_ledger._record_spend_unlocked(
+                        self.cell_id,
+                        self.model,
+                        w_in,
+                        0,
+                        w_out,
+                        w_rmb,
+                        usage_unresolved=True,
+                        settlement_overrun_rmb=0.0,
+                    )
 
     def __exit__(self, *args: Any) -> None:
         self.close_and_drain()
 
     def summary(self) -> dict[str, Any]:
-        with self._lock:
-            active = self._active_handlers
-            inflight = self.inflight_reserved_rmb
-            return {
-                "model": self.model,
-                "max_requests_cap": self.max_requests,
-                "cell_cap_rmb": self.cell_cap_rmb,
-                "max_output_tokens_cap": self.max_output_tokens_cap,
-                "forwarded_requests": self.forwarded_requests,
-                "refused_requests": self.refused_requests,
-                "refusal_codes": list(self.refusal_codes),
-                "refusal_reasons": list(self.refusal_reasons),
-                "provider_billing_402_count": self.provider_billing_402_count,
-                "unresolved_usage_retained_count": self.unresolved_usage_retained_count,
-                "settlement_overrun_rmb": round(self.settlement_overrun_rmb, 6),
-                "active_handlers_at_summary": active,
-                "inflight_reserved_rmb_at_summary": round(inflight, 6),
-                "uncached_in_tokens": self.uncached_in_tokens,
-                "cached_in_tokens": self.cached_in_tokens,
-                "total_in_tokens": self.uncached_in_tokens + self.cached_in_tokens,
-                "out_tokens": self.out_tokens,
-                "cell_rmb": round(self.cell_spent_rmb, 6),
-                "global_rmb_after": round(self.global_ledger.total_rmb(), 6),
-                "observed_tool_names": list(self.observed_tool_names),
-                "invoked_tool_counts": {
-                    k: self.invoked_tool_names.count(k) for k in sorted(set(self.invoked_tool_names))
-                },
-            }
+        # Fixed lock order: global_ledger._lock -> proxy._lock (matches admission & settlement, G3-03).
+        with self.global_ledger._lock:
+            with self._lock:
+                active = self._active_handlers
+                inflight = self.inflight_reserved_rmb
+                global_rmb_after = self.global_ledger._total_rmb_unlocked()
+                return {
+                    "model": self.model,
+                    "max_requests_cap": self.max_requests,
+                    "cell_cap_rmb": self.cell_cap_rmb,
+                    "max_output_tokens_cap": self.max_output_tokens_cap,
+                    "forwarded_requests": self.forwarded_requests,
+                    "refused_requests": self.refused_requests,
+                    "refusal_codes": list(self.refusal_codes),
+                    "refusal_reasons": list(self.refusal_reasons),
+                    "provider_billing_402_count": self.provider_billing_402_count,
+                    "unresolved_usage_retained_count": self.unresolved_usage_retained_count,
+                    "force_settled_undrained_count": self.force_settled_undrained_count,
+                    "settlement_overrun_rmb": round(self.settlement_overrun_rmb, 6),
+                    "active_handlers_at_summary": active,
+                    "inflight_reserved_rmb_at_summary": round(inflight, 6),
+                    "uncached_in_tokens": self.uncached_in_tokens,
+                    "cached_in_tokens": self.cached_in_tokens,
+                    "total_in_tokens": self.uncached_in_tokens + self.cached_in_tokens,
+                    "out_tokens": self.out_tokens,
+                    "cell_rmb": round(self.cell_spent_rmb, 6),
+                    "global_rmb_after": round(global_rmb_after, 6),
+                    "observed_tool_names": list(self.observed_tool_names),
+                    "invoked_tool_counts": {
+                        k: self.invoked_tool_names.count(k) for k in sorted(set(self.invoked_tool_names))
+                    },
+                }
 
 
 # ---------------------------------------------------------------------------
@@ -927,7 +1187,8 @@ class BailianRmbMeteringProxy:
 # ---------------------------------------------------------------------------
 
 
-def build_pipeline_config_for_arm(arm: str) -> AuditPipelineConfig:
+def build_pipeline_config_for_arm(arm: str) -> Any:
+    AuditPipelineConfig, _ = _get_host_pipeline_symbols()
     if arm == "v50_full":
         return AuditPipelineConfig.v5_default()
     if arm == "v42_full":
@@ -939,8 +1200,23 @@ def build_pipeline_config_for_arm(arm: str) -> AuditPipelineConfig:
     raise ValueError(f"Not an internal pipeline arm: {arm}")
 
 
-def get_arm_config(arm: str) -> dict[str, Any]:
-    """Return canonical v5.0 experimental arm dictionary + verifiable `arm_config_sha256`."""
+def is_confirmatory_phase(phase: str) -> bool:
+    return phase == "phase3_confirmatory" or phase.startswith("phase4_")
+
+
+def get_arm_config(
+    arm: str,
+    *,
+    max_requests: int = UNIFORM_MAX_REQUESTS,
+    timeout_s: int = UNIFORM_CELL_WALL_TIMEOUT_S,
+    cell_cap_rmb: float | None = None,
+    model: str | None = None,
+) -> dict[str, Any]:
+    """Return canonical v5.0 experimental arm dictionary + verifiable `arm_config_sha256`.
+
+    Any runtime override differing from the registered uniform envelope is hashed and labeled
+    separately under `effective_budget_override` (`is_canonical_envelope=False`, G3-05).
+    """
     if arm in INTERNAL_PIPELINE_ARMS:
         pcfg = build_pipeline_config_for_arm(arm)
         is_v42 = arm == "v42_full"
@@ -1055,8 +1331,25 @@ def get_arm_config(arm: str) -> dict[str, Any]:
     else:
         raise ValueError(f"Unknown arm: {arm}")
 
+    is_canonical = True
+    if arm in ALL_DYNAMIC_ARMS:
+        expected_cap = default_cell_cap_rmb_for_model(model) if model is not None else None
+        has_cap_override = (
+            cell_cap_rmb is not None
+            and expected_cap is not None
+            and abs(float(cell_cap_rmb) - float(expected_cap)) > 1e-6
+        )
+        if int(max_requests) != UNIFORM_MAX_REQUESTS or int(timeout_s) != UNIFORM_CELL_WALL_TIMEOUT_S or has_cap_override:
+            is_canonical = False
+            cfg["is_canonical_envelope"] = False
+            cfg["effective_budget_override"] = {
+                "max_requests": int(max_requests),
+                "cell_wall_timeout_s": int(timeout_s),
+                "cell_cap_rmb": float(cell_cap_rmb) if cell_cap_rmb is not None else expected_cap,
+            }
+
     sha = _canonical_json_sha256(cfg)
-    return {**cfg, "arm_config_sha256": sha}
+    return {**cfg, "is_canonical_envelope": is_canonical, "arm_config_sha256": sha}
 
 
 def verify_arm_treatment_orthogonality() -> dict[str, Any]:
@@ -1077,6 +1370,7 @@ def verify_arm_treatment_orthogonality() -> dict[str, Any]:
         if dc.get("disable_thinking") is not True:
             raise AssertionError(f"{dyn_arm} disable_thinking must be True")
 
+    _, semantic_pipeline_config_diff = _get_host_pipeline_symbols()
     c_full = build_pipeline_config_for_arm("v50_full")
     c_rq3a = build_pipeline_config_for_arm("v50_ablation_no_gapverify_reach")
     c_rq3b = build_pipeline_config_for_arm("v50_ablation_unsym_stage2")
@@ -1209,9 +1503,44 @@ def counterbalanced_arms_for_snapshot(arms: list[str], snapshot_index: int) -> l
 # ---------------------------------------------------------------------------
 
 
-def load_tier_registry(out_root: Path, tier: str) -> dict[str, Any]:
+def _verify_frozen_git_revision(expected_commit_sha: str) -> None:
+    """Verify the executing repository HEAD matches the frozen commit and `src/` + runner are clean (G3-04)."""
+    head_cp = subprocess.run(
+        ["git", "-C", str(AGENT_DIR), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    head_sha = head_cp.stdout.strip().lower()
+    if head_sha != expected_commit_sha.lower():
+        raise RuntimeError(
+            f"Frozen code revision mismatch: executing HEAD={head_sha} != freeze seal commit={expected_commit_sha}"
+        )
+    st_cp = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(AGENT_DIR),
+            "status",
+            "--porcelain",
+            "--",
+            "src/",
+            "experiments/s1_m1_stability_20261129/run_paper_benchmark_v50.py",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    if st_cp.stdout.strip():
+        raise RuntimeError(
+            f"Post-freeze working-tree modifications detected in frozen production code:\n{st_cp.stdout.strip()}"
+        )
+
+
+def load_tier_registry(out_root: Path, tier: str, *, verify_git_head: bool = True) -> dict[str, Any]:
     """Load snapshot specs, patches, and duplicate-prune rules for `dev20` or `fresh_holdout_v5`."""
     if tier == "dev20":
+        legacy_v42 = _get_legacy_v42()
         pub_path = HISTORICAL_DEV20_ROOT / "sealed_manifests" / "public_snapshots_manifest.json"
         expected_hashes: dict[str, dict[str, str]] = {}
         if pub_path.exists():
@@ -1235,39 +1564,91 @@ def load_tier_registry(out_root: Path, tier: str) -> dict[str, Any]:
         sealed_dir = out_root / "sealed_manifests"
         specs_path = sealed_dir / "fresh_holdout_v5_specs.json"
         master_path = sealed_dir / "fresh_holdout_v5_master_seal.json"
+        pub_path = sealed_dir / "public_snapshots_manifest.json"
         freeze_path = out_root / "v50_code_freeze_seal.json"
         if not freeze_path.exists():
             raise RuntimeError(
                 f"Temporal gate violation: v50_code_freeze_seal.json missing at {freeze_path}"
             )
-        if not specs_path.exists() or not master_path.exists():
+        if not specs_path.exists() or not master_path.exists() or not pub_path.exists():
             raise RuntimeError(
-                f"Fresh-Holdout-v5 manifests not yet sealed in {sealed_dir}; complete Phase 2 sealing after Phase 1 freeze."
+                f"Fresh-Holdout-v5 sealed manifests incomplete in {sealed_dir}; "
+                "require fresh_holdout_v5_specs.json, fresh_holdout_v5_master_seal.json, and public_snapshots_manifest.json."
             )
         freeze_sha = _sha256_file(freeze_path)
         freeze_doc = json.loads(freeze_path.read_text(encoding="utf-8"))
         master_doc = json.loads(master_path.read_text(encoding="utf-8"))
-        if master_doc.get("v50_code_freeze_seal_sha256") != freeze_sha:
+        if not isinstance(freeze_doc, dict) or not isinstance(master_doc, dict):
+            raise RuntimeError("Malformed freeze seal or master seal JSON (expected object).")
+
+        frozen_commit = str(freeze_doc.get("frozen_v50_commit_sha") or "").strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{40}", frozen_commit):
+            raise RuntimeError(
+                f"Invalid or missing frozen_v50_commit_sha in {freeze_path}: {frozen_commit!r}"
+            )
+        raw_freeze_epoch = freeze_doc.get("sealed_at_epoch_s")
+        if raw_freeze_epoch is None:
+            raw_freeze_epoch = freeze_doc.get("frozen_at_epoch")
+        if raw_freeze_epoch is None or float(raw_freeze_epoch) <= 1_700_000_000.0:
+            raise RuntimeError(
+                f"Invalid or missing freeze timestamp in {freeze_path}: {raw_freeze_epoch!r}"
+            )
+        freeze_epoch = float(raw_freeze_epoch)
+        if verify_git_head:
+            _verify_frozen_git_revision(frozen_commit)
+
+        embedded_freeze_sha = str(master_doc.get("v50_code_freeze_seal_sha256") or "").strip().lower()
+        if embedded_freeze_sha != freeze_sha:
             raise RuntimeError(
                 "Temporal provenance mismatch: fresh_holdout_v5_master_seal.json does not embed current v50_code_freeze_seal_sha256!"
             )
-        if float(master_doc.get("sealed_at_epoch") or 0.0) <= float(freeze_doc.get("frozen_at_epoch") or 0.0):
+        raw_master_epoch = master_doc.get("sealed_at_epoch_s")
+        if raw_master_epoch is None:
+            raw_master_epoch = master_doc.get("sealed_at_epoch")
+        if raw_master_epoch is None or float(raw_master_epoch) <= freeze_epoch:
             raise RuntimeError(
                 "Temporal ordering violation: fresh_holdout_v5_master_seal.json timestamp must be strictly after v50_code_freeze_seal.json!"
             )
-        raw_specs = json.loads(specs_path.read_text(encoding="utf-8"))
-        expected_specs_sha = (master_doc.get("manifest_files_sha256") or {}).get("fresh_holdout_v5_specs.json")
-        if expected_specs_sha and _sha256_file(specs_path) != expected_specs_sha:
+
+        manifest_shas = master_doc.get("manifest_files_sha256")
+        if not isinstance(manifest_shas, dict):
+            raise RuntimeError("Missing mandatory `manifest_files_sha256` dictionary in fresh_holdout_v5_master_seal.json!")
+        expected_specs_sha = str(manifest_shas.get("fresh_holdout_v5_specs.json") or "").strip().lower()
+        expected_pub_sha = str(manifest_shas.get("public_snapshots_manifest.json") or "").strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", expected_specs_sha):
+            raise RuntimeError("Missing or invalid mandatory SHA-256 for fresh_holdout_v5_specs.json in master seal!")
+        if not re.fullmatch(r"[0-9a-f]{64}", expected_pub_sha):
+            raise RuntimeError("Missing or invalid mandatory SHA-256 for public_snapshots_manifest.json in master seal!")
+        if _sha256_file(specs_path) != expected_specs_sha:
             raise RuntimeError("SHA-256 drift detected on fresh_holdout_v5_specs.json!")
-        pub_path = sealed_dir / "public_snapshots_manifest.json"
-        expected_hashes = {}
-        if pub_path.exists():
-            pub = json.loads(pub_path.read_text(encoding="utf-8"))
-            for sid, info in (pub.get("snapshots") or {}).items():
-                expected_hashes[sid] = dict(info["manifest_sha256"])
+        if _sha256_file(pub_path) != expected_pub_sha:
+            raise RuntimeError("SHA-256 drift detected on public_snapshots_manifest.json!")
+
+        raw_specs = json.loads(specs_path.read_text(encoding="utf-8"))
+        snaps_dict = raw_specs.get("snapshots") if isinstance(raw_specs, dict) else None
+        if not isinstance(snaps_dict, dict) or not snaps_dict:
+            raise RuntimeError("fresh_holdout_v5_specs.json contains no snapshots!")
+
+        pub = json.loads(pub_path.read_text(encoding="utf-8"))
+        pub_snaps = pub.get("snapshots") if isinstance(pub, dict) else None
+        if not isinstance(pub_snaps, dict):
+            raise RuntimeError("public_snapshots_manifest.json missing `snapshots` object!")
+        expected_hashes: dict[str, dict[str, str]] = {}
+        for sid, sp in snaps_dict.items():
+            pinfo = pub_snaps.get(sid)
+            if not isinstance(pinfo, dict) or not isinstance(pinfo.get("manifest_sha256"), dict):
+                raise RuntimeError(f"Missing sealed per-snapshot manifest_sha256 for {sid} in public_snapshots_manifest.json!")
+            m_map = {str(k): str(v).lower() for k, v in pinfo["manifest_sha256"].items()}
+            req_files = set(sp.get("manifest") or [])
+            if set(m_map.keys()) != req_files or not all(re.fullmatch(r"[0-9a-f]{64}", h) for h in m_map.values()):
+                raise RuntimeError(f"Incomplete or invalid per-file SHA-256 digests for snapshot {sid}!")
+            expected_hashes[sid] = m_map
+
         return {
             "tier": "fresh_holdout_v5",
-            "specs": dict(raw_specs["snapshots"]),
+            "frozen_v50_commit_sha": frozen_commit,
+            "v50_code_freeze_seal_sha256": freeze_sha,
+            "specs": dict(snaps_dict),
             "patches": dict(raw_specs.get("patches") or {}),
             "prune_paths": dict(raw_specs.get("prune_paths") or {}),
             "auto_prune_duplicate_basenames": True,
@@ -1362,6 +1743,7 @@ def isolated_snapshot_sandbox(
     )
     sandbox = iso_parent / spec["sandbox_name"]
     try:
+        legacy_v42 = _get_legacy_v42()
         legacy_v42._copy_kernel_clean(src_kernel, sandbox)
         mat_meta = _apply_patches_and_prune_sandbox(
             snapshot_id,
@@ -1382,6 +1764,10 @@ def isolated_snapshot_sandbox(
 
         pre_hashes = legacy_v42._hash_manifest_files(sandbox, spec["manifest"])
         expected_sha = (registry.get("expected_manifest_sha256") or {}).get(snapshot_id)
+        if registry.get("tier") == "fresh_holdout_v5" and expected_sha is None:
+            raise RuntimeError(
+                f"Missing mandatory sealed manifest_sha256 for confirmatory snapshot {snapshot_id}!"
+            )
         if expected_sha is not None and pre_hashes != expected_sha:
             raise RuntimeError(
                 f"Pre-run manifest SHA-256 mismatch for {snapshot_id}: got {pre_hashes} != expected {expected_sha}"
@@ -1566,14 +1952,139 @@ def _stage2_corroboration_priority_key(c: dict[str, Any]) -> tuple[int, int, int
     return (src_rank, conf_rank, -views, -hits, str(c.get("candidate_id") or ""))
 
 
+def _summarize_stage2_outcomes_v5(
+    *,
+    s2: dict[str, Any],
+    eligible_candidates: int,
+    s1_aborted: bool,
+    manifest: list[str],
+    enable_class_calibration: bool = True,
+) -> dict[str, Any]:
+    """Standalone Stage-2 summary propagating classes strictly by stable `item_id` and gating reclassification (G3-01, G4-01)."""
+    s2_items_out = list(s2.get("items") or [])
+    manifest_set = set(manifest)
+
+    adjudicated_candidates = sum(
+        1 for it in s2_items_out if not bool(it.get("execution_incomplete"))
+    )
+    deferred_candidates = max(0, eligible_candidates - adjudicated_candidates)
+
+    findings: list[dict[str, Any]] = []
+    needs_review: list[dict[str, Any]] = []
+    refuted_count = 0
+    msprt_needs_human_review_count = 0
+    incomplete_items_count = 0
+
+    for idx_i, it in enumerate(s2_items_out, start=1):
+        dec = str(it.get("decision") or it.get("final_decision") or "")
+        exec_inc = bool(it.get("execution_incomplete"))
+        if exec_inc:
+            incomplete_items_count += 1
+        cand = it.get("candidate") or {}
+        iid = str(it.get("item_id") or cand.get("candidate_id") or f"cand-{idx_i:03d}")
+        loc = str(cand.get("location") or "")
+        f_path = loc.split(":", 1)[0] if ":" in loc else loc
+        sl_n = el_n = 0
+        m = re.search(r":(\d+)(?:-(\d+))?$", loc)
+        if m:
+            sl_n = int(m.group(1))
+            el_n = int(m.group(2) or sl_n)
+
+        orig_tax = str(cand.get("taxonomy_class") or "").upper()
+        orig_cat = str(cand.get("subtype") or orig_tax or "defect")
+        raw_cal = str(it.get("raw_calibrated_class") or it.get("calibrated_class") or "").upper()
+        eff_cal = str(it.get("calibrated_class") or "").upper() if enable_class_calibration else ""
+        if enable_class_calibration and orig_tax in {"S1", "S2", "S3"} and eff_cal in {"S1", "S2", "S3"}:
+            delivered_tax = eff_cal
+            delivered_cat = eff_cal
+        else:
+            delivered_tax = orig_tax
+            delivered_cat = orig_cat
+            eff_cal = ""
+
+        row = {
+            "item_id": iid,
+            "file": f_path,
+            "in_manifest": f_path in manifest_set,
+            "start_line": sl_n,
+            "end_line": max(sl_n, el_n),
+            "severity": "high" if delivered_tax == "S1" else "medium",
+            "category": delivered_cat,
+            "title": str(cand.get("title") or "").strip(),
+            "description": str(cand.get("description") or "").strip(),
+            "fix_suggestion": "",
+            "v4_taxonomy": delivered_tax,
+            "original_taxonomy": orig_tax,
+            "calibrated_class": eff_cal,
+            "raw_calibrated_class": raw_cal,
+            "v4_posterior": it.get("posterior_p_valid") if it.get("posterior_p_valid") is not None else it.get("msprt_posterior"),
+            "v4_effective_k": it.get("effective_k"),
+        }
+        if dec == "confirmed":
+            findings.append(row)
+        elif dec == "needs_human_review":
+            needs_review.append({
+                **row,
+                "execution_incomplete": exec_inc,
+                "triage_source": "stage2_runtime_incomplete" if exec_inc else "msprt_h0_abstain",
+            })
+            if not exec_inc:
+                msprt_needs_human_review_count += 1
+        else:
+            refuted_count += 1
+
+    missing_items = max(0, eligible_candidates - len(s2_items_out)) if not s1_aborted else 0
+    stage2_runtime_error_count = incomplete_items_count + missing_items
+    stage2_failed_vote_batches_count = sum(
+        1
+        for b in (s2.get("batch_logs") or [])
+        if str(b.get("status") or "") not in ("ok", "early_stopped_k2", "early_stopped_msprt")
+    )
+    return {
+        "adjudicated_candidates": adjudicated_candidates,
+        "deferred_candidates": deferred_candidates,
+        "stage2_confirmed_count": len(findings),
+        "stage2_needs_review_count": len(needs_review),
+        "msprt_needs_human_review_count": msprt_needs_human_review_count,
+        "stage2_runtime_error_count": stage2_runtime_error_count,
+        "stage2_failed_vote_batches_count": stage2_failed_vote_batches_count,
+        "stage2_refuted_count": refuted_count,
+        "findings": findings,
+        "needs_human_review": needs_review,
+    }
+
+
 def _execute_internal_pipeline_worker(job_path: Path) -> int:
     """Isolated child process executing `(FrozenRepoIndex + Stage-0 + Stage-1 + Stage-1.5 + Stage-2)`.
 
-    Imports `oskernel_agent` strictly from the caller-configured `PYTHONPATH` (either `<AGENT_DIR>/src`
-    for `v50_*` or `<READONLY_V42_WORKTREE>/src` for `v42_full`) and records `oskernel_agent.__file__`.
+    Selects `expected_src_root` (`<AGENT_DIR>/src` for `v50_*` or `<READONLY_V42_WORKTREE>/src` for `v42_full`)
+    BEFORE importing any `oskernel_agent` module, NEVER importing `run_paper_benchmark_v42` (G3-01).
     """
     job = json.loads(job_path.read_text(encoding="utf-8"))
     expected_src_root = Path(job["expected_src_root"]).resolve()
+    candidate_src_root = SRC_DIR.resolve()
+
+    cleaned_path: list[str] = []
+    for p in sys.path:
+        try:
+            rp = Path(p).resolve()
+        except OSError:
+            cleaned_path.append(p)
+            continue
+        if rp == candidate_src_root and expected_src_root != candidate_src_root:
+            continue
+        if rp == expected_src_root:
+            continue
+        cleaned_path.append(p)
+    sys.path[:] = [str(expected_src_root)] + cleaned_path
+
+    if "oskernel_agent" in sys.modules:
+        loaded_mod = sys.modules["oskernel_agent"]
+        loaded_path = Path(getattr(loaded_mod, "__file__", "")).resolve()
+        if not loaded_path.is_relative_to(expected_src_root):
+            raise RuntimeError(
+                f"Module provenance breach: oskernel_agent preloaded from {loaded_path}, expected inside {expected_src_root}"
+            )
 
     import oskernel_agent
     from oskernel_agent.audit.adjudicator import run_stage2_adjudication
@@ -1789,27 +2300,14 @@ def _execute_internal_pipeline_worker(job_path: Path) -> int:
         "dual_window_truncations_count": dual_window_count,
     }
     completed_shards = int(s1.get("shards_completed") or 0)
-    s2_summary = legacy_v42.summarize_stage2_outcomes(
+    cal_reclass_enabled = bool(is_v5_codebase and getattr(cfg, "stage2_comment_gate_and_calibration", False))
+    s2_summary = _summarize_stage2_outcomes_v5(
         s2=s2,
         eligible_candidates=eligible_candidates,
         s1_aborted=s1_aborted,
         manifest=manifest,
+        enable_class_calibration=cal_reclass_enabled,
     )
-    # Propagate calibrated_class onto confirmed findings if Stage-2 calibrated a defect class
-    cal_by_loc: dict[tuple[str, int], str] = {}
-    for it in s2.get("items") or []:
-        cc = str(it.get("calibrated_class") or "").upper()
-        cand = it.get("candidate") or {}
-        loc = str(cand.get("location") or "")
-        if cc in {"S1", "S2", "S3"} and ":" in loc:
-            f_p = loc.split(":", 1)[0]
-            m_ln = re.search(r":(\d+)", loc)
-            if m_ln:
-                cal_by_loc[(f_p, int(m_ln.group(1)))] = cc
-    for f_row in s2_summary["findings"]:
-        cc = cal_by_loc.get((f_row["file"], int(f_row["start_line"])), "")
-        if cc:
-            f_row["calibrated_class"] = cc
 
     worker_out = {
         "resolved_oskernel_agent_file": str(mod_file),
@@ -1868,8 +2366,18 @@ def run_arm_internal_pipeline(
     timeout_s: int = UNIFORM_CELL_WALL_TIMEOUT_S,
     v42_worktree_dir: Path = DEFAULT_V42_WORKTREE_DIR,
     arm_order_index: int = 0,
+    manifest_sha256: dict[str, str] | None = None,
+    openai_upstream: str | None = None,
+    anthropic_upstream: str | None = None,
 ) -> dict[str, Any]:
-    arm_cfg_meta = get_arm_config(arm)
+    legacy_v42 = _get_legacy_v42()
+    arm_cfg_meta = get_arm_config(
+        arm,
+        max_requests=max_requests,
+        timeout_s=timeout_s,
+        cell_cap_rmb=cell_cap_rmb,
+        model=model,
+    )
     cell_id = f"{snapshot_id}__{model}__{arm}"
     cell_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1905,6 +2413,8 @@ def run_arm_internal_pipeline(
             max_output_tokens_cap=UNIFORM_MAX_OUTPUT_TOKENS,
             timeout_s=PROXY_UPSTREAM_SOCKET_TIMEOUT_S,
             disable_thinking=True,
+            openai_upstream=openai_upstream,
+            anthropic_upstream=anthropic_upstream,
         )
         with proxy:
             _write_json(
@@ -1971,6 +2481,15 @@ def run_arm_internal_pipeline(
         "arm": arm,
         "arm_execution_order_index": arm_order_index,
         "arm_config_sha256": arm_cfg_meta["arm_config_sha256"],
+        "is_canonical_envelope": bool(arm_cfg_meta.get("is_canonical_envelope", True)),
+        "effective_envelope": {
+            "max_requests": int(max_requests),
+            "timeout_s": int(timeout_s),
+            "cell_cap_rmb": float(cell_cap_rmb),
+            "max_output_tokens_cap": UNIFORM_MAX_OUTPUT_TOKENS,
+            "disable_thinking": True,
+        },
+        "manifest_sha256": dict(manifest_sha256) if manifest_sha256 is not None else None,
         "resolved_oskernel_agent_file": wp.get("resolved_oskernel_agent_file", ""),
         "status": status,
         "returncode": rc,
@@ -2070,9 +2589,17 @@ def run_arm_opencode(
     max_requests: int = UNIFORM_MAX_REQUESTS,
     timeout_s: int = UNIFORM_CELL_WALL_TIMEOUT_S,
     arm_order_index: int = 0,
+    manifest_sha256: dict[str, str] | None = None,
 ) -> dict[str, Any]:
+    legacy_v42 = _get_legacy_v42()
     arm_name = "opencode_mcp_nav8" if with_mcp_nav else "opencode_native"
-    arm_cfg_meta = get_arm_config(arm_name)
+    arm_cfg_meta = get_arm_config(
+        arm_name,
+        max_requests=max_requests,
+        timeout_s=timeout_s,
+        cell_cap_rmb=cell_cap_rmb,
+        model=model,
+    )
     cell_id = f"{snapshot_id}__{model}__{arm_name}"
     manifest = list(spec["manifest"])
     sys_prompt, user_prompt = _build_external_prompts_for_spec(spec, sandbox, with_mcp_nav=with_mcp_nav)
@@ -2223,6 +2750,15 @@ def run_arm_opencode(
         "arm": arm_name,
         "arm_execution_order_index": arm_order_index,
         "arm_config_sha256": arm_cfg_meta["arm_config_sha256"],
+        "is_canonical_envelope": bool(arm_cfg_meta.get("is_canonical_envelope", True)),
+        "effective_envelope": {
+            "max_requests": int(max_requests),
+            "timeout_s": int(timeout_s),
+            "cell_cap_rmb": float(cell_cap_rmb),
+            "max_output_tokens_cap": UNIFORM_MAX_OUTPUT_TOKENS,
+            "disable_thinking": True,
+        },
+        "manifest_sha256": dict(manifest_sha256) if manifest_sha256 is not None else None,
         "status": status,
         "returncode": rc,
         "timed_out": timed_out,
@@ -2258,9 +2794,17 @@ def run_arm_claudecode(
     max_requests: int = UNIFORM_MAX_REQUESTS,
     timeout_s: int = UNIFORM_CELL_WALL_TIMEOUT_S,
     arm_order_index: int = 0,
+    manifest_sha256: dict[str, str] | None = None,
 ) -> dict[str, Any]:
+    legacy_v42 = _get_legacy_v42()
     arm_name = "claudecode_native"
-    arm_cfg_meta = get_arm_config(arm_name)
+    arm_cfg_meta = get_arm_config(
+        arm_name,
+        max_requests=max_requests,
+        timeout_s=timeout_s,
+        cell_cap_rmb=cell_cap_rmb,
+        model=model,
+    )
     cell_id = f"{snapshot_id}__{model}__{arm_name}"
     manifest = list(spec["manifest"])
     sys_prompt, user_prompt = _build_external_prompts_for_spec(spec, sandbox, with_mcp_nav=False)
@@ -2370,6 +2914,15 @@ def run_arm_claudecode(
         "arm": arm_name,
         "arm_execution_order_index": arm_order_index,
         "arm_config_sha256": arm_cfg_meta["arm_config_sha256"],
+        "is_canonical_envelope": bool(arm_cfg_meta.get("is_canonical_envelope", True)),
+        "effective_envelope": {
+            "max_requests": int(max_requests),
+            "timeout_s": int(timeout_s),
+            "cell_cap_rmb": float(cell_cap_rmb),
+            "max_output_tokens_cap": UNIFORM_MAX_OUTPUT_TOKENS,
+            "disable_thinking": True,
+        },
+        "manifest_sha256": dict(manifest_sha256) if manifest_sha256 is not None else None,
         "status": status,
         "returncode": rc,
         "timed_out": timed_out,
@@ -2404,6 +2957,7 @@ def run_static_baselines_for_tier(
     snapshot_filter: list[str] | None = None,
 ) -> dict[str, Any]:
     """Run GCC 16 `-fanalyzer` (no `-fsyntax-only`!) & Cargo Clippy across target snapshots (`¥0.00`)."""
+    legacy_v42 = _get_legacy_v42()
     registry = load_tier_registry(out_root, tier)
     static_dir = out_root / "static_zero_cost"
     static_dir.mkdir(parents=True, exist_ok=True)
@@ -2567,9 +3121,10 @@ def build_blind_packet_v50(
     include_static: bool = False,
     snapshot_ids: set[str] | None = None,
     model_filter: set[str] | None = None,
+    verify_git_head: bool = True,
 ) -> dict[str, Any]:
     """Pool findings, strip all arm/model/schema fingerprints, shuffle with fixed seed, isolate `0600` unblind key."""
-    registry = load_tier_registry(out_root, tier)
+    registry = load_tier_registry(out_root, tier, verify_git_head=verify_git_head)
     specs = registry["specs"]
     blind_dir = out_root / "blind_audit" / phase_tag
     vault_dir = out_root / "blind_audit_vault" / phase_tag
@@ -2706,6 +3261,60 @@ def build_blind_packet_v50(
     }
 
 
+_DEV20_CLEAN_CONTROL_AND_POSTFIX_IDS: frozenset[str] = frozenset({
+    "C1_c_alpha",
+    "C2_rust_beta",
+    "B0_alpha",
+    "B1_beta",
+    "B2_beta",
+    "B3_alpha",
+    "B4_alpha",
+})
+
+
+def _is_clean_control_snapshot(snapshot_id: str, spec: dict[str, Any]) -> bool:
+    """Return True strictly for eligible clean-control (Track C clean) or post-fix (Track B post-fix) snapshots (G3-06)."""
+    if spec.get("is_clean_control") is True:
+        return True
+    if spec.get("is_clean_control") is False:
+        return False
+    role = str(spec.get("pair_role") or spec.get("control_role") or "").strip().lower()
+    if role in {"clean", "clean_control", "post_fix", "postfix"}:
+        return True
+    if role in {"seeded", "pre_fix", "prefix", "open_ended", "natural"}:
+        return False
+    return snapshot_id in _DEV20_CLEAN_CONTROL_AND_POSTFIX_IDS
+
+
+def build_prespecified_cell_schedule(
+    phase_tag: str,
+    specs: dict[str, Any],
+    models: list[str],
+    *,
+    requested_arms: list[str] | None = None,
+    requested_snapshots: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Construct the exact prespecified Intention-to-Treat schedule independent of observed result files (G3-06)."""
+    sids = list(requested_snapshots) if requested_snapshots else default_snapshots_for_phase(phase_tag, specs)
+    schedule: list[dict[str, Any]] = []
+    for model in models:
+        for sid in sids:
+            if sid not in specs:
+                continue
+            sp = specs[sid]
+            arms = default_arms_for_snapshot(phase_tag, sp, requested_arms)
+            for arm in arms:
+                schedule.append({
+                    "cell_id": f"{sid}__{model}__{arm}",
+                    "snapshot_id": sid,
+                    "track_code": sp["track_code"],
+                    "model": model,
+                    "arm": arm,
+                    "is_clean_control": _is_clean_control_snapshot(sid, sp),
+                })
+    return schedule
+
+
 def seal_and_unblind_verdicts_v50(
     out_root: Path,
     *,
@@ -2714,9 +3323,13 @@ def seal_and_unblind_verdicts_v50(
     verdicts_path: Path,
     codex_review_path: Path | None = None,
     cells_subdir: str = "cells",
+    scheduled_models: list[str] | None = None,
+    requested_arms: list[str] | None = None,
+    requested_snapshots: list[str] | None = None,
+    verify_git_head: bool = True,
 ) -> dict[str, Any]:
-    """Verify Codex 6.3 `BLIND_VERDICTS_VERIFIED` sign-off (when supplied), seal SHA-256, and compute ITT & completed metrics."""
-    registry = load_tier_registry(out_root, tier)
+    """Verify Codex 6.3 `BLIND_VERDICTS_VERIFIED` sign-off (when supplied), seal SHA-256, and compute prespecified ITT metrics (G3-06)."""
+    registry = load_tier_registry(out_root, tier, verify_git_head=verify_git_head)
     specs = registry["specs"]
     blind_dir = out_root / "blind_audit" / phase_tag
     vault_dir = out_root / "blind_audit_vault" / phase_tag
@@ -2770,8 +3383,9 @@ def seal_and_unblind_verdicts_v50(
     }
     _write_json(blind_dir / "adjudication_seal.json", seal)
 
-    # Load all executed cells so 0-finding cells AND non-completed cells are accounted under Intention-to-Treat!
-    per_cell: dict[str, dict[str, Any]] = {}
+    # First read observed result files to discover models if `scheduled_models` wasn't passed explicitly.
+    observed_files: dict[str, dict[str, Any]] = {}
+    observed_models: list[str] = []
     cells_dir = out_root / cells_subdir
     if cells_dir.exists():
         for res_path in sorted(cells_dir.glob("*/cell_result.json")):
@@ -2780,35 +3394,84 @@ def seal_and_unblind_verdicts_v50(
             if sid not in specs:
                 continue
             cid = str(d["cell_id"])
-            per_cell[cid] = {
-                "cell_id": cid,
-                "snapshot_id": sid,
-                "track_code": specs[sid]["track_code"],
-                "model": str(d["model"]),
-                "arm": str(d["arm"]),
-                "status": str(d.get("status") or "unknown"),
-                "execution_wall_time_s": float(d.get("execution_wall_time_s") or d.get("wall_time_s") or 0.0),
-                "cell_rmb": float((d.get("proxy") or {}).get("cell_rmb") or 0.0),
-                "forwarded_requests": int((d.get("proxy") or {}).get("forwarded_requests") or 0),
-                "tp": 0,
-                "fp": 0,
-                "unique_tp_root_causes": set(),
-                "matched_seed_ids": set(),
-                "matched_track_b_targets": set(),
-                "items": [],
-            }
+            observed_files[cid] = d
+            m_name = str(d["model"])
+            if m_name and m_name not in observed_models:
+                observed_models.append(m_name)
+    for meta in unblind_key.values():
+        m_name = str(meta.get("model") or "")
+        if m_name and m_name != "static" and m_name not in observed_models:
+            observed_models.append(m_name)
+
+    eff_models = list(scheduled_models) if scheduled_models else (observed_models or ["deepseek-v4.1-flash"])
+    schedule = build_prespecified_cell_schedule(
+        phase_tag,
+        specs,
+        eff_models,
+        requested_arms=requested_arms,
+        requested_snapshots=requested_snapshots,
+    )
+
+    # Pre-populate ALL prespecified scheduled cells independently of observed result files (true ITT denominator, G3-06)!
+    per_cell: dict[str, dict[str, Any]] = {}
+    for row_s in schedule:
+        cid = row_s["cell_id"]
+        per_cell[cid] = {
+            "cell_id": cid,
+            "snapshot_id": row_s["snapshot_id"],
+            "track_code": row_s["track_code"],
+            "model": row_s["model"],
+            "arm": row_s["arm"],
+            "is_clean_control": bool(row_s["is_clean_control"]),
+            "observed_result_file": False,
+            "status": "not_started",
+            "execution_wall_time_s": 0.0,
+            "cell_rmb": 0.0,
+            "forwarded_requests": 0,
+            "tp": 0,
+            "fp": 0,
+            "unique_tp_root_causes": set(),
+            "matched_seed_ids": set(),
+            "matched_track_b_targets": set(),
+            "items": [],
+        }
+
+    for cid, d in sorted(observed_files.items()):
+        sid = str(d["snapshot_id"])
+        per_cell[cid] = {
+            "cell_id": cid,
+            "snapshot_id": sid,
+            "track_code": specs[sid]["track_code"],
+            "model": str(d["model"]),
+            "arm": str(d["arm"]),
+            "is_clean_control": _is_clean_control_snapshot(sid, specs[sid]),
+            "observed_result_file": True,
+            "status": str(d.get("status") or "unknown"),
+            "execution_wall_time_s": float(d.get("execution_wall_time_s") or d.get("wall_time_s") or 0.0),
+            "cell_rmb": float((d.get("proxy") or {}).get("cell_rmb") or 0.0),
+            "forwarded_requests": int((d.get("proxy") or {}).get("forwarded_requests") or 0),
+            "tp": 0,
+            "fp": 0,
+            "unique_tp_root_causes": set(),
+            "matched_seed_ids": set(),
+            "matched_track_b_targets": set(),
+            "items": [],
+        }
 
     for bid, meta in unblind_key.items():
         v = by_bid[bid]
         cid = meta["cell_id"]
+        sid = meta["snapshot_id"]
         c = per_cell.setdefault(
             cid,
             {
                 "cell_id": cid,
-                "snapshot_id": meta["snapshot_id"],
+                "snapshot_id": sid,
                 "track_code": meta["track_code"],
                 "model": meta["model"],
                 "arm": meta["arm"],
+                "is_clean_control": _is_clean_control_snapshot(sid, specs.get(sid, {})),
+                "observed_result_file": True,
                 "status": meta.get("cell_status", "completed"),
                 "execution_wall_time_s": 0.0,
                 "cell_rmb": 0.0,
@@ -2843,11 +3506,15 @@ def seal_and_unblind_verdicts_v50(
             {
                 "arm": c["arm"],
                 "model": c["model"],
+                "scheduled_cells_total": 0,
                 "scheduled_cells_observed": 0,
+                "unstarted_or_missing_cells": 0,
                 "completed_cells": 0,
                 "status_breakdown": {},
                 "cells_with_findings": 0,
+                "eligible_clean_control_cells": 0,
                 "clean_zero_fp_completed_cells": 0,
+                "all_completed_zero_fp_cells": 0,
                 "tp": 0,
                 "fp": 0,
                 "per_cell_unique_tp_sum": 0,
@@ -2860,13 +3527,21 @@ def seal_and_unblind_verdicts_v50(
             },
         )
         st = c["status"]
-        agg["scheduled_cells_observed"] += 1
+        agg["scheduled_cells_total"] += 1
+        if c.get("observed_result_file"):
+            agg["scheduled_cells_observed"] += 1
+        else:
+            agg["unstarted_or_missing_cells"] += 1
         agg["status_breakdown"][st] = agg["status_breakdown"].get(st, 0) + 1
+        if c.get("is_clean_control"):
+            agg["eligible_clean_control_cells"] += 1
         if st == "completed":
             agg["completed_cells"] += 1
-            # Non-completed cells NEVER earn 0-FP clean success!
             if c["fp"] == 0:
-                agg["clean_zero_fp_completed_cells"] += 1
+                agg["all_completed_zero_fp_cells"] += 1
+                # Restrict clean-control 0-FP success strictly to eligible clean-control / post-fix snapshots (G3-06)!
+                if c.get("is_clean_control"):
+                    agg["clean_zero_fp_completed_cells"] += 1
         if (c["tp"] + c["fp"]) > 0:
             agg["cells_with_findings"] += 1
         agg["tp"] += c["tp"]
@@ -2899,11 +3574,15 @@ def seal_and_unblind_verdicts_v50(
         out_agg[key] = {
             "arm": agg["arm"],
             "model": agg["model"],
+            "scheduled_cells_total": agg["scheduled_cells_total"],
             "scheduled_cells_observed": agg["scheduled_cells_observed"],
+            "unstarted_or_missing_cells": agg["unstarted_or_missing_cells"],
             "completed_cells": agg["completed_cells"],
             "status_breakdown": agg["status_breakdown"],
             "cells_with_findings": agg["cells_with_findings"],
+            "eligible_clean_control_cells": agg["eligible_clean_control_cells"],
             "clean_zero_fp_completed_cells": agg["clean_zero_fp_completed_cells"],
+            "all_completed_zero_fp_cells": agg["all_completed_zero_fp_cells"],
             "tp": agg["tp"],
             "fp": agg["fp"],
             "precision_num": agg["tp"],
@@ -2923,6 +3602,7 @@ def seal_and_unblind_verdicts_v50(
 
     scored = {
         "seal": seal,
+        "prespecified_schedule_cells": len(schedule),
         "arm_model_aggregates": out_agg,
         "per_cell": out_cells,
     }
@@ -2996,6 +3676,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--verdicts", type=Path, default=None)
     ap.add_argument("--codex-review", type=Path, default=None)
+    ap.add_argument("--scheduled-models", nargs="*", default=None)
     ap.add_argument("--include-static", action="store_true")
     args = ap.parse_args(argv)
 
@@ -3027,11 +3708,22 @@ def main(argv: list[str] | None = None) -> int:
         specs = registry["specs"]
 
         api_key, channel = _load_bailian_key_and_channel()
-        eff_cell_cap = (
-            float(args.cell_cap_rmb)
-            if args.cell_cap_rmb is not None
-            else default_cell_cap_rmb_for_model(args.model)
-        )
+        default_cap = default_cell_cap_rmb_for_model(args.model)
+        eff_cell_cap = float(args.cell_cap_rmb) if args.cell_cap_rmb is not None else default_cap
+        if is_confirmatory_phase(args.phase):
+            # G3-05: Confirmatory phases strictly enforce the registered uniform envelope!
+            if (
+                int(args.max_requests) != UNIFORM_MAX_REQUESTS
+                or int(args.timeout_s) != UNIFORM_CELL_WALL_TIMEOUT_S
+                or abs(eff_cell_cap - default_cap) > 1e-6
+            ):
+                raise ValueError(
+                    f"Confirmatory phase {args.phase!r} forbids budget overrides: "
+                    f"got max_requests={args.max_requests} (expected {UNIFORM_MAX_REQUESTS}), "
+                    f"timeout_s={args.timeout_s} (expected {UNIFORM_CELL_WALL_TIMEOUT_S}), "
+                    f"cell_cap_rmb={eff_cell_cap} (expected {default_cap})."
+                )
+
         ledger = GlobalRmbLedger(
             args.out_root / "global_rmb_ledger.json",
             global_cap_rmb=args.global_cap_rmb,
@@ -3056,17 +3748,48 @@ def main(argv: list[str] | None = None) -> int:
                 cid = f"{sid}__{args.model}__{arm}"
                 cdir = cells_base / cid
                 res_file = cdir / "cell_result.json"
+                expected_arm_meta = get_arm_config(
+                    arm,
+                    max_requests=args.max_requests,
+                    timeout_s=args.timeout_s,
+                    cell_cap_rmb=eff_cell_cap,
+                    model=args.model,
+                )
+                expected_manifest_sha = (registry.get("expected_manifest_sha256") or {}).get(sid)
                 if args.resume and res_file.exists():
                     prev = json.loads(res_file.read_text(encoding="utf-8"))
                     if prev.get("status") == "completed":
-                        print(f"[SKIP] {cid} already completed (rmb=¥{prev['proxy']['cell_rmb']:.4f})", flush=True)
+                        # G3-05: Validate resumed cells against effective envelope & sealed provenance!
+                        prev_proxy = prev.get("proxy") or {}
+                        prev_env = prev.get("effective_envelope") or {}
+                        if prev.get("arm_config_sha256") != expected_arm_meta["arm_config_sha256"]:
+                            raise RuntimeError(
+                                f"Resume provenance mismatch for {cid}: arm_config_sha256 "
+                                f"{prev.get('arm_config_sha256')} != {expected_arm_meta['arm_config_sha256']}"
+                            )
+                        if (
+                            int(prev_proxy.get("max_requests_cap") or -1) != int(args.max_requests)
+                            or abs(float(prev_proxy.get("cell_cap_rmb") or -1.0) - eff_cell_cap) > 1e-6
+                            or int(prev_env.get("timeout_s", args.timeout_s)) != int(args.timeout_s)
+                        ):
+                            raise RuntimeError(
+                                f"Resume envelope mismatch for {cid}: prev_proxy={prev_proxy}, prev_env={prev_env}"
+                            )
+                        if expected_manifest_sha is not None and prev.get("manifest_sha256") != expected_manifest_sha:
+                            raise RuntimeError(
+                                f"Resume manifest SHA-256 mismatch for {cid}: "
+                                f"{prev.get('manifest_sha256')} != {expected_manifest_sha}"
+                            )
+                        print(f"[SKIP] {cid} already completed & verified (rmb=¥{prev_proxy.get('cell_rmb', 0.0):.4f})", flush=True)
                         continue
                 if ledger.remaining_rmb() < 0.05:
                     print(f"[STOP] Budget fuse reached (remaining=¥{ledger.remaining_rmb():.4f})", flush=True)
                     return 0
 
                 print(f">>> Running {cid} [order={arm_ord}] (global=¥{ledger.total_rmb():.4f}) ...", flush=True)
-                with isolated_snapshot_sandbox(sid, registry=registry) as (sb, _h, _mat):
+                t_sb_exit_start = 0.0
+                r: dict[str, Any] = {}
+                with isolated_snapshot_sandbox(sid, registry=registry) as (sb, pre_hashes, _mat):
                     if arm in INTERNAL_PIPELINE_ARMS:
                         r = run_arm_internal_pipeline(
                             snapshot_id=sid,
@@ -3082,6 +3805,7 @@ def main(argv: list[str] | None = None) -> int:
                             timeout_s=args.timeout_s,
                             v42_worktree_dir=args.v42_worktree,
                             arm_order_index=arm_ord,
+                            manifest_sha256=pre_hashes,
                         )
                     elif arm == "opencode_native":
                         r = run_arm_opencode(
@@ -3097,6 +3821,7 @@ def main(argv: list[str] | None = None) -> int:
                             max_requests=args.max_requests,
                             timeout_s=args.timeout_s,
                             arm_order_index=arm_ord,
+                            manifest_sha256=pre_hashes,
                         )
                     elif arm == "opencode_mcp_nav8":
                         r = run_arm_opencode(
@@ -3112,6 +3837,7 @@ def main(argv: list[str] | None = None) -> int:
                             max_requests=args.max_requests,
                             timeout_s=args.timeout_s,
                             arm_order_index=arm_ord,
+                            manifest_sha256=pre_hashes,
                         )
                     elif arm == "claudecode_native":
                         r = run_arm_claudecode(
@@ -3126,9 +3852,22 @@ def main(argv: list[str] | None = None) -> int:
                             max_requests=args.max_requests,
                             timeout_s=args.timeout_s,
                             arm_order_index=arm_ord,
+                            manifest_sha256=pre_hashes,
                         )
                     else:
                         raise ValueError(f"Unsupported dynamic arm: {arm}")
+                    t_sb_exit_start = time.perf_counter()
+
+                # G3-05: Include outer snapshot sandbox teardown in reported accounting_and_cleanup_time_s!
+                sandbox_teardown_s = round(time.perf_counter() - t_sb_exit_start, 3) if t_sb_exit_start else 0.0
+                r["sandbox_teardown_time_s"] = sandbox_teardown_s
+                r["accounting_and_cleanup_time_s"] = round(
+                    float(r.get("accounting_and_cleanup_time_s") or 0.0) + sandbox_teardown_s, 3
+                )
+                r["total_wall_time_s"] = round(
+                    float(r.get("execution_wall_time_s") or 0.0) + float(r["accounting_and_cleanup_time_s"]), 3
+                )
+                _write_json(res_file, r)
 
                 p = r["proxy"]
                 print(
@@ -3163,6 +3902,9 @@ def main(argv: list[str] | None = None) -> int:
             verdicts_path=args.verdicts,
             codex_review_path=args.codex_review,
             cells_subdir=args.cells_subdir,
+            scheduled_models=args.scheduled_models,
+            requested_arms=args.arms,
+            requested_snapshots=args.snapshots,
         )
         print(json.dumps(scored["arm_model_aggregates"], ensure_ascii=False, indent=2))
         return 0

@@ -51,21 +51,22 @@ _C_FUNC_RE = re.compile(
 )
 _RUST_FN_RE = re.compile(
     r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:const\s+)?(?:extern\s+\"[^\"]+\"\s+)?"
-    r"fn\s+([A-Za-z_][A-Za-z0-9_]{1,})\s*(?:<[^\n{]*>)?\s*\("
+    r"fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^\n{]*>)?\s*\("
 )
 _RUST_IMPL_RE = re.compile(
     r"^\s*(?:unsafe\s+)?impl(?:<[^>]*>)?\s+(?:([A-Za-z_][A-Za-z0-9_:]*)(?:<[^>]*>)?\s+for\s+)?"
     r"([A-Za-z_][A-Za-z0-9_:]*)"
 )
 _RUST_TRAIT_RE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?trait\s+([A-Za-z_][A-Za-z0-9_]*)")
+_RUST_INLINE_MOD_RE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{")
 _C_MACRO_DEF_RE = re.compile(r"^\s*#\s*define\s+([A-Za-z_][A-Za-z0-9_]{2,})\b")
 _CALL_TOKEN_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]{2,})\s*\(")
-_RUST_QUAL_CALL_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]{2,})::([A-Za-z_][A-Za-z0-9_]{2,})\s*\(")
-_RUST_QUAL_PATH_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]+)+)\b")
+_RUST_QUAL_CALL_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)::([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+_RUST_QUAL_PATH_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)+)\b")
 _RUST_USE_STMT_RE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?use\s+(.+?);\s*$")
 _RUST_USE_AS_PAIR_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_:]*)\s+as\s+([A-Za-z_][A-Za-z0-9_]*)\b")
 _FIELD_ACCESS_RE = re.compile(r"(?:->|\.)\s*([A-Za-z_][A-Za-z0-9_]{3,})\b")
-_CFG_MOD_RE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]+)\s*;")
+_CFG_MOD_RE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;")
 _PATH_ATTR_RE = re.compile(r'#\[path\s*=\s*"([^"]+)"\]')
 _EXTERN_TRAIT_ALIAS_RE = re.compile(r"#\[(?:[\w:]+::)?extern_trait\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)\s*\]")
 _TRAIT_PROXY_CALL_RE = re.compile(
@@ -433,6 +434,7 @@ class FrozenRepoIndex:
         self.has_monolithic_entry_roots: bool = False
         self.entry_root_fns: set[tuple[str, str, int]] = set()
         self.transitively_reachable_fns: set[tuple[str, str, int]] = set()
+        self.disabled_or_test_lines: dict[str, set[int]] = {}
         self.tree_sha256: str = ""
         self._build()
 
@@ -479,6 +481,11 @@ class FrozenRepoIndex:
         # Pass 1: Extract definitions, impl blocks, traits, struct field types, cfg/mod wires, and token DF
         for rel, lines in self.files.items():
             is_rust = rel.endswith(".rs")
+            self.disabled_or_test_lines[rel] = (
+                self._compute_cfg_test_lines_rust(lines)
+                if is_rust
+                else self._compute_disabled_or_test_lines_c(lines)
+            )
             toks = set(_extract_identifiers("\n".join(lines)))
             self.file_tokens[rel] = toks
             for t in toks:
@@ -502,6 +509,12 @@ class FrozenRepoIndex:
         for rel, lines in self.files.items():
             funcs = self.file_functions.get(rel, [])
             macro_spans = self.file_macro_spans.get(rel, [])
+            disabled_lns = self.disabled_or_test_lines.get(rel, set())
+            proto_lns = (
+                set()
+                if rel.endswith(".rs")
+                else self._compute_c_prototype_lines(lines, funcs, macro_spans)
+            )
 
             def _enclosing(ln: int) -> dict[str, Any] | None:
                 for fn in funcs:
@@ -520,19 +533,22 @@ class FrozenRepoIndex:
                 stripped = line.strip()
                 if not stripped or stripped.startswith(("//", "/*", "*")):
                     continue
+                if ln in disabled_lns:
+                    continue
                 is_use_line = rel.endswith(".rs") and bool(_RUST_USE_STMT_RE.match(stripped))
                 code_part = re.sub(r"//.*$", "", line)
                 code_part = re.sub(r'"(?:\\.|[^"\\])*"', '""', code_part)
                 enc = _enclosing(ln)
                 enc_macro = _enclosing_macro(ln) if enc is None else None
                 in_macro = enc_macro is not None
+                is_c_proto_line = (enc is None and not in_macro and ln in proto_lns)
                 enc_name = enc["name"] if enc else (enc_macro[2] if enc_macro else "")
                 enc_s = enc["start_line"] if enc else (enc_macro[0] if enc_macro else max(1, ln - 10))
                 enc_e = enc["end_line"] if enc else (enc_macro[1] if enc_macro else min(len(lines), ln + 15))
 
                 # Function / method calls
                 called_on_line: set[str] = set()
-                if not is_use_line:
+                if not is_use_line and not is_c_proto_line:
                     for m in _CALL_TOKEN_RE.finditer(code_part):
                         callee = m.group(1)
                         if callee in _C_KEYWORDS or callee in _IDENT_STOPWORDS:
@@ -541,9 +557,9 @@ class FrozenRepoIndex:
                             continue
                         if enc_macro and callee == enc_macro[2] and ln == enc_macro[0]:
                             continue
-                        # Skip C header prototypes (`int foo(...);` outside function/macro bodies),
-                        # while indexing statement macros containing `;` inside multiline `#define` spans (U1).
-                        if enc is None and not in_macro and rel.endswith((".h", ".hpp")) and ";" in code_part:
+                        # Skip top-level C function declarations/prototypes (outside function/macro bodies without `=`),
+                        # while indexing statement macros containing `;` inside multiline `#define` spans (U1, G2-01).
+                        if enc is None and not in_macro and not rel.endswith(".rs") and ";" in code_part and "=" not in code_part:
                             continue
                         if callee in self.definitions:
                             called_on_line.add(callee)
@@ -560,7 +576,7 @@ class FrozenRepoIndex:
                                     called_on_line.add(orig_nm)
                                     self.callers[orig_nm].append(clr_rec)
 
-                # Qualified Rust paths `a::b::c` (both call sites and bare function/callback path references, U3)
+                # Qualified Rust paths `a::b::c` (both call sites and bare function/callback path references, U3, G2-03)
                 if rel.endswith(".rs") and not is_use_line and "::" in code_part:
                     for pm in _RUST_QUAL_PATH_RE.finditer(code_part):
                         qraw = pm.group(1)
@@ -568,9 +584,15 @@ class FrozenRepoIndex:
                         if len(segs) < 2:
                             continue
                         qpair = f"{segs[-2]}::{segs[-1]}"
+                        qtriple = f"{segs[-3]}::{segs[-2]}::{segs[-1]}" if len(segs) >= 3 else ""
                         qtail = segs[-1]
                         is_call_expr = bool(re.match(r"^\s*\(", code_part[pm.end():]))
-                        q_targets = [d["name"] for d in self.qual_definitions.get(qpair, []) if d.get("kind") == "fn"]
+                        q_targets = [
+                            d["name"]
+                            for qk in ((qtriple, qpair) if qtriple else (qpair,))
+                            for d in self.qual_definitions.get(qk, [])
+                            if d.get("kind") == "fn"
+                        ]
                         if qtail in self.reexport_aliases:
                             q_targets.extend(self.reexport_aliases[qtail])
                         for tnm in dict.fromkeys(q_targets):
@@ -595,14 +617,14 @@ class FrozenRepoIndex:
                                     })
 
                 # Address-taken / vtable / callback / macro references to defined functions (non-call token hits).
-                if not is_use_line and not stripped.startswith(("extern ", "#include")):
+                if not is_use_line and not is_c_proto_line and not stripped.startswith(("extern ", "#include")):
                     for wm in _IDENT_WORD_RE.finditer(code_part):
                         tok = wm.group(1)
                         if tok not in fn_def_names or tok in called_on_line:
                             continue
                         if enc and tok == enc_name and ln <= enc["start_line"] + 2:
                             continue
-                        if rel.endswith((".h", ".hpp")) and not in_macro and ";" in code_part and "(" in code_part and "=" not in code_part:
+                        if not rel.endswith(".rs") and enc is None and not in_macro and ";" in code_part and "(" in code_part and "=" not in code_part:
                             continue
                         targets_for_ref = [tok] + [o for o in self.reexport_aliases.get(tok, ()) if o != tok]
                         for rtok in targets_for_ref:
@@ -696,15 +718,137 @@ class FrozenRepoIndex:
                 if d["name"] not in self.reexport_aliases[alias_name]:
                     self.reexport_aliases[alias_name].append(d["name"])
 
-    def _build_transitive_reachability_graph(self) -> None:
-        """Build directed call + callback/fn-ptr + macro + trait reachability BFS from structural entry roots (U5)."""
-        boot_names = frozenset({"main", "_start", "start", "kernel_main", "rust_main", "kmain", "os_main"})
-        boot_file_stems = frozenset({"main", "start", "boot", "init", "entry", "kernel", "kmain", "os_main"})
-        disabled_or_test_guard_re = re.compile(
-            r"^\s*#\s*(?:if\s+0\b|ifdef\s+(?:TEST|UNIT_TEST|SELFTEST|STANDALONE|MAIN)\b|"
-            r"if\s+defined\s*\(\s*(?:TEST|UNIT_TEST|SELFTEST|STANDALONE|MAIN)\s*\))",
+    @staticmethod
+    def _compute_disabled_or_test_lines_c(lines: list[str]) -> set[int]:
+        """Track nested C/C++ conditional-compilation regions (`#if 0`, `#ifdef TEST`, `#else`, `#endif`, G2-01)."""
+        if0_re = re.compile(r"^\s*#\s*(?:if|elif)\s+(?:0\b|0[uUlL]+\b|FALSE\b|\(\s*0\s*\))", re.IGNORECASE)
+        test_re = re.compile(
+            r"^\s*#\s*(?:ifdef\s+(?:TEST|UNIT_TEST|SELFTEST|STANDALONE|MAIN|TESTING|__TEST__)\b|"
+            r"(?:if|elif)\s+defined\s*\(?\s*(?:TEST|UNIT_TEST|SELFTEST|STANDALONE|MAIN|TESTING|__TEST__)\b)",
             re.IGNORECASE,
         )
+        if_open_re = re.compile(r"^\s*#\s*(?:if|ifdef|ifndef)\b")
+        elif_re = re.compile(r"^\s*#\s*elif\b")
+        else_re = re.compile(r"^\s*#\s*else\b")
+        endif_re = re.compile(r"^\s*#\s*endif\b")
+
+        disabled: set[int] = set()
+        # Stack items: {"kind": "if0" | "test" | "normal", "self_disabled": bool, "effective_disabled": bool}
+        stack: list[dict[str, Any]] = []
+        n = len(lines)
+        i = 0
+        while i < n:
+            ln = i + 1
+            raw = lines[i]
+            # Handle backslash-continued preprocessor directive lines cleanly.
+            directive = raw
+            j = i
+            if raw.lstrip().startswith("#"):
+                while directive.rstrip().endswith("\\") and j + 1 < n:
+                    j += 1
+                    directive = directive.rstrip()[:-1] + " " + lines[j].strip()
+            parent_dis = bool(stack[-1]["effective_disabled"]) if stack else False
+            if if_open_re.match(directive):
+                if if0_re.match(directive):
+                    kind, self_dis = "if0", True
+                elif test_re.match(directive):
+                    kind, self_dis = "test", True
+                else:
+                    kind, self_dis = "normal", False
+                stack.append({"kind": kind, "self_disabled": self_dis, "effective_disabled": parent_dis or self_dis})
+            elif elif_re.match(directive) and stack:
+                p_dis = bool(stack[-2]["effective_disabled"]) if len(stack) >= 2 else False
+                if if0_re.match(directive):
+                    kind, self_dis = "if0", True
+                elif test_re.match(directive):
+                    kind, self_dis = "test", True
+                else:
+                    kind, self_dis = "normal", False
+                stack[-1] = {"kind": kind, "self_disabled": self_dis, "effective_disabled": p_dis or self_dis}
+            elif else_re.match(directive) and stack:
+                p_dis = bool(stack[-2]["effective_disabled"]) if len(stack) >= 2 else False
+                top_kind = stack[-1]["kind"]
+                self_dis = False if top_kind in ("if0", "test") else False
+                stack[-1] = {"kind": "else", "self_disabled": self_dis, "effective_disabled": p_dis or self_dis}
+            elif endif_re.match(directive) and stack:
+                stack.pop()
+            else:
+                if parent_dis:
+                    for k_ln in range(ln, j + 2):
+                        disabled.add(k_ln)
+            i = j + 1
+        return disabled
+
+    @staticmethod
+    def _compute_cfg_test_lines_rust(lines: list[str]) -> set[int]:
+        """Track Rust `#[cfg(test)]` / `#[test]` items and brace blocks (G2-01)."""
+        cfg_test_re = re.compile(r"^\s*#\s*\[\s*(?:cfg\s*\([^)]*\btest\b[^)]*\)|test)\s*\]")
+        disabled: set[int] = set()
+        n = len(lines)
+        i = 0
+        while i < n:
+            if cfg_test_re.match(lines[i]):
+                # Find the annotated item header and mark its entire brace block or statement.
+                j = i + 1
+                while j < n and (not lines[j].strip() or lines[j].strip().startswith(("#[", "//"))):
+                    j += 1
+                if j < n:
+                    end_ln = _find_brace_block_end(lines, j, max_span=2400) if ("{" in lines[j] or (j + 1 < n and "{" in lines[j + 1])) else (j + 1)
+                    for ln_i in range(i + 1, min(n, end_ln) + 1):
+                        disabled.add(ln_i)
+                    i = max(i + 1, end_ln)
+                    continue
+            i += 1
+        return disabled
+
+    @staticmethod
+    def _compute_c_prototype_lines(
+        lines: list[str],
+        funcs: list[dict[str, Any]],
+        macro_spans: list[tuple[int, int, str]],
+    ) -> set[int]:
+        """Identify top-level C forward-declaration / function-prototype lines (distinct from static initializers, G2-01)."""
+        covered_fn = [(int(f["start_line"]), int(f["end_line"])) for f in funcs]
+        covered_mac = [(int(ms), int(me)) for ms, me, _ in macro_spans]
+
+        def _in_body(ln: int) -> bool:
+            return any(lo <= ln <= hi for lo, hi in covered_fn) or any(lo <= ln <= hi for lo, hi in covered_mac)
+
+        proto_lines: set[int] = set()
+        stmt_lines: list[int] = []
+        stmt_chunks: list[str] = []
+        brace_depth = 0
+        for idx0, raw in enumerate(lines):
+            ln = idx0 + 1
+            if _in_body(ln):
+                stmt_lines.clear()
+                stmt_chunks.clear()
+                brace_depth = 0
+                continue
+            code = re.sub(r"/\*.*?\*/", "", raw)
+            code = re.sub(r"//.*$", "", code)
+            code = re.sub(r'"(?:\\.|[^"\\])*"', '""', code).strip()
+            if not code or code.startswith("#"):
+                continue
+            if brace_depth == 0:
+                stmt_lines.append(ln)
+                stmt_chunks.append(code)
+            brace_depth = max(0, brace_depth + code.count("{") - code.count("}"))
+            if brace_depth == 0 and ";" in code:
+                joined = " ".join(stmt_chunks)
+                # Top-level C declaration ending in `;` containing `(` and NO `=` before `(` (and not a `{}` initializer)
+                lp = joined.find("(")
+                eq = joined.find("=")
+                if lp >= 0 and "{" not in joined and (eq < 0 or eq > lp):
+                    proto_lines.update(stmt_lines)
+                stmt_lines.clear()
+                stmt_chunks.clear()
+        return proto_lines
+
+    def _build_transitive_reachability_graph(self) -> None:
+        """Build directed call + callback/fn-ptr + macro + trait reachability BFS from structural entry roots (U5, G2-01)."""
+        boot_names = frozenset({"main", "_start", "kernel_main", "rust_main", "kmain", "os_main"})
+        boot_file_stems = frozenset({"main", "start", "boot", "init", "entry", "kernel", "kmain", "os_main"})
         entry_prefixes = (
             "sys_", "syscall_", "do_sys_", "trap", "irq", "isr_", "interrupt", "exception",
             "handle_trap", "handle_irq", "handle_syscall", "handle_interrupt", "handle_exception",
@@ -716,6 +860,24 @@ class FrozenRepoIndex:
             "port", "ports", "portable", "arch", "util", "utils", "utility", "utilities",
             "tool", "tools", "app", "apps", "vendor", "third_party",
         })
+
+        # Detect whether a Rust repository is strictly a library crate (has core `lib.rs` and no core `main.rs` / `#![no_main]`).
+        has_core_rust_lib = False
+        has_core_rust_bin_or_nomain = False
+        for rel_f, fls in self.files.items():
+            if not rel_f.endswith(".rs"):
+                continue
+            dtoks = {tok for part in Path(rel_f).parent.parts for tok in re.split(r"[-_.]", part.lower()) if tok}
+            if dtoks & non_core_dir_tokens:
+                continue
+            bn = Path(rel_f).name
+            if bn == "lib.rs":
+                has_core_rust_lib = True
+            if bn == "main.rs":
+                has_core_rust_bin_or_nomain = True
+            elif any("#![no_main]" in ln_t for ln_t in fls[:40]):
+                has_core_rust_bin_or_nomain = True
+        is_pure_rust_library_repo = has_core_rust_lib and not has_core_rust_bin_or_nomain
 
         fn_by_file_start: dict[tuple[str, int], tuple[str, str, int]] = {}
         fns_by_name: dict[str, list[tuple[str, str, int]]] = defaultdict(list)
@@ -741,29 +903,22 @@ class FrozenRepoIndex:
                 if fn.get("impl_trait"):
                     trait_methods_by_name[fname].append(node)
 
+                if fn.get("in_disabled_or_test"):
+                    continue
+
                 low = fname.lower()
-                pre_lines = flines[max(0, s_ln - 5) : max(0, s_ln - 1)]
-                under_disabled_or_test_guard = any(disabled_or_test_guard_re.match(pl) for pl in pre_lines)
                 is_boot_entry = (
-                    not under_disabled_or_test_guard
-                    and (
-                        low in (boot_names - {"main"})
-                        or (low == "main" and rel_stem in boot_file_stems)
-                    )
+                    (low in (boot_names - {"main"}))
+                    or (low == "main" and rel_stem in boot_file_stems)
                 )
                 is_syscall_entry = (
-                    not under_disabled_or_test_guard
-                    and (
-                        low == "syscall"
-                        or low.startswith(("syscall_", "do_sys_"))
-                        or (low.startswith("sys_") and "syscall" in rel_low)
-                    )
+                    low == "syscall"
+                    or low.startswith(("syscall_", "do_sys_"))
+                    or (low.startswith("sys_") and "syscall" in rel_low)
                 )
-                if in_core_tree and (is_boot_entry or is_syscall_entry):
+                if in_core_tree and not is_pure_rust_library_repo and (is_boot_entry or is_syscall_entry):
                     self.has_monolithic_entry_roots = True
-                if in_core_tree and not under_disabled_or_test_guard and (
-                    is_boot_entry or is_syscall_entry or low.startswith(entry_prefixes)
-                ):
+                if in_core_tree and (is_boot_entry or is_syscall_entry or low.startswith(entry_prefixes)):
                     self.entry_root_fns.add(node)
                     continue
 
@@ -837,13 +992,23 @@ class FrozenRepoIndex:
     def _index_rust_file(self, rel: str, lines: list[str]) -> None:
         n = len(lines)
         mod_stem = self._rust_module_stem(rel)
+        disabled_lns = self.disabled_or_test_lines.get(rel, set())
         active_impls: list[tuple[str, str, int]] = []  # (type_name, trait_name, end_line)
         active_structs: list[tuple[str, int]] = []  # (struct_name, end_line)
+        active_mods: list[tuple[str, int]] = []  # (mod_name, end_line)
         for i, line in enumerate(lines):
             ln = i + 1
             active_impls = [x for x in active_impls if x[2] >= ln]
             active_structs = [x for x in active_structs if x[1] >= ln]
+            active_mods = [x for x in active_mods if x[1] >= ln]
             s = line.strip()
+
+            # Track inline `mod <name> { ... }` blocks for full nested qualified paths (`a::b::c`, G2-03).
+            imod = _RUST_INLINE_MOD_RE.match(line)
+            if imod:
+                end_ln_m = _find_brace_block_end(lines, i, max_span=2400)
+                active_mods.append((imod.group(1), end_ln_m))
+                continue
 
             # Track `[pub] use ... as <alias>;` re-exports (single and braced forms, U3)
             um = _RUST_USE_STMT_RE.match(s)
@@ -956,6 +1121,7 @@ class FrozenRepoIndex:
                     "end_line": end_ln,
                     "brace_closed": brace_closed,
                     "is_external_pub": is_external_pub,
+                    "in_disabled_or_test": (ln in disabled_lns),
                 }
                 self.definitions[fname].append(rec)
                 self.file_functions[rel].append(rec)
@@ -964,22 +1130,34 @@ class FrozenRepoIndex:
                     self.impl_methods[(rel, impl_type)].append(rec)
                 if impl_trait:
                     self.qual_definitions[f"{impl_trait}::{fname}"].append(rec)
-                if mod_stem and not impl_type:
-                    self.qual_definitions[f"{mod_stem}::{fname}"].append(rec)
+                if not impl_type:
+                    mod_chain = [m[0] for m in active_mods]
+                    if mod_chain:
+                        self.qual_definitions[f"{mod_chain[-1]}::{fname}"].append(rec)
+                        if len(mod_chain) >= 2:
+                            self.qual_definitions[f"{mod_chain[-2]}::{mod_chain[-1]}::{fname}"].append(rec)
+                        if mod_stem and mod_stem != mod_chain[0]:
+                            self.qual_definitions[f"{mod_stem}::{mod_chain[-1]}::{fname}"].append(rec)
+                    if mod_stem:
+                        self.qual_definitions[f"{mod_stem}::{fname}"].append(rec)
+                        parent_dir_mod = Path(rel).parent.name
+                        if parent_dir_mod and parent_dir_mod not in ("src", ".", mod_stem):
+                            self.qual_definitions[f"{parent_dir_mod}::{mod_stem}::{fname}"].append(rec)
 
     def _index_c_file(self, rel: str, lines: list[str]) -> None:
         n = len(lines)
+        disabled_lns = self.disabled_or_test_lines.get(rel, set())
         for i, line in enumerate(lines):
             ln = i + 1
             s = line.strip()
             if not s or s.startswith(("//", "/*", "*")):
                 continue
-            # Macros (U1: expand backslash continuation limit up to 200 lines & record macro spans)
+            # Macros (U1, G2-03: inclusive 200-line backslash continuation bound `end_ln - ln + 1 <= 200`)
             mm = _C_MACRO_DEF_RE.match(line)
             if mm:
                 mname = mm.group(1)
                 end_ln = ln
-                while end_ln < n and lines[end_ln - 1].rstrip().endswith("\\") and end_ln - ln < 200:
+                while end_ln < n and lines[end_ln - 1].rstrip().endswith("\\") and (end_ln - ln) < 199:
                     end_ln += 1
                 self.file_macro_spans[rel].append((ln, end_ln, mname))
                 self.definitions[mname].append({
@@ -1038,6 +1216,7 @@ class FrozenRepoIndex:
                     "end_line": end_ln,
                     "brace_closed": brace_closed,
                     "is_static": is_static_fn,
+                    "in_disabled_or_test": (ln in disabled_lns),
                 }
                 self.definitions[fname].append(rec)
                 self.file_functions[rel].append(rec)
@@ -2006,9 +2185,10 @@ def build_obligation_gap_slice(
             hop_depth: int = 0,
             *,
             root_in_claim: bool = False,
+            proxy_bridged: bool = False,
         ) -> None:
-            """General bounded (<=3-hop) thin-wrapper, sync-primitive & extern_trait proxy unfolding (U3)."""
-            if hop_depth >= 3:
+            """General bounded (<=3-edge) thin-wrapper, sync-primitive & extern_trait proxy unfolding (U3, G2-03)."""
+            if hop_depth >= 3 or (hop_depth >= 2 and not proxy_bridged):
                 return
             span_len = int(base_def["end_line"]) - int(base_def["start_line"]) + 1
             bf = base_def["file"]
@@ -2050,9 +2230,9 @@ def build_obligation_gap_slice(
                             "protected_line": None,
                             "ob_rec": ob_typed,
                         })
-                        _enqueue_thin_wrapper_hops(qd, hop_depth + 1, root_in_claim=root_in_claim)
+                        _enqueue_thin_wrapper_hops(qd, hop_depth + 1, root_in_claim=root_in_claim, proxy_bridged=True)
 
-            # (2) Follow direct non-common delegated function calls using directory-depth-invariant locality (U3).
+            # (2) Follow direct non-common delegated function calls using directory-depth-invariant locality (U3, G2-03).
             for cm in _CALL_TOKEN_RE.finditer(body):
                 cnm = cm.group(1)
                 if cnm in _C_KEYWORDS or cnm in _IDENT_STOPWORDS or cnm in _COMMON_METHOD_NAMES or cnm == base_def["name"]:
@@ -2090,9 +2270,9 @@ def build_obligation_gap_slice(
                             "protected_line": None,
                             "ob_rec": ob_typed,
                         })
-                        _enqueue_thin_wrapper_hops(cd, hop_depth + 1, root_in_claim=root_in_claim)
+                        _enqueue_thin_wrapper_hops(cd, hop_depth + 1, root_in_claim=root_in_claim, proxy_bridged=proxy_bridged)
 
-        # (a) Qualified `Type::method(...)`, `mod::fn`, & bare `a::b::c` references across ALL classes (S1/S2/S3, U3)
+        # (a) Qualified `Type::method(...)`, `mod::fn`, & bare `a::b::c` references across ALL classes (S1/S2/S3, U3, G2-03)
         for qm in _RUST_QUAL_PATH_RE.finditer(span_text + "\n" + claim_text):
             qraw = qm.group(1)
             qsegs = [sg for sg in qraw.split("::") if sg]
@@ -2101,11 +2281,18 @@ def build_obligation_gap_slice(
             qtype, qmeth = qsegs[-2], qsegs[-1]
             resolved_qtype = repo_index.extern_trait_aliases.get(qtype, qtype)
             qkey = f"{resolved_qtype}::{qmeth}"
-            qdefs = [d for d in repo_index.qual_definitions.get(qkey, []) if d["file"] != rel and d["kind"] == "fn"]
+            qtriple = f"{qsegs[-3]}::{resolved_qtype}::{qmeth}" if len(qsegs) >= 3 else ""
+            raw_qdefs = (list(repo_index.qual_definitions.get(qtriple, [])) if qtriple else []) + list(repo_index.qual_definitions.get(qkey, []))
+            qdefs = [
+                d for d in raw_qdefs
+                if d["kind"] == "fn"
+                and not (d["file"] == rel and int(d["start_line"]) <= hi and lo <= int(d["end_line"]))
+            ]
             if not qdefs and (qmeth in _TYPED_DELEGATION_VERBS or qmeth not in _COMMON_METHOD_NAMES):
                 qdefs = [
                     d for d in repo_index.definitions.get(qmeth, [])
-                    if d["kind"] == "fn" and d["file"] != rel
+                    if d["kind"] == "fn"
+                    and not (d["file"] == rel and int(d["start_line"]) <= hi and lo <= int(d["end_line"]))
                     and (
                         d.get("impl_type") == resolved_qtype
                         or Path(d["file"]).stem == resolved_qtype
@@ -2869,7 +3056,7 @@ def _classify_container_ref_role(
 
 
 _STRUCTURAL_ENTRY_NAMES = frozenset({
-    "main", "_start", "start", "kernel_main", "rust_main", "kmain", "os_main", "syscall",
+    "main", "_start", "kernel_main", "rust_main", "kmain", "os_main", "syscall",
 })
 _STRUCTURAL_ENTRY_PREFIXES = (
     "sys_", "syscall_", "do_sys_", "trap", "irq", "isr_", "interrupt", "exception",
@@ -3016,6 +3203,48 @@ def _compute_scoped_reachability_census(
         if not (r["file"] == rel and int(enclosing_fn["start_line"]) <= r["line"] <= int(enclosing_fn["end_line"]))
     ]
 
+    is_c_exported_api = (
+        rel.endswith((".c", ".cc", ".cpp", ".h", ".hpp"))
+        and not bool(enclosing_fn.get("is_static", False))
+        and (fn_name in repo_index.header_declared_fns or rel.endswith((".h", ".hpp")))
+    )
+    # Detect if `rel` lives inside a Rust library crate (`lib.rs` present without sibling `main.rs`).
+    rel_parts = Path(rel).parts
+    crate_prefix = ""
+    if "src" in rel_parts:
+        src_idx = rel_parts.index("src")
+        crate_prefix = "/".join(rel_parts[: src_idx + 1])
+    sibling_lib_rs = (f"{crate_prefix}/lib.rs" if crate_prefix else "lib.rs") in repo_index.files
+    sibling_main_rs = (f"{crate_prefix}/main.rs" if crate_prefix else "main.rs") in repo_index.files
+    is_rust_library_scope = rel.endswith(".rs") and (
+        (sibling_lib_rs and not sibling_main_rs)
+        or (not repo_index.has_monolithic_entry_roots and any(Path(f).name == "lib.rs" for f in repo_index.files))
+    )
+    is_rust_library_exported_api = (
+        is_rust_library_scope
+        and bool(enclosing_fn.get("is_external_pub", False))
+    )
+    if (
+        not direct_callers
+        and not indirect_refs
+        and (
+            (not repo_index.has_monolithic_entry_roots and (is_c_exported_api or is_rust_library_exported_api))
+            or (sibling_lib_rs and not sibling_main_rs and is_rust_library_exported_api)
+        )
+    ):
+        return {
+            "symbol": fn_name,
+            "status": "exported_public_api_no_intree_caller",
+            "analysis_scope": _REACHABILITY_ANALYSIS_SCOPE,
+            "direct_caller_count": 0,
+            "indirect_ref_count": 0,
+            "declared_in_header": fn_name in repo_index.header_declared_fns,
+            "scope_note": (
+                "当前仓库或所属子 crate 无单内核封闭入口表（模块化 RTOS/SDK 库源码），且该函数为公开头文件声明或对外导出的公共 API；"
+                "仓内 0 调用属正常库接口边界，严禁误判为死代码"
+            ),
+        }
+
     if repo_index.has_monolithic_entry_roots and not is_bfs_reachable:
         dead_chain = _trace_dead_caller_chain(repo_index, rel, enclosing_fn)
         return {
@@ -3046,30 +3275,6 @@ def _compute_scoped_reachability_census(
             "indirect_ref_count": len(indirect_refs),
             "sample_callers": [f"{c['file']}:{c['line']}({c['caller_fn'] or 'top'})" for c in direct_callers[:4]],
             "sample_indirect_refs": [f"{r['file']}:{r['line']}({r['enclosing_fn'] or 'top'})" for r in indirect_refs[:4]],
-        }
-
-    is_c_exported_api = (
-        rel.endswith((".c", ".cc", ".cpp", ".h", ".hpp"))
-        and not bool(enclosing_fn.get("is_static", False))
-        and (fn_name in repo_index.header_declared_fns or rel.endswith((".h", ".hpp")))
-    )
-    is_rust_library_exported_api = (
-        rel.endswith(".rs")
-        and bool(enclosing_fn.get("is_external_pub", False))
-        and any(Path(f).name == "lib.rs" for f in repo_index.files)
-    )
-    if not repo_index.has_monolithic_entry_roots and (is_c_exported_api or is_rust_library_exported_api):
-        return {
-            "symbol": fn_name,
-            "status": "exported_public_api_no_intree_caller",
-            "analysis_scope": _REACHABILITY_ANALYSIS_SCOPE,
-            "direct_caller_count": 0,
-            "indirect_ref_count": 0,
-            "declared_in_header": fn_name in repo_index.header_declared_fns,
-            "scope_note": (
-                "当前仓库无单内核封闭入口表（模块化 RTOS/SDK 库源码），且该函数为公开头文件声明或对外导出的公共 API；"
-                "仓内 0 调用属正常库接口边界，严禁误判为死代码"
-            ),
         }
 
     return {
@@ -3426,9 +3631,10 @@ def augment_slice_for_missing_symbol(
         raw_q = raw_q.split(":", 1)[1].strip()
     q_segs = [sg for sg in raw_q.split("::") if sg]
     q = q_segs[-1] if q_segs else ""
-    if not q or len(q) < 3:
-        return sbundle, []
     qual_tail = f"{q_segs[-2]}::{q_segs[-1]}" if len(q_segs) >= 2 else ""
+    qual_triple = f"{q_segs[-3]}::{q_segs[-2]}::{q_segs[-1]}" if len(q_segs) >= 3 else ""
+    if not q or (len(q) < 3 and not qual_tail):
+        return sbundle, []
 
     new_bundle = dict(sbundle)
     new_bundle["slices"] = [dict(s) for s in (sbundle.get("slices") or [])]
@@ -3467,6 +3673,8 @@ def augment_slice_for_missing_symbol(
             return new_bundle, added
 
     defs: list[dict[str, Any]] = []
+    if qual_triple:
+        defs.extend(repo_index.qual_definitions.get(qual_triple, []))
     if qual_tail:
         defs.extend(repo_index.qual_definitions.get(qual_tail, []))
     defs.extend(repo_index.definitions.get(q, []))
