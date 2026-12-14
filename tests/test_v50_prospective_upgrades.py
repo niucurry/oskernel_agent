@@ -2421,12 +2421,14 @@ def test_codex_round2_g3_04_g3_05_g3_06_nan_provenance_resume_retry_and_authorit
     dev20_clean_ids = {sid for sid, sp in dev20_reg["specs"].items() if bench_v50._is_clean_control_snapshot(sid, sp)}
     assert dev20_clean_ids == {"C1_c_alpha", "C2_rust_beta", "B0_beta", "B1_alpha", "B2_beta", "B3_alpha", "B4_beta"}
 
-    # 4. G3-06: Extra unscheduled observed cells (different model OR different snapshot) MUST NOT expand primary ITT denominator!
+    # 4. G3-06: Extra unscheduled observed cells (different model OR different snapshot) MUST NOT expand primary ITT denominator,
+    #    and confirmatory phases reject partial `requested_snapshots` overrides that would shrink the ITT denominator!
     cells_dir = out_root / "cells"
     for cid_w, sid_w, mod_w in (
         ("S_CLEAN__deepseek-v4.1-flash__v50_full", "S_CLEAN", "deepseek-v4.1-flash"),
         ("S_SEED__deepseek-v4.1-flash__v50_full", "S_SEED", "deepseek-v4.1-flash"),
         ("S_CLEAN__qwen3.8-max__v50_full", "S_CLEAN", "qwen3.8-max"),
+        ("S_UNSCHED__deepseek-v4.1-flash__v50_full", "S_UNSCHED", "deepseek-v4.1-flash"),
     ):
         cd = cells_dir / cid_w
         cd.mkdir(parents=True, exist_ok=True)
@@ -2447,13 +2449,27 @@ def test_codex_round2_g3_04_g3_05_g3_06_nan_provenance_resume_retry_and_authorit
     vp = out_root / "blind_audit" / "phase3_confirmatory" / "verdicts.json"
     vp.write_text(json.dumps({"verdicts": []}), encoding="utf-8")
 
-    # 4a. Prespecified 1-snapshot schedule (scheduled_models omitted -> uses prespecified `deepseek-v4.1-flash`, NOT observed `qwen3.8-max`!)
+    # 4a. Confirmatory phase refuses partial `requested_snapshots` shrinking, while non-confirmatory subset scheduling works!
+    with pytest.raises(ValueError, match="complete prespecified cohort"):
+        bench_v50.seal_and_unblind_verdicts_v50(
+            out_root,
+            tier="fresh_holdout_v5",
+            phase_tag="phase3_confirmatory",
+            verdicts_path=vp,
+            scheduled_models=None,
+            requested_arms=["v50_full"],
+            requested_snapshots=["S_CLEAN"],
+            verify_git_head=False,
+        )
+    bench_v50.build_blind_packet_v50(out_root, tier="fresh_holdout_v5", phase_tag="dev_exploratory_subset", verify_git_head=False)
+    vp_exp = out_root / "blind_audit" / "dev_exploratory_subset" / "verdicts.json"
+    vp_exp.write_text(json.dumps({"verdicts": []}), encoding="utf-8")
     sc1 = bench_v50.seal_and_unblind_verdicts_v50(
         out_root,
         tier="fresh_holdout_v5",
-        phase_tag="phase3_confirmatory",
-        verdicts_path=vp,
-        scheduled_models=None,
+        phase_tag="dev_exploratory_subset",
+        verdicts_path=vp_exp,
+        scheduled_models=["deepseek-v4.1-flash"],
         requested_arms=["v50_full"],
         requested_snapshots=["S_CLEAN"],
         verify_git_head=False,
@@ -2462,27 +2478,32 @@ def test_codex_round2_g3_04_g3_05_g3_06_nan_provenance_resume_retry_and_authorit
     assert set(sc1["arm_model_aggregates"].keys()) == {"v50_full__deepseek-v4.1-flash"}
     assert sc1["arm_model_aggregates"]["v50_full__deepseek-v4.1-flash"]["scheduled_cells_total"] == 1
     assert sc1["arm_model_aggregates"]["v50_full__deepseek-v4.1-flash"]["clean_zero_fp_completed_cells"] == 1
-    assert sc1["unscheduled_observations_count"] == 2
+    assert sc1["unscheduled_observations_count"] == 3
     assert set(sc1["unscheduled_per_cell"].keys()) == {
         "S_SEED__deepseek-v4.1-flash__v50_full",
         "S_CLEAN__qwen3.8-max__v50_full",
+        "S_UNSCHED__deepseek-v4.1-flash__v50_full",
     }
 
-    # 4b. Prespecified 2-snapshot schedule still excludes unscheduled `qwen3.8-max`!
+    # 4b. Prespecified 2-snapshot confirmatory schedule (scheduled_models=None -> prespecified `deepseek-v4.1-flash`)
+    #     isolates BOTH unscheduled `qwen3.8-max` AND unscheduled `S_UNSCHED` without expanding primary ITT denominator!
     sc2 = bench_v50.seal_and_unblind_verdicts_v50(
         out_root,
         tier="fresh_holdout_v5",
         phase_tag="phase3_confirmatory",
         verdicts_path=vp,
-        scheduled_models=["deepseek-v4.1-flash"],
+        scheduled_models=None,
         requested_arms=["v50_full"],
         verify_git_head=False,
     )
     assert sc2["prespecified_schedule_cells"] == 2
     assert set(sc2["arm_model_aggregates"].keys()) == {"v50_full__deepseek-v4.1-flash"}
     assert sc2["arm_model_aggregates"]["v50_full__deepseek-v4.1-flash"]["scheduled_cells_total"] == 2
-    assert sc2["unscheduled_observations_count"] == 1
-    assert set(sc2["unscheduled_per_cell"].keys()) == {"S_CLEAN__qwen3.8-max__v50_full"}
+    assert sc2["unscheduled_observations_count"] == 2
+    assert set(sc2["unscheduled_per_cell"].keys()) == {
+        "S_CLEAN__qwen3.8-max__v50_full",
+        "S_UNSCHED__deepseek-v4.1-flash__v50_full",
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -2980,3 +3001,414 @@ def test_codex_round4_g2_01b_unsigned_64bit_div_g3_02_cache_choices_dangling_tot
     )
     with pytest.raises(RuntimeError, match="deviates from registered prespecified cohort"):
         bench_v50.load_tier_registry(r_sub_a, "fresh_holdout_v5", verify_git_head=False)
+
+
+# ---------------------------------------------------------------------------
+# Codex 6.3 Round-5 Code-Freeze Regression Tests (G2-01B, G3-02, G3-06)
+# ---------------------------------------------------------------------------
+
+
+def test_codex_round5_g2_01b_ternary_types_oversized_dec_g3_02_blocks_buckets_postfinish_and_g3_06_overrides(
+    tmp_path: Path,
+) -> None:
+    # 1. G2-01B: Static C99/C11 signedness preservation across ternary unselected branches
+    #    & rejection of oversized decimal literals lacking `U` suffix!
+    tmac = frozenset({"TEST"})
+    assert FrozenRepoIndex._eval_c_preproc_cond_3val("-1 < (1 ? 1 : (CFG + 1U))", tmac) is False
+    assert FrozenRepoIndex._eval_c_preproc_cond_3val("-1 < (1 ? 1 : (1U / 0))", tmac) is False
+    assert FrozenRepoIndex._eval_c_preproc_cond_3val("-1 < (0 ? (CFG + 1U) : 1)", tmac) is False
+    assert FrozenRepoIndex._eval_c_preproc_cond_3val("-1 < (1 ? 1 : CFG)", tmac) is None
+    assert FrozenRepoIndex._eval_c_preproc_cond_3val("-1 < (0 ? CFG : 1)", tmac) is None
+    assert FrozenRepoIndex._eval_c_preproc_cond_3val("9223372036854775808LL", tmac) is None
+    assert FrozenRepoIndex._eval_c_preproc_cond_3val("9223372036854775808", tmac) is None
+    assert FrozenRepoIndex._eval_c_preproc_cond_3val("9223372036854775808ULL", tmac) is True
+    assert FrozenRepoIndex._eval_c_preproc_cond_3val("0x8000000000000000LL > 0", tmac) is True
+    assert FrozenRepoIndex._eval_c_preproc_cond_3val("01000000000000000000000LL > 0", tmac) is True
+    assert FrozenRepoIndex._eval_c_preproc_cond_3val("-1 < (1 << 2U)", tmac) is True
+    assert FrozenRepoIndex._eval_c_preproc_cond_3val("-1 < (1 ? 1 : (1 / 0))", tmac) is True
+
+    # Downstream FrozenRepoIndex + U5 reachability proof for `-1 < (1 ? 1 : (CFG + 1U))` and `-1 < (1 ? 1 : (1U / 0))`
+    for idx_g, guard_expr in enumerate(("-1 < (1 ? 1 : (CFG + 1U))", "-1 < (1 ? 1 : (1U / 0))")):
+        c_dir = tmp_path / f"r5_g2_01b_dis_{idx_g}"
+        (c_dir / "include").mkdir(parents=True)
+        (c_dir / "src").mkdir(parents=True)
+        (c_dir / "include" / "api.h").write_text("int public_lib_op(int x);\n", encoding="utf-8")
+        (c_dir / "src" / "init.c").write_text(
+            '#include "../include/api.h"\n'
+            "int public_lib_op(int x) { return x + 1; }\n"
+            f"#if {guard_expr}\n"
+            "int main(void) { return public_lib_op(0); }\n"
+            "#endif\n",
+            encoding="utf-8",
+        )
+        c_idx = FrozenRepoIndex(c_dir)
+        assert c_idx.has_monolithic_entry_roots is False
+        c_sh = build_coverage_shards(c_dir, scope_files=["src/init.c"])
+        sb = build_obligation_gap_slice(
+            c_dir,
+            {
+                "candidate_id": f"r5-g2-01b-{idx_g}",
+                "taxonomy_class": "S1",
+                "location": "src/init.c:2-2",
+                "title": "public_lib_op check",
+                "description": "library exported API",
+            },
+            scope_graph=c_sh["graph"],
+            repo_index=c_idx,
+        )
+        assert sb["enclosing_reachability_census"]["status"] == "exported_public_api_no_intree_caller"
+
+    # Unknown `-1 < (1 ? 1 : CFG)` MUST NOT falsely mark `#else` branch disabled!
+    c_unk = tmp_path / "r5_g2_01b_unk_else"
+    (c_unk / "src").mkdir(parents=True)
+    (c_unk / "src" / "init.c").write_text(
+        "#if -1 < (1 ? 1 : CFG)\n"
+        "int helper_a(void) { return 1; }\n"
+        "#else\n"
+        "int main(void) { return 0; }\n"
+        "#endif\n",
+        encoding="utf-8",
+    )
+    assert FrozenRepoIndex(c_unk).has_monolithic_entry_roots is True
+
+    # 2. G3-02: All 6 Round-5 malformed streams retain 100% of conservative liability through proxy + global ledger!
+    anth_unindexed_start = (
+        b"event: message_start\n"
+        b'data: {"type":"message_start","message":{"usage":{"input_tokens":50,"output_tokens":0}}}\n\n'
+        b"event: content_block_start\n"
+        b'data: {"type":"content_block_start","content_block":{"type":"text","text":""}}\n\n'
+        b"event: message_delta\n"
+        b'data: {"type":"message_delta","usage":{"output_tokens":12}}\n\n'
+        b"event: message_stop\n"
+        b'data: {"type":"message_stop"}\n\n'
+    )
+    anth_unindexed_stop = (
+        b"event: message_start\n"
+        b'data: {"type":"message_start","message":{"usage":{"input_tokens":50,"output_tokens":0}}}\n\n'
+        b"event: content_block_stop\n"
+        b'data: {"type":"content_block_stop"}\n\n'
+        b"event: message_delta\n"
+        b'data: {"type":"message_delta","usage":{"output_tokens":12}}\n\n'
+        b"event: message_stop\n"
+        b'data: {"type":"message_stop"}\n\n'
+    )
+    anth_reused_block = (
+        b"event: message_start\n"
+        b'data: {"type":"message_start","message":{"usage":{"input_tokens":50,"output_tokens":0}}}\n\n'
+        b"event: content_block_start\n"
+        b'data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n'
+        b"event: content_block_stop\n"
+        b'data: {"type":"content_block_stop","index":0}\n\n'
+        b"event: content_block_start\n"
+        b'data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n'
+        b"event: content_block_stop\n"
+        b'data: {"type":"content_block_stop","index":0}\n\n'
+        b"event: message_delta\n"
+        b'data: {"type":"message_delta","usage":{"output_tokens":12}}\n\n'
+        b"event: message_stop\n"
+        b'data: {"type":"message_stop"}\n\n'
+    )
+    anth_bad_cc_buckets = json.dumps({
+        "type": "message",
+        "stop_reason": "end_turn",
+        "usage": {
+            "input_tokens": 50,
+            "output_tokens": 12,
+            "cache_creation_input_tokens": 4,
+            "cache_creation": {"ephemeral_5m_input_tokens": 4, "ephemeral_1h_input_tokens": 4},
+        },
+    }).encode("utf-8")
+    anth_good_indexed_sse = (
+        b"event: message_start\n"
+        b'data: {"type":"message_start","message":{"usage":{"input_tokens":50,"output_tokens":0,"cache_creation_input_tokens":4,"cache_creation":{"ephemeral_5m_input_tokens":2,"ephemeral_1h_input_tokens":2}}}}\n\n'
+        b"event: content_block_start\n"
+        b'data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n'
+        b"event: content_block_delta\n"
+        b'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}\n\n'
+        b"event: content_block_stop\n"
+        b'data: {"type":"content_block_stop","index":0}\n\n'
+        b"event: message_delta\n"
+        b'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":12}}\n\n'
+        b"event: message_stop\n"
+        b'data: {"type":"message_stop"}\n\n'
+    )
+    oai_choice_after_usage = (
+        b'data: {"choices":[{"index":0,"delta":{"content":"a"},"finish_reason":"stop"}],"usage":null}\n\n'
+        b'data: {"choices":[],"usage":{"prompt_tokens":6,"completion_tokens":2,"total_tokens":8}}\n\n'
+        b'data: {"choices":[{"index":1,"delta":{"content":"extra"},"finish_reason":"stop"}]}\n\n'
+        b"data: [DONE]\n\n"
+    )
+    oai_repeated_finished_choice = (
+        b'data: {"choices":[{"index":0,"delta":{"content":"a"},"finish_reason":"stop"}],"usage":null}\n\n'
+        b'data: {"choices":[{"index":0,"delta":{"content":"more"},"finish_reason":"stop"}],"usage":null}\n\n'
+        b'data: {"choices":[],"usage":{"prompt_tokens":6,"completion_tokens":2,"total_tokens":8}}\n\n'
+        b"data: [DONE]\n\n"
+    )
+
+    assert bench_v50._parse_anthropic_usage_strict_v5(anth_unindexed_start, is_sse=True) is None
+    assert bench_v50._parse_anthropic_usage_strict_v5(anth_unindexed_stop, is_sse=True) is None
+    assert bench_v50._parse_anthropic_usage_strict_v5(anth_reused_block, is_sse=True) is None
+    assert bench_v50._parse_anthropic_usage_strict_v5(anth_bad_cc_buckets, is_sse=False) is None
+    assert bench_v50._parse_anthropic_usage_strict_v5(anth_good_indexed_sse, is_sse=True) == {
+        "uncached_in": 54,
+        "cached_in": 0,
+        "out": 12,
+    }
+    assert bench_v50._parse_openai_usage_strict_v5(oai_choice_after_usage, is_sse=True) is None
+    assert bench_v50._parse_openai_usage_strict_v5(oai_repeated_finished_choice, is_sse=True) is None
+
+    r5_payloads: dict[str, tuple[str, bytes]] = {
+        "anth_unindexed_start": ("text/event-stream", anth_unindexed_start),
+        "anth_unindexed_stop": ("text/event-stream", anth_unindexed_stop),
+        "anth_reused_block": ("text/event-stream", anth_reused_block),
+        "anth_bad_cc_buckets": ("application/json", anth_bad_cc_buckets),
+        "anth_good_indexed_sse": ("text/event-stream", anth_good_indexed_sse),
+        "oai_choice_after_usage": ("text/event-stream", oai_choice_after_usage),
+        "oai_repeated_finished_choice": ("text/event-stream", oai_repeated_finished_choice),
+    }
+    r5_mode: dict[str, str] = {"mode": "anth_unindexed_start"}
+
+    class Round5BillingUpstream(BaseHTTPRequestHandler):
+        def log_message(self, *args: Any) -> None:
+            pass
+
+        def do_POST(self) -> None:
+            raw_len = int(self.headers.get("Content-Length") or 0)
+            _ = self.rfile.read(raw_len)
+            ctype, payload = r5_payloads[r5_mode["mode"]]
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    srv_r5 = ThreadingHTTPServer(("127.0.0.1", 0), Round5BillingUpstream)
+    threading.Thread(target=srv_r5.serve_forever, daemon=True).start()
+    up_r5_url = f"http://127.0.0.1:{srv_r5.server_port}"
+    try:
+        ledger_r5 = bench_v50.GlobalRmbLedger(tmp_path / "r5_ledger.json", global_cap_rmb=20.0, phase_name="r5_test")
+        for mname, suffix, stream_flag, expect_retained in (
+            ("anth_unindexed_start", "/v1/messages", True, True),
+            ("anth_unindexed_stop", "/v1/messages", True, True),
+            ("anth_reused_block", "/v1/messages", True, True),
+            ("anth_bad_cc_buckets", "/v1/messages", False, True),
+            ("oai_choice_after_usage", "/v1/chat/completions", True, True),
+            ("oai_repeated_finished_choice", "/v1/chat/completions", True, True),
+            ("anth_good_indexed_sse", "/v1/messages", True, False),
+        ):
+            r5_mode["mode"] = mname
+            before_tot = ledger_r5.total_rmb()
+            with bench_v50.BailianRmbMeteringProxy(
+                api_key="dummy-key",
+                model="qwen3.8-max",
+                cell_id=f"c_r5_{mname}",
+                log_dir=tmp_path / f"log_r5_{mname}",
+                global_ledger=ledger_r5,
+                cell_cap_rmb=5.0,
+                max_requests=64,
+                openai_upstream=up_r5_url,
+                anthropic_upstream=up_r5_url,
+            ) as prx:
+                body_d: dict[str, Any] = {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 1000}
+                if stream_flag:
+                    body_d["stream"] = True
+                req = urllib.request.Request(
+                    prx.base_url + suffix,
+                    data=json.dumps(body_d).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    _ = resp.read()
+            sm = prx.summary()
+            delta_ledger = round(ledger_r5.total_rmb() - before_tot, 6)
+            assert abs(delta_ledger - sm["cell_rmb"]) < 1e-5
+            if expect_retained:
+                assert sm["unresolved_usage_retained_count"] == 1, f"{mname} failed conservative retention: {sm}"
+                assert sm["cell_rmb"] >= 0.036, f"{mname} under-retained worst_case_rmb: {sm}"
+            else:
+                assert sm["unresolved_usage_retained_count"] == 0, f"{mname} rejected valid indexed SSE: {sm}"
+                assert 0.0 < sm["cell_rmb"] < 0.005
+    finally:
+        srv_r5.shutdown()
+        srv_r5.server_close()
+
+    # 3. G3-06A & G3-06B: Zero positional fallback on renamed/substituted registries, agreement between
+    #    master & specs `phase4_core10_snapshot_ids`, AND cohort enforcement across scheduling, blind-packet,
+    #    scoring, and operational recovery execution!
+    def _write_r5_registry(
+        root_dir: Path,
+        *,
+        rename_map: dict[str, str] | None = None,
+        master_c10: list[str] | None = None,
+        specs_c10: list[str] | None = None,
+    ) -> list[str]:
+        rmap = rename_map or {}
+        sealed_d = root_dir / "sealed_manifests"
+        sealed_d.mkdir(parents=True, exist_ok=True)
+        snaps: dict[str, dict[str, Any]] = {}
+        pub_snaps: dict[str, dict[str, Any]] = {}
+        tb_pairs: dict[str, dict[str, str]] = {}
+        core_ids: list[str] = []
+
+        for raw_sid, lang, role in (
+            ("C3_c_alpha", "c", "clean_control"),
+            ("C3_c_beta", "c", "seeded"),
+            ("C4_rust_alpha", "rust", "seeded"),
+            ("C4_rust_beta", "rust", "clean_control"),
+        ):
+            sid = rmap.get(raw_sid, raw_sid)
+            fname = f"{sid}.c" if lang == "c" else f"{sid}.rs"
+            snaps[sid] = {
+                "sandbox_name": sid.lower(), "track": "Track C", "track_code": "C",
+                "language": lang, "source_kernel": "synth", "domain_note": "d",
+                "manifest": [fname], "pair_role": role, "in_phase4_core10": True,
+            }
+            pub_snaps[sid] = {"manifest_sha256": {fname: "a" * 64}}
+            core_ids.append(sid)
+
+        for idx_b in range(5, 11):
+            pid = f"B{idx_b}_pair"
+            raw_pre, raw_post = f"B{idx_b}_alpha", f"B{idx_b}_beta"
+            pre_sid, post_sid = rmap.get(raw_pre, raw_pre), rmap.get(raw_post, raw_post)
+            tb_pairs[pid] = {"pair_id": pid, "prefix_snapshot_id": pre_sid, "postfix_snapshot_id": post_sid}
+            in_core = idx_b in (5, 6)
+            for sid, role in ((pre_sid, "pre_fix"), (post_sid, "post_fix")):
+                snaps[sid] = {
+                    "sandbox_name": sid.lower(), "track": "Track B", "track_code": "B",
+                    "language": "c", "source_kernel": "synth", "domain_note": "d",
+                    "manifest": [f"{sid}.c"], "pair_role": role, "pair_id": pid, "in_phase4_core10": in_core,
+                }
+                pub_snaps[sid] = {"manifest_sha256": {f"{sid}.c": "b" * 64}}
+                if in_core:
+                    core_ids.append(sid)
+
+        for idx_a, lang in ((7, "rust"), (8, "rust"), (9, "rust"), (10, "c"), (11, "c"), (12, "c")):
+            raw_sid = f"A{idx_a}_{lang}"
+            sid = rmap.get(raw_sid, raw_sid)
+            fname = f"{sid}.c" if lang == "c" else f"{sid}.rs"
+            in_core = idx_a in (7, 10)
+            snaps[sid] = {
+                "sandbox_name": sid.lower(), "track": "Track A", "track_code": "A",
+                "language": lang, "source_kernel": "synth", "domain_note": "d",
+                "manifest": [fname], "pair_role": "open_ended", "in_phase4_core10": in_core,
+            }
+            pub_snaps[sid] = {"manifest_sha256": {fname: "c" * 64}}
+            if in_core:
+                core_ids.append(sid)
+
+        freeze_p = root_dir / "v50_code_freeze_seal.json"
+        specs_p = sealed_d / "fresh_holdout_v5_specs.json"
+        pub_p = sealed_d / "public_snapshots_manifest.json"
+        tb_p = sealed_d / "track_b_v5_gt_manifest.json"
+        master_p = sealed_d / "fresh_holdout_v5_master_seal.json"
+
+        freeze_p.write_text(json.dumps({"frozen_v50_commit_sha": "3" * 40, "sealed_at_epoch_s": 1_800_000_000.0}), encoding="utf-8")
+        specs_doc: dict[str, Any] = {"snapshots": snaps}
+        if specs_c10 is not None:
+            specs_doc["phase4_core10_snapshot_ids"] = specs_c10
+        specs_p.write_text(json.dumps(specs_doc), encoding="utf-8")
+        pub_p.write_text(json.dumps({"snapshots": pub_snaps}), encoding="utf-8")
+        tb_p.write_text(json.dumps({"pairs": tb_pairs}), encoding="utf-8")
+        master_doc: dict[str, Any] = {
+            "v50_code_freeze_seal_sha256": bench_v50._sha256_file(freeze_p),
+            "sealed_at_epoch_s": 1_800_000_200.0,
+            "manifest_files_sha256": {
+                "fresh_holdout_v5_specs.json": bench_v50._sha256_file(specs_p),
+                "public_snapshots_manifest.json": bench_v50._sha256_file(pub_p),
+                "track_b_v5_gt_manifest.json": bench_v50._sha256_file(tb_p),
+            },
+        }
+        if master_c10 is not None:
+            master_doc["phase4_core10_snapshot_ids"] = master_c10
+        master_p.write_text(json.dumps(master_doc), encoding="utf-8")
+        return core_ids
+
+    # 3a. G3-06A: Replacement registries missing A7, B5, or C3 MUST be rejected (NO positional fallback!)
+    for tag, rmap in (
+        ("no_a7", {"A7_rust": "A13_rust"}),
+        ("no_b5", {"B5_alpha": "B11_alpha", "B5_beta": "B11_beta"}),
+        ("no_c3", {"C3_c_alpha": "C9_c_alpha", "C3_c_beta": "C9_c_beta"}),
+    ):
+        d_sub = tmp_path / f"r5_g3_06a_{tag}"
+        sub_core = _write_r5_registry(d_sub, rename_map=rmap)
+        _write_r5_registry(d_sub, rename_map=rmap, master_c10=sub_core)
+        with pytest.raises(RuntimeError, match="refusing positional fallback"):
+            bench_v50.load_tier_registry(d_sub, "fresh_holdout_v5", verify_git_head=False)
+
+    # 3b. G3-06A: Contradictory `phase4_core10_snapshot_ids` in specs vs master MUST be rejected!
+    d_contra = tmp_path / "r5_g3_06a_contra"
+    canon_core = _write_r5_registry(d_contra)
+    bad_specs_core = [sid if sid != "A7_rust" else "A8_rust" for sid in canon_core]
+    _write_r5_registry(d_contra, master_c10=canon_core, specs_c10=bad_specs_core)
+    with pytest.raises(RuntimeError, match="Contradictory `phase4_core10_snapshot_ids`"):
+        bench_v50.load_tier_registry(d_contra, "fresh_holdout_v5", verify_git_head=False)
+
+    # 3c. G3-06B: Valid canonical 22-snapshot registry rejects explicit out-of-cohort & partial overrides
+    #     across scheduling, blind-packet construction, AND ITT scoring — while permitting operational
+    #     recovery subset execution inside the registered cohort and preserving the 180/60-cell ITT denominator!
+    d_canon = tmp_path / "r5_g3_06b_canon"
+    canon_core = _write_r5_registry(d_canon)
+    _write_r5_registry(d_canon, master_c10=canon_core, specs_c10=canon_core)
+    reg_c = bench_v50.load_tier_registry(d_canon, "fresh_holdout_v5", verify_git_head=False)
+    specs_c = reg_c["specs"]
+
+    sub_b6b7_a8 = [
+        "C3_c_alpha", "C3_c_beta", "C4_rust_alpha", "C4_rust_beta",
+        "B6_alpha", "B6_beta", "B7_alpha", "B7_beta",
+        "A8_rust", "A10_c",
+    ]
+    unmatched_b5678 = [
+        "C3_c_alpha", "C3_c_beta", "C4_rust_alpha", "C4_rust_beta",
+        "B5_alpha", "B6_alpha", "B7_beta", "B8_beta",
+        "A7_rust", "A10_c",
+    ]
+    partial_in_cohort = ["C3_c_alpha", "B5_alpha"]
+
+    bench_v50.build_blind_packet_v50(d_canon, tier="fresh_holdout_v5", phase_tag="phase4_core10", verify_git_head=False)
+    vp_p4 = d_canon / "blind_audit" / "phase4_core10" / "verdicts.json"
+    vp_p4.write_text(json.dumps({"verdicts": []}), encoding="utf-8")
+
+    for bad_override in (sub_b6b7_a8, unmatched_b5678, partial_in_cohort):
+        with pytest.raises(ValueError):
+            bench_v50.build_prespecified_cell_schedule(
+                "phase4_core10",
+                specs_c,
+                bench_v50.prespecified_models_for_phase("phase4_core10"),
+                requested_snapshots=bad_override,
+            )
+        with pytest.raises(ValueError):
+            bench_v50.build_blind_packet_v50(
+                d_canon,
+                tier="fresh_holdout_v5",
+                phase_tag="phase4_core10",
+                snapshot_ids=set(bad_override),
+                verify_git_head=False,
+            )
+        with pytest.raises(ValueError):
+            bench_v50.seal_and_unblind_verdicts_v50(
+                d_canon,
+                tier="fresh_holdout_v5",
+                phase_tag="phase4_core10",
+                verdicts_path=vp_p4,
+                requested_snapshots=bad_override,
+                verify_git_head=False,
+            )
+
+    # Operational execution recovery allows in-cohort subset, rejects out-of-cohort snapshot,
+    # and scoring preserves the full 180-cell prespecified ITT denominator!
+    assert bench_v50.resolve_phase_snapshots(
+        "phase4_core10_qwen38_max", specs_c, partial_in_cohort, allow_recovery_subset=True
+    ) == ["C3_c_alpha", "B5_alpha"]
+    with pytest.raises(ValueError, match="out-of-cohort"):
+        bench_v50.resolve_phase_snapshots(
+            "phase4_core10_qwen38_max", specs_c, ["C3_c_alpha", "B7_alpha"], allow_recovery_subset=True
+        )
+    scored_p4 = bench_v50.seal_and_unblind_verdicts_v50(
+        d_canon,
+        tier="fresh_holdout_v5",
+        phase_tag="phase4_core10",
+        verdicts_path=vp_p4,
+        verify_git_head=False,
+    )
+    assert scored_p4["prespecified_schedule_cells"] == 180

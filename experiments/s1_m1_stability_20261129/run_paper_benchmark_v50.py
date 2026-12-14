@@ -514,10 +514,14 @@ def _validate_openai_usage_dict(u: Any) -> dict[str, int] | None:
         if not isinstance(details, dict):
             return None
         for dk, dv in details.items():
-            if str(dk).endswith("_tokens"):
-                dv_i = _strict_nonneg_int(dv)
-                if dv_i is None or dv_i > prompt_tok:
-                    return None
+            dv_i = _strict_nonneg_int(dv)
+            if dv_i is None or dv_i > prompt_tok:
+                return None
+        prompt_mod_sum = sum(
+            int(details[k]) for k in ("audio_tokens", "text_tokens", "image_tokens") if k in details
+        )
+        if prompt_mod_sum > prompt_tok:
+            return None
         if "cached_tokens" in details:
             details_cached = _strict_nonneg_int(details["cached_tokens"])
             if details_cached is None or details_cached > prompt_tok:
@@ -555,10 +559,16 @@ def _validate_openai_usage_dict(u: Any) -> dict[str, int] | None:
         if not isinstance(cdet, dict):
             return None
         for ck, cv in cdet.items():
-            if str(ck).endswith("_tokens"):
-                cv_i = _strict_nonneg_int(cv)
-                if cv_i is None or cv_i > comp_tok:
-                    return None
+            cv_i = _strict_nonneg_int(cv)
+            if cv_i is None or cv_i > comp_tok:
+                return None
+        comp_disjoint_sum = sum(
+            int(cdet[k])
+            for k in ("reasoning_tokens", "audio_tokens", "text_tokens", "accepted_prediction_tokens")
+            if k in cdet
+        )
+        if comp_disjoint_sum > comp_tok:
+            return None
 
     for uk, uv in u.items():
         if str(uk).endswith("_tokens"):
@@ -621,9 +631,7 @@ def _parse_openai_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[str, 
                 pending_event = None
                 payload_s = ln[5:].strip()
                 if payload_s == "[DONE]":
-                    if observed_choices and not observed_choices.issubset(finished_choices):
-                        return None
-                    if not (saw_finish or parsed_u is not None):
+                    if not (bool(observed_choices) and observed_choices == finished_choices and parsed_u is not None):
                         return None
                     saw_done = True
                     continue
@@ -637,19 +645,28 @@ def _parse_openai_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[str, 
                     choices = chunk["choices"]
                     if not isinstance(choices, list):
                         return None
+                    # Reject ANY choice chunk arriving after terminal `usage` was already reported!
+                    if parsed_u is not None and len(choices) > 0:
+                        return None
                     for ch in choices:
                         if not isinstance(ch, dict):
                             return None
                         cidx = ch.get("index", 0)
                         if isinstance(cidx, bool) or not isinstance(cidx, int) or cidx < 0:
                             return None
-                        observed_choices.add(cidx)
+                        if "delta" in ch and ch["delta"] is not None and not isinstance(ch["delta"], dict):
+                            return None
                         fr = ch.get("finish_reason")
-                        if cidx in finished_choices or parsed_u is not None:
-                            if fr is None:
-                                delta = ch.get("delta")
-                                if isinstance(delta, dict) and bool(delta):
-                                    return None
+                        if cidx in finished_choices:
+                            # Finished choice MUST NEVER emit another finish_reason OR any post-finish content!
+                            if fr is not None:
+                                return None
+                            delta = ch.get("delta")
+                            if delta is not None and bool(delta):
+                                return None
+                            if ch.get("message") is not None or ch.get("text") is not None or ch.get("logprobs") is not None:
+                                return None
+                        observed_choices.add(cidx)
                         if fr is not None:
                             if not isinstance(fr, str) or not fr.strip():
                                 return None
@@ -668,9 +685,7 @@ def _parse_openai_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[str, 
                         parsed_u = cand_u
             if pending_event is not None:
                 return None
-            if observed_choices and not observed_choices.issubset(finished_choices):
-                return None
-            if not ((saw_finish or saw_done) and parsed_u is not None):
+            if not (saw_done and saw_finish and bool(observed_choices) and observed_choices == finished_choices and parsed_u is not None):
                 return None
             return parsed_u
 
@@ -684,9 +699,8 @@ def _parse_openai_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[str, 
             for ch in choices_j:
                 if not isinstance(ch, dict):
                     return None
-                if "finish_reason" in ch and (
-                    not isinstance(ch["finish_reason"], str) or not ch["finish_reason"].strip()
-                ):
+                fr_j = ch.get("finish_reason")
+                if not isinstance(fr_j, str) or not fr_j.strip():
                     return None
         return _validate_openai_usage_dict(obj.get("usage"))
     except Exception:
@@ -716,20 +730,26 @@ def _validate_anthropic_extra_usage_fields(
         odet = u["output_tokens_details"]
         if not isinstance(odet, dict):
             return False
+        out_det_sum = 0
         for ok, ov in odet.items():
-            if str(ok).endswith("_tokens"):
-                ov_i = _strict_nonneg_int(ov)
-                if ov_i is None or ov_i > expected_out:
-                    return False
+            ov_i = _strict_nonneg_int(ov)
+            if ov_i is None or ov_i > expected_out:
+                return False
+            out_det_sum += ov_i
+        if out_det_sum > expected_out:
+            return False
     if "cache_creation" in u:
         cc_det = u["cache_creation"]
         if not isinstance(cc_det, dict):
             return False
+        cc_bucket_sum = 0
         for ck, cv in cc_det.items():
-            if str(ck).endswith("_tokens"):
-                cv_i = _strict_nonneg_int(cv)
-                if cv_i is None or cv_i > expected_cc:
-                    return False
+            cv_i = _strict_nonneg_int(cv)
+            if cv_i is None or cv_i > expected_cc:
+                return False
+            cc_bucket_sum += cv_i
+        if cc_bucket_sum != expected_cc:
+            return False
     return True
 
 
@@ -752,6 +772,7 @@ def _parse_anthropic_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[st
             out_tok: int | None = None
             pending_event: str | None = None
             open_content_blocks: set[int] = set()
+            closed_content_blocks: set[int] = set()
             for raw_ln in text.splitlines():
                 ln = raw_ln.strip()
                 if not ln:
@@ -827,26 +848,34 @@ def _parse_anthropic_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[st
                 elif ev_type == "content_block_start":
                     if not saw_start or saw_delta_out:
                         return None
-                    if "index" in ev:
-                        bidx = _strict_nonneg_int(ev["index"])
-                        if bidx is None or bidx in open_content_blocks:
-                            return None
-                        open_content_blocks.add(bidx)
+                    if "index" not in ev:
+                        return None
+                    bidx = _strict_nonneg_int(ev["index"])
+                    if bidx is None or bidx in open_content_blocks or bidx in closed_content_blocks:
+                        return None
+                    if "content_block" in ev and not isinstance(ev["content_block"], dict):
+                        return None
+                    open_content_blocks.add(bidx)
                 elif ev_type == "content_block_delta":
                     if not saw_start or saw_delta_out:
                         return None
-                    if "index" in ev:
-                        bidx = _strict_nonneg_int(ev["index"])
-                        if bidx is None or bidx not in open_content_blocks:
-                            return None
+                    if "index" not in ev:
+                        return None
+                    bidx = _strict_nonneg_int(ev["index"])
+                    if bidx is None or bidx not in open_content_blocks:
+                        return None
+                    if "delta" in ev and not isinstance(ev["delta"], dict):
+                        return None
                 elif ev_type == "content_block_stop":
                     if not saw_start or saw_delta_out:
                         return None
-                    if "index" in ev:
-                        bidx = _strict_nonneg_int(ev["index"])
-                        if bidx is None or bidx not in open_content_blocks:
-                            return None
-                        open_content_blocks.remove(bidx)
+                    if "index" not in ev:
+                        return None
+                    bidx = _strict_nonneg_int(ev["index"])
+                    if bidx is None or bidx not in open_content_blocks:
+                        return None
+                    open_content_blocks.remove(bidx)
+                    closed_content_blocks.add(bidx)
                 elif ev_type == "message_delta":
                     if not saw_start or saw_delta_out or open_content_blocks:
                         return None
@@ -904,6 +933,10 @@ def _parse_anthropic_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[st
         if "type" in obj and obj["type"] != "message":
             return None
         if "stop_reason" in obj and (not isinstance(obj["stop_reason"], str) or not obj["stop_reason"].strip()):
+            return None
+        if "content" in obj and (
+            not isinstance(obj["content"], list) or any(not isinstance(b, dict) for b in obj["content"])
+        ):
             return None
         u = obj.get("usage")
         if not isinstance(u, dict):
@@ -2271,12 +2304,34 @@ def load_tier_registry(out_root: Path, tier: str, *, verify_git_head: bool = Tru
             sp_copy["pair_role"] = norm_role
             validated_specs[sid] = sp_copy
 
-        sealed_core10_ids_raw = master_doc.get("phase4_core10_snapshot_ids")
-        if sealed_core10_ids_raw is None:
-            sealed_core10_ids_raw = raw_specs.get("phase4_core10_snapshot_ids")
-        if sealed_core10_ids_raw is not None:
-            if not isinstance(sealed_core10_ids_raw, list) or not all(isinstance(x, str) for x in sealed_core10_ids_raw):
-                raise RuntimeError("Malformed `phase4_core10_snapshot_ids` in sealed manifests (expected list[str])!")
+        def _validate_sealed_core10_ids_decl(raw_val: Any, source_name: str) -> list[str]:
+            if (
+                not isinstance(raw_val, list)
+                or len(raw_val) != 10
+                or not all(isinstance(x, str) and bool(x.strip()) for x in raw_val)
+                or len(set(raw_val)) != 10
+            ):
+                raise RuntimeError(
+                    f"Malformed `phase4_core10_snapshot_ids` in {source_name} (expected 10 unique non-empty strings)!"
+                )
+            return list(raw_val)
+
+        master_c10: list[str] | None = None
+        if "phase4_core10_snapshot_ids" in master_doc:
+            master_c10 = _validate_sealed_core10_ids_decl(
+                master_doc["phase4_core10_snapshot_ids"], "fresh_holdout_v5_master_seal.json"
+            )
+        specs_c10: list[str] | None = None
+        if "phase4_core10_snapshot_ids" in raw_specs:
+            specs_c10 = _validate_sealed_core10_ids_decl(
+                raw_specs["phase4_core10_snapshot_ids"], "fresh_holdout_v5_specs.json"
+            )
+        if master_c10 is not None and specs_c10 is not None and set(master_c10) != set(specs_c10):
+            raise RuntimeError(
+                f"Contradictory `phase4_core10_snapshot_ids` across sealed manifests: "
+                f"master={sorted(master_c10)} != specs={sorted(specs_c10)}"
+            )
+        sealed_core10_ids_raw = master_c10 if master_c10 is not None else specs_c10
 
         if sealed_core10_ids_raw is not None or any(sp.get("in_phase4_core10") is True for sp in validated_specs.values()):
             try:
@@ -3800,6 +3855,16 @@ def build_blind_packet_v50(
     """Pool findings, strip all arm/model/schema fingerprints, shuffle with fixed seed, isolate `0600` unblind key."""
     registry = load_tier_registry(out_root, tier, verify_git_head=verify_git_head)
     specs = registry["specs"]
+    if is_confirmatory_phase(phase_tag):
+        _ = resolve_phase_snapshots(
+            phase_tag,
+            specs,
+            snapshot_ids,
+            allow_recovery_subset=False,
+            sealed_core10_ids=registry.get("phase4_core10_snapshot_ids"),
+        )
+    elif snapshot_ids is not None:
+        _ = resolve_phase_snapshots(phase_tag, specs, snapshot_ids, allow_recovery_subset=True)
     blind_dir = out_root / "blind_audit" / phase_tag
     vault_dir = out_root / "blind_audit_vault" / phase_tag
     blind_dir.mkdir(parents=True, exist_ok=True)
@@ -3983,26 +4048,48 @@ def build_prespecified_cell_schedule(
     *,
     requested_arms: list[str] | None = None,
     requested_snapshots: list[str] | None = None,
+    sealed_core10_ids: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Construct the exact prespecified Intention-to-Treat schedule independent of observed result files (G3-06)."""
     if not models:
         raise ValueError("Prespecified `models` list must be non-empty.")
-    if requested_snapshots is not None:
-        unknown_sids = [sid for sid in requested_snapshots if sid not in specs]
-        if unknown_sids:
-            raise ValueError(f"Unknown requested_snapshots not in tier specs: {unknown_sids}")
-        sids = list(dict.fromkeys(requested_snapshots))
-    else:
-        sids = default_snapshots_for_phase(phase_tag, specs)
+    sids = resolve_phase_snapshots(
+        phase_tag,
+        specs,
+        requested_snapshots,
+        allow_recovery_subset=False,
+        sealed_core10_ids=sealed_core10_ids,
+    )
+    if is_confirmatory_phase(phase_tag):
+        prespec_models = set(prespecified_models_for_phase(phase_tag))
+        bad_models = [m for m in models if m not in prespec_models]
+        if bad_models:
+            raise ValueError(
+                f"Confirmatory phase {phase_tag!r} rejects unregistered model(s) {bad_models} "
+                f"(registered={sorted(prespec_models)})"
+            )
     if requested_arms is not None:
         unknown_arms = [a for a in requested_arms if a not in ALL_ARMS]
         if unknown_arms:
             raise ValueError(f"Unknown requested_arms: {unknown_arms}")
+        if phase_tag.startswith("phase4_core10") and set(requested_arms) != set(PRIMARY_6_DYNAMIC_ARMS):
+            raise ValueError(
+                f"Confirmatory phase {phase_tag!r} requires all 6 primary dynamic arms {PRIMARY_6_DYNAMIC_ARMS}, "
+                f"got {requested_arms}"
+            )
     schedule: list[dict[str, Any]] = []
     seen_cids: set[str] = set()
     for model in dict.fromkeys(models):
         for sid in sids:
             sp = specs[sid]
+            if is_confirmatory_phase(phase_tag) and requested_arms is not None:
+                allowed_arms = set(default_arms_for_snapshot(phase_tag, sp, None))
+                bad_arms = [a for a in requested_arms if a not in allowed_arms]
+                if bad_arms:
+                    raise ValueError(
+                        f"Confirmatory phase {phase_tag!r} snapshot {sid} rejects out-of-design arm(s) {bad_arms} "
+                        f"(allowed={sorted(allowed_arms)})"
+                    )
             arms = default_arms_for_snapshot(phase_tag, sp, requested_arms)
             for arm in dict.fromkeys(arms):
                 cid = f"{sid}__{model}__{arm}"
@@ -4036,6 +4123,14 @@ def seal_and_unblind_verdicts_v50(
     """Verify Codex 6.3 `BLIND_VERDICTS_VERIFIED` sign-off (when supplied), seal SHA-256, and compute prespecified ITT metrics (G3-06)."""
     registry = load_tier_registry(out_root, tier, verify_git_head=verify_git_head)
     specs = registry["specs"]
+    # Validate confirmatory cohort membership BEFORE writing adjudication_seal.json (G3-06B)
+    _ = resolve_phase_snapshots(
+        phase_tag,
+        specs,
+        requested_snapshots,
+        allow_recovery_subset=False,
+        sealed_core10_ids=registry.get("phase4_core10_snapshot_ids"),
+    )
     blind_dir = out_root / "blind_audit" / phase_tag
     vault_dir = out_root / "blind_audit_vault" / phase_tag
     packet = json.loads((blind_dir / "blind_findings_packet.json").read_text(encoding="utf-8"))
@@ -4090,12 +4185,20 @@ def seal_and_unblind_verdicts_v50(
 
     # G3-06: Construct the primary ITT schedule STRICTLY independently of observed files or unblind_key!
     eff_models = list(scheduled_models) if scheduled_models else prespecified_models_for_phase(phase_tag)
+    if is_confirmatory_phase(phase_tag):
+        prespec_models = prespecified_models_for_phase(phase_tag)
+        if set(eff_models) != set(prespec_models):
+            raise ValueError(
+                f"Confirmatory scoring for {phase_tag!r} requires exact prespecified model cohort "
+                f"{prespec_models}, got {eff_models}"
+            )
     schedule = build_prespecified_cell_schedule(
         phase_tag,
         specs,
         eff_models,
         requested_arms=requested_arms,
         requested_snapshots=requested_snapshots,
+        sealed_core10_ids=registry.get("phase4_core10_snapshot_ids"),
     )
 
     per_cell: dict[str, dict[str, Any]] = {}
@@ -4340,31 +4443,34 @@ def seal_and_unblind_verdicts_v50(
 def derive_prespecified_phase4_core10_ids(specs: dict[str, Any]) -> list[str]:
     """Derive the exact prespecified 10-snapshot Phase 4 core cohort registered in `v50_change_register.json` (G3-06).
 
-    Registered Phase 4 cohort rule:
-      - Track C: all 4 Track C-Holdout snapshots (`C3_c_alpha/beta` + `C4_rust_alpha/beta`);
-      - Track B: first 2 complete matched Track B pairs (`B5` + `B6` = 4 snapshots, validated by authoritative `pair_id`);
-      - Track A: first Rust Track A snapshot (`A7` / `A7_*`) + first C Track A snapshot (`A10` / `A10_*`) = 2 snapshots.
+    Strictly enforces exact registered identities with ZERO positional dictionary-order fallback:
+      - Track C: `C3_c_alpha`, `C3_c_beta`, `C4_rust_alpha`, `C4_rust_beta` (2 C + 2 Rust, each 1 seeded + 1 clean_control);
+      - Track B: `B5_alpha`, `B5_beta`, `B6_alpha`, `B6_beta` (2 complete matched pairs verified via authoritative `pair_id`);
+      - Track A: exact 1 Rust `A7`/`A7_*` snapshot + exact 1 C `A10`/`A10_*` snapshot.
     """
-    c_all = [sid for sid, sp in specs.items() if str(sp.get("track_code") or "").upper() == "C"]
-    b_all = [sid for sid, sp in specs.items() if str(sp.get("track_code") or "").upper() == "B"]
-    a_all = [sid for sid, sp in specs.items() if str(sp.get("track_code") or "").upper() == "A"]
-
-    if len(c_all) < 4 or len(b_all) < 4 or len(a_all) < 2:
-        raise ValueError(
-            f"Cannot derive prespecified Phase 4 core10 cohort: insufficient track snapshots "
-            f"(C={len(c_all)}, B={len(b_all)}, A={len(a_all)})."
-        )
-
-    # 1. Track C: require `C3_c_alpha/beta` + `C4_rust_alpha/beta` when present, else exact 4 balanced Track C snapshots
+    # 1. Track C: exact registered IDs (ZERO positional fallback!)
     reg_c_ids = ["C3_c_alpha", "C3_c_beta", "C4_rust_alpha", "C4_rust_beta"]
-    if all(sid in specs for sid in reg_c_ids):
-        exp_c = list(reg_c_ids)
-    else:
-        exp_c = list(c_all[:4])
+    missing_c = [sid for sid in reg_c_ids if sid not in specs]
+    if missing_c:
+        raise ValueError(
+            f"Registered Phase 4 core10 Track C snapshot(s) missing (refusing positional fallback): {missing_c}"
+        )
+    for sid in reg_c_ids:
+        if str(specs[sid].get("track_code") or "").upper() != "C":
+            raise ValueError(f"Registered Track C snapshot {sid!r} has wrong track_code={specs[sid].get('track_code')!r}")
+    for lang, pair_sids in (("c", ("C3_c_alpha", "C3_c_beta")), ("rust", ("C4_rust_alpha", "C4_rust_beta"))):
+        for sid in pair_sids:
+            if str(specs[sid].get("language") or "").lower() != lang:
+                raise ValueError(f"Registered Track C snapshot {sid!r} must have language={lang!r}")
+        if sorted(_is_clean_control_snapshot(sid, specs[sid]) for sid in pair_sids) != [False, True]:
+            raise ValueError(f"Registered Track C {lang} pair {pair_sids} must have 1 seeded + 1 clean_control")
+    exp_c = list(reg_c_ids)
 
-    # 2. Track B: require authoritative non-empty `pair_id` on every Track B snapshot and complete (pre_fix, post_fix) pairs!
+    # 2. Track B: require authoritative non-empty `pair_id` on EVERY Track B snapshot & exact registered `B5/B6` pairs!
+    b_all = [sid for sid, sp in specs.items() if str(sp.get("track_code") or "").upper() == "B"]
+    if len(b_all) < 4:
+        raise ValueError(f"Cannot derive prespecified Phase 4 core10 Track B cohort: found only {len(b_all)} Track B snapshots.")
     pairs_map: dict[str, dict[str, list[str]]] = {}
-    pair_order: list[str] = []
     for sid in b_all:
         raw_pid = specs[sid].get("pair_id")
         if not isinstance(raw_pid, str) or not raw_pid.strip():
@@ -4374,7 +4480,6 @@ def derive_prespecified_phase4_core10_ids(specs: dict[str, Any]) -> list[str]:
         pid = raw_pid.strip()
         if pid not in pairs_map:
             pairs_map[pid] = {"pre": [], "post": []}
-            pair_order.append(pid)
         role_k = "post" if _is_clean_control_snapshot(sid, specs[sid]) else "pre"
         pairs_map[pid][role_k].append(sid)
 
@@ -4385,36 +4490,38 @@ def derive_prespecified_phase4_core10_ids(specs: dict[str, Any]) -> list[str]:
             )
 
     reg_b_ids = ["B5_alpha", "B5_beta", "B6_alpha", "B6_beta"]
-    if all(sid in specs for sid in reg_b_ids):
-        b5_pids = {str(specs["B5_alpha"]["pair_id"]).strip(), str(specs["B5_beta"]["pair_id"]).strip()}
-        b6_pids = {str(specs["B6_alpha"]["pair_id"]).strip(), str(specs["B6_beta"]["pair_id"]).strip()}
-        if len(b5_pids) != 1 or len(b6_pids) != 1 or b5_pids == b6_pids:
-            raise ValueError(
-                f"Registered B5/B6 snapshots do not form two distinct matched pairs: B5={b5_pids}, B6={b6_pids}"
-            )
-        exp_b = list(reg_b_ids)
-    else:
-        if len(pair_order) < 2:
-            raise ValueError(f"Expected at least 2 complete Track B pairs, found {len(pair_order)}")
-        exp_b = []
-        for pid in pair_order[:2]:
-            exp_b.extend(pairs_map[pid]["pre"])
-            exp_b.extend(pairs_map[pid]["post"])
+    missing_b = [sid for sid in reg_b_ids if sid not in specs]
+    if missing_b:
+        raise ValueError(
+            f"Registered Phase 4 core10 Track B snapshot(s) missing (refusing positional fallback): {missing_b}"
+        )
+    for sid in reg_b_ids:
+        if str(specs[sid].get("track_code") or "").upper() != "B":
+            raise ValueError(f"Registered Track B snapshot {sid!r} has wrong track_code={specs[sid].get('track_code')!r}")
+    b5_pids = {str(specs["B5_alpha"]["pair_id"]).strip(), str(specs["B5_beta"]["pair_id"]).strip()}
+    b6_pids = {str(specs["B6_alpha"]["pair_id"]).strip(), str(specs["B6_beta"]["pair_id"]).strip()}
+    if len(b5_pids) != 1 or len(b6_pids) != 1 or b5_pids == b6_pids:
+        raise ValueError(
+            f"Registered B5/B6 snapshots do not form two distinct matched pairs: B5={b5_pids}, B6={b6_pids}"
+        )
+    if sorted(_is_clean_control_snapshot(s, specs[s]) for s in ("B5_alpha", "B5_beta")) != [False, True]:
+        raise ValueError("Registered B5 pair must contain 1 pre_fix and 1 post_fix snapshot")
+    if sorted(_is_clean_control_snapshot(s, specs[s]) for s in ("B6_alpha", "B6_beta")) != [False, True]:
+        raise ValueError("Registered B6 pair must contain 1 pre_fix and 1 post_fix snapshot")
+    exp_b = list(reg_b_ids)
 
-    # 3. Track A: require first Rust (`A7` / `A7_*`) and first C (`A10` / `A10_*`) when registered IDs exist
-    a_rust_all = [sid for sid in a_all if str(specs[sid].get("language") or "").lower() == "rust"]
-    a_c_all = [sid for sid in a_all if str(specs[sid].get("language") or "").lower() == "c"]
-    if not a_rust_all or not a_c_all:
-        raise ValueError(f"Track A requires at least 1 Rust and 1 C snapshot (rust={a_rust_all}, c={a_c_all})")
-
-    a7_matches = [sid for sid in a_rust_all if sid == "A7" or sid.startswith("A7_")]
-    a10_matches = [sid for sid in a_c_all if sid == "A10" or sid.startswith("A10_")]
-    if a7_matches and a10_matches:
-        if len(a7_matches) != 1 or len(a10_matches) != 1:
-            raise ValueError(f"Ambiguous registered Track A core snapshots: A7={a7_matches}, A10={a10_matches}")
-        exp_a = [a7_matches[0], a10_matches[0]]
-    else:
-        exp_a = [a_rust_all[0], a_c_all[0]]
+    # 3. Track A: exact registered first Rust (`A7`/`A7_*`) and first C (`A10`/`A10_*`) with ZERO positional fallback!
+    a_all = [sid for sid, sp in specs.items() if str(sp.get("track_code") or "").upper() == "A"]
+    all_a7 = [sid for sid in specs if sid == "A7" or sid.startswith("A7_")]
+    all_a10 = [sid for sid in specs if sid == "A10" or sid.startswith("A10_")]
+    a7_matches = [sid for sid in a_all if (sid == "A7" or sid.startswith("A7_")) and str(specs[sid].get("language") or "").lower() == "rust"]
+    a10_matches = [sid for sid in a_all if (sid == "A10" or sid.startswith("A10_")) and str(specs[sid].get("language") or "").lower() == "c"]
+    if len(a7_matches) != 1 or all_a7 != a7_matches or len(a10_matches) != 1 or all_a10 != a10_matches:
+        raise ValueError(
+            f"Registered Phase 4 core10 Track A snapshots missing or ambiguous (refusing positional fallback): "
+            f"A7_rust={a7_matches} (all_A7={all_a7}), A10_c={a10_matches} (all_A10={all_a10})"
+        )
+    exp_a = [a7_matches[0], a10_matches[0]]
 
     return exp_c + exp_b + exp_a
 
@@ -4511,7 +4618,12 @@ def default_arms_for_snapshot(phase: str, spec: dict[str, Any], requested_arms: 
     raise ValueError(f"Unrecognized phase {phase!r} for default arm schedule; pass --arms explicitly.")
 
 
-def default_snapshots_for_phase(phase: str, specs: dict[str, Any]) -> list[str]:
+def default_snapshots_for_phase(
+    phase: str,
+    specs: dict[str, Any],
+    *,
+    sealed_core10_ids: list[str] | None = None,
+) -> list[str]:
     if phase == "dev_calibration":
         missing = [sid for sid in DEV20_CALIBRATION_5_SNAPSHOTS if sid not in specs]
         if missing:
@@ -4526,8 +4638,62 @@ def default_snapshots_for_phase(phase: str, specs: dict[str, Any]) -> list[str]:
             raise ValueError("phase3_confirmatory tier registry has no snapshots")
         return list(specs.keys())
     if phase.startswith("phase4_core10"):
-        return validate_phase4_core10_selection(specs)
+        return validate_phase4_core10_selection(specs, sealed_core10_ids=sealed_core10_ids)
     raise ValueError(f"Unrecognized phase {phase!r} for default snapshot schedule; pass --snapshots explicitly.")
+
+
+def resolve_phase_snapshots(
+    phase_tag: str,
+    specs: dict[str, Any],
+    requested_snapshots: list[str] | set[str] | None = None,
+    *,
+    allow_recovery_subset: bool = False,
+    sealed_core10_ids: list[str] | None = None,
+) -> list[str]:
+    """Validate and resolve snapshot selection across execution, blind-packet, and ITT scoring (G3-06B).
+
+    For confirmatory phases:
+      - Always validates the complete prespecified registered cohort first (even when explicit overrides are supplied).
+      - Rejects ANY out-of-cohort snapshot substitution.
+      - Permits partial subsets ONLY when `allow_recovery_subset=True` (operational cell execution recovery),
+        never during blind-packet construction or ITT scoring (preserving the complete prespecified ITT denominator).
+    """
+    req_list: list[str] | None = None
+    if requested_snapshots is not None:
+        req_list = list(dict.fromkeys(str(sid) for sid in requested_snapshots))
+        if not req_list:
+            raise ValueError("Explicit requested_snapshots cannot be empty.")
+        unknown_sids = [sid for sid in req_list if sid not in specs]
+        if unknown_sids:
+            raise ValueError(f"Unknown requested_snapshots not in tier specs: {unknown_sids}")
+
+    if is_confirmatory_phase(phase_tag):
+        registered_sids = default_snapshots_for_phase(
+            phase_tag, specs, sealed_core10_ids=sealed_core10_ids
+        )
+        if req_list is None:
+            return registered_sids
+        reg_set = set(registered_sids)
+        req_set = set(req_list)
+        out_of_cohort = [sid for sid in req_list if sid not in reg_set]
+        if out_of_cohort:
+            raise ValueError(
+                f"Confirmatory phase {phase_tag!r} rejects out-of-cohort snapshot(s) {out_of_cohort} "
+                f"(registered cohort={sorted(reg_set)})"
+            )
+        if not allow_recovery_subset:
+            if req_set != reg_set:
+                raise ValueError(
+                    f"Confirmatory phase {phase_tag!r} requires the complete prespecified cohort "
+                    f"({len(reg_set)} snapshots) to preserve the ITT denominator; partial override "
+                    f"({len(req_set)} snapshots: {req_list}) is permitted only for operational recovery execution."
+                )
+            return registered_sids
+        return [sid for sid in registered_sids if sid in req_set]
+
+    if req_list is not None:
+        return req_list
+    return default_snapshots_for_phase(phase_tag, specs, sealed_core10_ids=sealed_core10_ids)
 
 
 def validate_resumed_cell_record(
@@ -4755,7 +4921,30 @@ def main(argv: list[str] | None = None) -> int:
             phase_cap_rmb=val_phase_cap,
             billing_channel=channel,
         )
-        sids = args.snapshots or default_snapshots_for_phase(args.phase, specs)
+        sealed_c10 = registry.get("phase4_core10_snapshot_ids")
+        registered_sids = default_snapshots_for_phase(args.phase, specs, sealed_core10_ids=sealed_c10) if (confirmatory or not args.snapshots) else []
+        sids = resolve_phase_snapshots(
+            args.phase,
+            specs,
+            args.snapshots,
+            allow_recovery_subset=True,
+            sealed_core10_ids=sealed_c10,
+        )
+        if confirmatory:
+            prespec_models = prespecified_models_for_phase(args.phase)
+            if args.model not in prespec_models:
+                raise ValueError(
+                    f"Confirmatory phase {args.phase!r} rejects unregistered model {args.model!r} "
+                    f"(registered={prespec_models})"
+                )
+            if args.arms:
+                for sid in sids:
+                    allowed_arms = set(default_arms_for_snapshot(args.phase, specs[sid], None))
+                    bad_arms = [a for a in args.arms if a not in allowed_arms]
+                    if bad_arms:
+                        raise ValueError(
+                            f"Confirmatory phase {args.phase!r} snapshot {sid} rejects out-of-design arm(s) {bad_arms}"
+                        )
         cells_base = args.out_root / args.cells_subdir
         print(
             f"[RUN:{args.phase}|tier={args.tier}] snapshots={len(sids)} model={args.model} "
@@ -4767,7 +4956,8 @@ def main(argv: list[str] | None = None) -> int:
         for snap_idx, sid in enumerate(sids):
             spec = specs[sid]
             snap_arms_base = default_arms_for_snapshot(args.phase, spec, args.arms)
-            ordered_arms = counterbalanced_arms_for_snapshot(snap_arms_base, snap_idx)
+            canon_snap_idx = registered_sids.index(sid) if sid in registered_sids else snap_idx
+            ordered_arms = counterbalanced_arms_for_snapshot(snap_arms_base, canon_snap_idx)
             for arm_ord, arm in enumerate(ordered_arms):
                 cid = f"{sid}__{args.model}__{arm}"
                 cdir = cells_base / cid

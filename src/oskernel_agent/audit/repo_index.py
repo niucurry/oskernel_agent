@@ -730,15 +730,18 @@ class FrozenRepoIndex:
     def _eval_c_preproc_cond_3val(expr: str, test_macros: frozenset[str]) -> bool | None:
         """Evaluate recognized C preprocessor constant/test-macro expressions under C99/C11 64-bit semantics (G2-01B).
 
-        Known operands are represented as `(value, is_unsigned)` matching 64-bit `intmax_t` / `uintmax_t`
-        with usual arithmetic conversions and exact integer division toward zero (zero float rounding).
-        Returns `None` whenever semantics depend on unknown macros or undefined/overflowing operations.
+        Every subexpression evaluates to `(value, is_unsigned)` where `value: int | None` and
+        `is_unsigned: bool | None` (`False`=signed `intmax_t`, `True`=unsigned `uintmax_t`,
+        `None`=unknown signedness from an unexpanded macro), preserving static C99/C11 type
+        promotions independently of value availability, using exact integer division toward zero,
+        and rejecting oversized decimal literals lacking an unsigned suffix.
         """
         _U64_MASK = 0xFFFFFFFFFFFFFFFF
         _I64_MIN = -(1 << 63)
         _I64_MAX = (1 << 63) - 1
         _U64_MAX = (1 << 64) - 1
         _VALID_INT_SUFFIX_RE = re.compile(r"^(?:[uU](?:l|L|ll|LL)?|(?:l|L|ll|LL)[uU]?)?$")
+        _UNKNOWN_VAL: tuple[int | None, bool | None] = (None, None)
 
         def _to_u64(x: int) -> int:
             return x & _U64_MASK
@@ -747,7 +750,7 @@ class FrozenRepoIndex:
             u = x & _U64_MASK
             return u - (1 << 64) if u > _I64_MAX else u
 
-        def _make_int_lit(iv: int, suffix: str) -> tuple[int, bool] | None:
+        def _make_int_lit(iv: int, suffix: str, *, is_decimal: bool) -> tuple[int, bool] | None:
             if not _VALID_INT_SUFFIX_RE.fullmatch(suffix):
                 return None
             if iv < 0 or iv > _U64_MAX:
@@ -756,19 +759,29 @@ class FrozenRepoIndex:
                 return (_to_u64(iv), True)
             if iv <= _I64_MAX:
                 return (iv, False)
+            # C99/C11 §6.4.4.1: unsuffixed/L/LL decimal constants NEVER promote to uintmax_t;
+            # only octal/hexadecimal (and binary) constants may take uintmax_t above INTMAX_MAX.
+            if is_decimal:
+                return None
             return (_to_u64(iv), True)
 
-        def _promote_pair(
-            a: tuple[int, bool] | None,
-            b: tuple[int, bool] | None,
-        ) -> tuple[int, int, bool] | None:
-            if a is None or b is None:
-                return None
-            av, au = a
-            bv, bu = b
-            if au or bu:
-                return (_to_u64(av), _to_u64(bv), True)
-            return (av, bv, False)
+        def _promote_types(au: bool | None, bu: bool | None) -> bool | None:
+            if au is True or bu is True:
+                return True
+            if au is False and bu is False:
+                return False
+            return None
+
+        def _promote_values(
+            a: tuple[int | None, bool | None],
+            b: tuple[int | None, bool | None],
+        ) -> tuple[int | None, int | None, bool | None]:
+            res_u = _promote_types(a[1], b[1])
+            if res_u is None or a[0] is None or b[0] is None:
+                return (None, None, res_u)
+            if res_u is True:
+                return (_to_u64(a[0]), _to_u64(b[0]), True)
+            return (a[0], b[0], False)
 
         def _c_trunc_div(a: int, b: int) -> int:
             q = abs(a) // abs(b)
@@ -781,7 +794,7 @@ class FrozenRepoIndex:
 
         def _repl_defined(m: re.Match[str]) -> str:
             macro = (m.group(1) or m.group(2) or "").strip()
-            return "0" if macro.upper() in test_macros else "__UNKNOWN_CFG__"
+            return "0" if macro.upper() in test_macros else "__UNKNOWN_DEFINED__"
 
         cleaned = re.sub(
             r"\bdefined\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)|\bdefined\s+([A-Za-z_][A-Za-z0-9_]*)",
@@ -819,12 +832,12 @@ class FrozenRepoIndex:
             if raw_tok in ops:
                 tokens.append((raw_tok, raw_tok))
             elif (m_hex := re.fullmatch(r"(0[xX][0-9A-Fa-f]+)([A-Za-z]*)", raw_tok)):
-                lit = _make_int_lit(int(m_hex.group(1), 16), m_hex.group(2))
+                lit = _make_int_lit(int(m_hex.group(1), 16), m_hex.group(2), is_decimal=False)
                 if lit is None:
                     return None
                 tokens.append(("INT", lit))
             elif (m_bin := re.fullmatch(r"(0[bB][01]+)([A-Za-z]*)", raw_tok)):
-                lit = _make_int_lit(int(m_bin.group(1), 2), m_bin.group(2))
+                lit = _make_int_lit(int(m_bin.group(1), 2), m_bin.group(2), is_decimal=False)
                 if lit is None:
                     return None
                 tokens.append(("INT", lit))
@@ -834,9 +847,11 @@ class FrozenRepoIndex:
                     if not all(ch in "01234567" for ch in num_s):
                         return None
                     iv = int(num_s, 8)
+                    is_dec = False
                 else:
                     iv = int(num_s, 10)
-                lit = _make_int_lit(iv, suf_s)
+                    is_dec = True
+                lit = _make_int_lit(iv, suf_s, is_decimal=is_dec)
                 if lit is None:
                     return None
                 tokens.append(("INT", lit))
@@ -849,6 +864,8 @@ class FrozenRepoIndex:
                     tokens.append(("INT", (ord(inner_ch), False)))
                 else:
                     return None
+            elif raw_tok == "__UNKNOWN_DEFINED__":
+                tokens.append(("INT", (None, False)))
             elif raw_tok.upper() == "FALSE":
                 tokens.append(("INT", (0, False)))
             elif raw_tok.upper() == "TRUE":
@@ -857,7 +874,7 @@ class FrozenRepoIndex:
                 if raw_tok.upper() in test_macros:
                     tokens.append(("INT", (0, False)))
                 else:
-                    tokens.append(("INT", None))
+                    tokens.append(("INT", _UNKNOWN_VAL))
             else:
                 return None
 
@@ -868,161 +885,159 @@ class FrozenRepoIndex:
         def _peek() -> tuple[str, Any] | None:
             return tokens[idx_box[0]] if idx_box[0] < len(tokens) else None
 
-        def _k_or(a: tuple[int, bool] | None, b: tuple[int, bool] | None) -> tuple[int, bool] | None:
-            if (a is not None and a[0] != 0) or (b is not None and b[0] != 0):
+        def _k_or(
+            a: tuple[int | None, bool | None],
+            b: tuple[int | None, bool | None],
+        ) -> tuple[int | None, bool | None]:
+            if (a[0] is not None and a[0] != 0) or (b[0] is not None and b[0] != 0):
                 return (1, False)
-            if a is not None and a[0] == 0 and b is not None and b[0] == 0:
+            if a[0] is not None and a[0] == 0 and b[0] is not None and b[0] == 0:
                 return (0, False)
-            return None
+            return (None, False)
 
-        def _k_and(a: tuple[int, bool] | None, b: tuple[int, bool] | None) -> tuple[int, bool] | None:
-            if (a is not None and a[0] == 0) or (b is not None and b[0] == 0):
+        def _k_and(
+            a: tuple[int | None, bool | None],
+            b: tuple[int | None, bool | None],
+        ) -> tuple[int | None, bool | None]:
+            if (a[0] is not None and a[0] == 0) or (b[0] is not None and b[0] == 0):
                 return (0, False)
-            if a is not None and a[0] != 0 and b is not None and b[0] != 0:
+            if a[0] is not None and a[0] != 0 and b[0] is not None and b[0] != 0:
                 return (1, False)
-            return None
+            return (None, False)
 
-        def _parse_ternary() -> tuple[bool, tuple[int, bool] | None]:
+        def _parse_ternary() -> tuple[bool, tuple[int | None, bool | None]]:
             ok, cond = _parse_or()
             if not ok:
-                return False, None
+                return False, _UNKNOWN_VAL
             if _peek() and _peek()[0] == "?":
                 idx_box[0] += 1
                 ok_t, tv = _parse_ternary()
                 if not ok_t or _peek() is None or _peek()[0] != ":":
-                    return False, None
+                    return False, _UNKNOWN_VAL
                 idx_box[0] += 1
                 ok_f, fv = _parse_ternary()
                 if not ok_f:
-                    return False, None
-                if cond is not None:
-                    # Apply C usual arithmetic conversion across selected and unselected branches when both known
-                    if tv is not None and fv is not None:
-                        u_both = tv[1] or fv[1]
-                        sel = tv[0] if cond[0] != 0 else fv[0]
-                        return True, ((_to_u64(sel), True) if u_both else (sel, False))
+                    return False, _UNKNOWN_VAL
+                res_u = _promote_types(tv[1], fv[1])
+                if cond[0] is not None:
                     chosen = tv if cond[0] != 0 else fv
-                    if chosen is not None and not chosen[1] and chosen[0] < 0:
-                        return True, None
-                    return True, chosen
-                if tv is not None and fv is not None:
-                    pr = _promote_pair(tv, fv)
-                    if pr is not None and pr[0] == pr[1]:
-                        return True, (pr[0], pr[2])
-                return True, None
+                    if chosen[0] is None:
+                        return True, (None, res_u)
+                    if res_u is True:
+                        return True, (_to_u64(chosen[0]), True)
+                    if res_u is False:
+                        return True, (chosen[0], False)
+                    return True, (chosen[0], None)
+                tv_p, fv_p, u_p = _promote_values(tv, fv)
+                if tv_p is not None and fv_p is not None and u_p is not None and tv_p == fv_p:
+                    return True, (tv_p, u_p)
+                return True, (None, res_u)
             return True, cond
 
-        def _parse_or() -> tuple[bool, tuple[int, bool] | None]:
+        def _parse_or() -> tuple[bool, tuple[int | None, bool | None]]:
             ok, lhs = _parse_and()
             if not ok:
-                return False, None
+                return False, _UNKNOWN_VAL
             while _peek() and _peek()[0] == "||":
                 idx_box[0] += 1
                 ok_r, rhs = _parse_and()
                 if not ok_r:
-                    return False, None
+                    return False, _UNKNOWN_VAL
                 lhs = _k_or(lhs, rhs)
             return True, lhs
 
-        def _parse_and() -> tuple[bool, tuple[int, bool] | None]:
+        def _parse_and() -> tuple[bool, tuple[int | None, bool | None]]:
             ok, lhs = _parse_bitor()
             if not ok:
-                return False, None
+                return False, _UNKNOWN_VAL
             while _peek() and _peek()[0] == "&&":
                 idx_box[0] += 1
                 ok_r, rhs = _parse_bitor()
                 if not ok_r:
-                    return False, None
+                    return False, _UNKNOWN_VAL
                 lhs = _k_and(lhs, rhs)
             return True, lhs
 
-        def _parse_bitor() -> tuple[bool, tuple[int, bool] | None]:
+        def _parse_bitor() -> tuple[bool, tuple[int | None, bool | None]]:
             ok, lhs = _parse_bitxor()
             if not ok:
-                return False, None
+                return False, _UNKNOWN_VAL
             while _peek() and _peek()[0] == "|":
                 idx_box[0] += 1
                 ok_r, rhs = _parse_bitxor()
                 if not ok_r:
-                    return False, None
-                pr = _promote_pair(lhs, rhs)
-                if pr is None:
-                    lhs = None
+                    return False, _UNKNOWN_VAL
+                av, bv, is_u = _promote_values(lhs, rhs)
+                if av is None or bv is None or is_u is None:
+                    lhs = (None, is_u)
                 else:
-                    av, bv, is_u = pr
                     lhs = (_to_u64(av | bv), True) if is_u else (_to_s64(av | bv), False)
             return True, lhs
 
-        def _parse_bitxor() -> tuple[bool, tuple[int, bool] | None]:
+        def _parse_bitxor() -> tuple[bool, tuple[int | None, bool | None]]:
             ok, lhs = _parse_bitand()
             if not ok:
-                return False, None
+                return False, _UNKNOWN_VAL
             while _peek() and _peek()[0] == "^":
                 idx_box[0] += 1
                 ok_r, rhs = _parse_bitand()
                 if not ok_r:
-                    return False, None
-                pr = _promote_pair(lhs, rhs)
-                if pr is None:
-                    lhs = None
+                    return False, _UNKNOWN_VAL
+                av, bv, is_u = _promote_values(lhs, rhs)
+                if av is None or bv is None or is_u is None:
+                    lhs = (None, is_u)
                 else:
-                    av, bv, is_u = pr
                     lhs = (_to_u64(av ^ bv), True) if is_u else (_to_s64(av ^ bv), False)
             return True, lhs
 
-        def _parse_bitand() -> tuple[bool, tuple[int, bool] | None]:
+        def _parse_bitand() -> tuple[bool, tuple[int | None, bool | None]]:
             ok, lhs = _parse_eq()
             if not ok:
-                return False, None
+                return False, _UNKNOWN_VAL
             while _peek() and _peek()[0] == "&":
                 idx_box[0] += 1
                 ok_r, rhs = _parse_eq()
                 if not ok_r:
-                    return False, None
-                pr = _promote_pair(lhs, rhs)
-                if pr is not None:
-                    av, bv, is_u = pr
-                    lhs = (_to_u64(av & bv), True) if is_u else (_to_s64(av & bv), False)
-                elif (lhs is not None and lhs[0] == 0 and lhs[1]) or (rhs is not None and rhs[0] == 0 and rhs[1]):
-                    lhs = (0, True)
+                    return False, _UNKNOWN_VAL
+                av, bv, is_u = _promote_values(lhs, rhs)
+                if av is None or bv is None or is_u is None:
+                    lhs = (None, is_u)
                 else:
-                    lhs = None
+                    lhs = (_to_u64(av & bv), True) if is_u else (_to_s64(av & bv), False)
             return True, lhs
 
-        def _parse_eq() -> tuple[bool, tuple[int, bool] | None]:
+        def _parse_eq() -> tuple[bool, tuple[int | None, bool | None]]:
             ok, lhs = _parse_rel()
             if not ok:
-                return False, None
+                return False, _UNKNOWN_VAL
             while _peek() and _peek()[0] in ("==", "!="):
                 op = _peek()[0]
                 idx_box[0] += 1
                 ok_r, rhs = _parse_rel()
                 if not ok_r:
-                    return False, None
-                pr = _promote_pair(lhs, rhs)
-                if pr is None:
-                    lhs = None
+                    return False, _UNKNOWN_VAL
+                av, bv, is_u = _promote_values(lhs, rhs)
+                if av is None or bv is None or is_u is None:
+                    lhs = (None, False)
                 else:
-                    av, bv, _is_u = pr
                     res = (av == bv) if op == "==" else (av != bv)
                     lhs = (1 if res else 0, False)
             return True, lhs
 
-        def _parse_rel() -> tuple[bool, tuple[int, bool] | None]:
+        def _parse_rel() -> tuple[bool, tuple[int | None, bool | None]]:
             ok, lhs = _parse_shift()
             if not ok:
-                return False, None
+                return False, _UNKNOWN_VAL
             while _peek() and _peek()[0] in ("<", "<=", ">", ">="):
                 op = _peek()[0]
                 idx_box[0] += 1
                 ok_r, rhs = _parse_shift()
                 if not ok_r:
-                    return False, None
-                pr = _promote_pair(lhs, rhs)
-                if pr is None:
-                    lhs = None
+                    return False, _UNKNOWN_VAL
+                av, bv, is_u = _promote_values(lhs, rhs)
+                if av is None or bv is None or is_u is None:
+                    lhs = (None, False)
                 else:
-                    av, bv, _is_u = pr
                     if op == "<":
                         res = av < bv
                     elif op == "<=":
@@ -1034,28 +1049,32 @@ class FrozenRepoIndex:
                     lhs = (1 if res else 0, False)
             return True, lhs
 
-        def _parse_shift() -> tuple[bool, tuple[int, bool] | None]:
+        def _parse_shift() -> tuple[bool, tuple[int | None, bool | None]]:
             ok, lhs = _parse_add()
             if not ok:
-                return False, None
+                return False, _UNKNOWN_VAL
             while _peek() and _peek()[0] in ("<<", ">>"):
                 op = _peek()[0]
                 idx_box[0] += 1
                 ok_r, rhs = _parse_add()
                 if not ok_r:
-                    return False, None
-                if lhs is None or rhs is None:
-                    lhs = None
+                    return False, _UNKNOWN_VAL
+                av, au = lhs
+                bv_raw, bu = rhs
+                # C99 §6.5.7: shift result type is strictly the promoted left operand type (`au`).
+                if av is None or au is None or bv_raw is None:
+                    lhs = (None, au)
+                elif bu is None and bv_raw < 0:
+                    lhs = (None, au)
                 else:
-                    av, au = lhs
-                    bv, _bu = rhs
+                    bv = _to_u64(bv_raw) if bu else bv_raw
                     if bv < 0 or bv >= 64:
-                        lhs = None
+                        lhs = (None, au)
                     elif op == "<<":
                         if au:
                             lhs = (_to_u64(av << bv), True)
                         elif av < 0 or (av << bv) > _I64_MAX:
-                            lhs = None
+                            lhs = (None, False)
                         else:
                             lhs = (av << bv, False)
                     else:
@@ -1063,93 +1082,84 @@ class FrozenRepoIndex:
                             lhs = (av >> bv, True)
                         elif av < 0:
                             # Implementation-defined signed right-shift of negative -> avoid asserting definitive branch
-                            lhs = None
+                            lhs = (None, False)
                         else:
                             lhs = (av >> bv, False)
             return True, lhs
 
-        def _parse_add() -> tuple[bool, tuple[int, bool] | None]:
+        def _parse_add() -> tuple[bool, tuple[int | None, bool | None]]:
             ok, lhs = _parse_mul()
             if not ok:
-                return False, None
+                return False, _UNKNOWN_VAL
             while _peek() and _peek()[0] in ("+", "-"):
                 op = _peek()[0]
                 idx_box[0] += 1
                 ok_r, rhs = _parse_mul()
                 if not ok_r:
-                    return False, None
-                pr = _promote_pair(lhs, rhs)
-                if pr is None:
-                    lhs = None
+                    return False, _UNKNOWN_VAL
+                av, bv, is_u = _promote_values(lhs, rhs)
+                if av is None or bv is None or is_u is None:
+                    lhs = (None, is_u)
                 else:
-                    av, bv, is_u = pr
                     raw_v = (av + bv) if op == "+" else (av - bv)
                     if is_u:
                         lhs = (_to_u64(raw_v), True)
                     elif raw_v < _I64_MIN or raw_v > _I64_MAX:
-                        lhs = None
+                        lhs = (None, False)
                     else:
                         lhs = (raw_v, False)
             return True, lhs
 
-        def _parse_mul() -> tuple[bool, tuple[int, bool] | None]:
+        def _parse_mul() -> tuple[bool, tuple[int | None, bool | None]]:
             ok, lhs = _parse_unary()
             if not ok:
-                return False, None
+                return False, _UNKNOWN_VAL
             while _peek() and _peek()[0] in ("*", "/", "%"):
                 op = _peek()[0]
                 idx_box[0] += 1
                 ok_r, rhs = _parse_unary()
                 if not ok_r:
-                    return False, None
-                pr = _promote_pair(lhs, rhs)
-                if op == "*":
-                    if pr is not None:
-                        av, bv, is_u = pr
-                        raw_v = av * bv
-                        if is_u:
-                            lhs = (_to_u64(raw_v), True)
-                        elif raw_v < _I64_MIN or raw_v > _I64_MAX:
-                            lhs = None
-                        else:
-                            lhs = (raw_v, False)
-                    elif (lhs is not None and lhs[0] == 0 and lhs[1]) or (rhs is not None and rhs[0] == 0 and rhs[1]):
-                        lhs = (0, True)
+                    return False, _UNKNOWN_VAL
+                av, bv, is_u = _promote_values(lhs, rhs)
+                if av is None or bv is None or is_u is None:
+                    lhs = (None, is_u)
+                elif op == "*":
+                    raw_v = av * bv
+                    if is_u:
+                        lhs = (_to_u64(raw_v), True)
+                    elif raw_v < _I64_MIN or raw_v > _I64_MAX:
+                        lhs = (None, False)
                     else:
-                        lhs = None
-                elif pr is None or pr[1] == 0:
-                    lhs = None
+                        lhs = (raw_v, False)
+                elif bv == 0 or (not is_u and av == _I64_MIN and bv == -1):
+                    lhs = (None, is_u)
+                elif op == "/":
+                    q = _c_trunc_div(av, bv)
+                    lhs = (_to_u64(q), True) if is_u else (q, False)
                 else:
-                    av, bv, is_u = pr
-                    if not is_u and av == _I64_MIN and bv == -1:
-                        lhs = None
-                    elif op == "/":
-                        q = _c_trunc_div(av, bv)
-                        lhs = (_to_u64(q), True) if is_u else (q, False)
-                    else:
-                        q = _c_trunc_div(av, bv)
-                        rem = av - q * bv
-                        lhs = (_to_u64(rem), True) if is_u else (rem, False)
+                    q = _c_trunc_div(av, bv)
+                    rem = av - q * bv
+                    lhs = (_to_u64(rem), True) if is_u else (rem, False)
             return True, lhs
 
-        def _parse_unary() -> tuple[bool, tuple[int, bool] | None]:
+        def _parse_unary() -> tuple[bool, tuple[int | None, bool | None]]:
             tk = _peek()
             if tk is None:
-                return False, None
+                return False, _UNKNOWN_VAL
             if tk[0] == "!":
                 idx_box[0] += 1
                 ok, val = _parse_unary()
                 if not ok:
-                    return False, None
-                return True, (None if val is None else (1 if val[0] == 0 else 0, False))
+                    return False, _UNKNOWN_VAL
+                return True, ((None if val[0] is None else (1 if val[0] == 0 else 0)), False)
             if tk[0] == "~":
                 idx_box[0] += 1
                 ok, val = _parse_unary()
                 if not ok:
-                    return False, None
-                if val is None:
-                    return True, None
+                    return False, _UNKNOWN_VAL
                 v_i, v_u = val
+                if v_i is None or v_u is None:
+                    return True, (None, v_u)
                 return True, ((_to_u64(~v_i), True) if v_u else (_to_s64(~v_i), False))
             if tk[0] == "+":
                 idx_box[0] += 1
@@ -1158,31 +1168,31 @@ class FrozenRepoIndex:
                 idx_box[0] += 1
                 ok, val = _parse_unary()
                 if not ok:
-                    return False, None
-                if val is None:
-                    return True, None
+                    return False, _UNKNOWN_VAL
                 v_i, v_u = val
+                if v_i is None or v_u is None:
+                    return True, (None, v_u)
                 if v_u:
                     return True, (_to_u64(-v_i), True)
                 if v_i == _I64_MIN:
-                    return True, None
+                    return True, (None, False)
                 return True, (-v_i, False)
             if tk[0] == "(":
                 idx_box[0] += 1
                 ok, val = _parse_ternary()
                 if not ok or _peek() is None or _peek()[0] != ")":
-                    return False, None
+                    return False, _UNKNOWN_VAL
                 idx_box[0] += 1
                 return True, val
             if tk[0] == "INT":
                 idx_box[0] += 1
                 return True, tk[1]
-            return False, None
+            return False, _UNKNOWN_VAL
 
         ok_all, result = _parse_ternary()
         if not ok_all or idx_box[0] != len(tokens):
             return None
-        return None if result is None else (result[0] != 0)
+        return None if result[0] is None else (result[0] != 0)
 
     @classmethod
     def _compute_disabled_or_test_lines_c(cls, lines: list[str]) -> set[int]:
