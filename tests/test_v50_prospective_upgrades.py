@@ -1661,6 +1661,54 @@ def test_codex_g3_02_g3_03_strict_usage_settlement_402_incomplete_sse_and_undrai
         srv.server_close()
 
 
+def _mk_canonical_22_holdout_docs() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], list[str]]:
+    snaps: dict[str, dict[str, Any]] = {}
+    pub_snaps: dict[str, dict[str, Any]] = {}
+    tb_pairs: dict[str, dict[str, str]] = {}
+    core10_ids: list[str] = []
+    for sid, lang, role in (
+        ("C3_c_alpha", "c", "clean_control"),
+        ("C3_c_beta", "c", "seeded"),
+        ("C4_rust_alpha", "rust", "seeded"),
+        ("C4_rust_beta", "rust", "clean_control"),
+    ):
+        fname = f"{sid}.c" if lang == "c" else f"{sid}.rs"
+        snaps[sid] = {
+            "sandbox_name": sid.lower(), "track": "Track C", "track_code": "C",
+            "language": lang, "source_kernel": "synth", "domain_note": "d",
+            "manifest": [fname], "pair_role": role, "in_phase4_core10": True,
+        }
+        pub_snaps[sid] = {"manifest_sha256": {fname: "a" * 64}}
+        core10_ids.append(sid)
+    for idx_b in range(5, 11):
+        pid = f"B{idx_b}_pair"
+        pre_sid, post_sid = f"B{idx_b}_alpha", f"B{idx_b}_beta"
+        tb_pairs[pid] = {"pair_id": pid, "prefix_snapshot_id": pre_sid, "postfix_snapshot_id": post_sid}
+        in_core = idx_b in (5, 6)
+        for sid, role in ((pre_sid, "pre_fix"), (post_sid, "post_fix")):
+            snaps[sid] = {
+                "sandbox_name": sid.lower(), "track": "Track B", "track_code": "B",
+                "language": "c", "source_kernel": "synth", "domain_note": "d",
+                "manifest": [f"{sid}.c"], "pair_role": role, "pair_id": pid, "in_phase4_core10": in_core,
+            }
+            pub_snaps[sid] = {"manifest_sha256": {f"{sid}.c": "b" * 64}}
+            if in_core:
+                core10_ids.append(sid)
+    for idx_a, lang in ((7, "rust"), (8, "rust"), (9, "rust"), (10, "c"), (11, "c"), (12, "c")):
+        sid = f"A{idx_a}_{lang}"
+        fname = f"{sid}.c" if lang == "c" else f"{sid}.rs"
+        in_core = idx_a in (7, 10)
+        snaps[sid] = {
+            "sandbox_name": sid.lower(), "track": "Track A", "track_code": "A",
+            "language": lang, "source_kernel": "synth", "domain_note": "d",
+            "manifest": [fname], "pair_role": "open_ended", "in_phase4_core10": in_core,
+        }
+        pub_snaps[sid] = {"manifest_sha256": {fname: "c" * 64}}
+        if in_core:
+            core10_ids.append(sid)
+    return {"snapshots": snaps, "phase4_core10_snapshot_ids": core10_ids}, {"snapshots": pub_snaps}, {"pairs": tb_pairs}, core10_ids
+
+
 def test_codex_g3_04_g3_05_g3_06_temporal_seal_override_hash_and_itt_denominator(tmp_path: Path) -> None:
     # 1. G3-04: Reject empty freeze doc, missing specs_sha256, and post-seal spec tamper!
     out_root = tmp_path / "p9"
@@ -1673,18 +1721,7 @@ def test_codex_g3_04_g3_05_g3_06_temporal_seal_override_hash_and_itt_denominator
 
     # Empty freeze doc must be rejected even if master seal embeds its SHA-256!
     freeze_p.write_text("{}\n", encoding="utf-8")
-    specs_doc = {
-        "snapshots": {
-            "S_CLEAN": {"sandbox_name": "s_clean", "track": "Track C", "track_code": "C", "language": "c", "source_kernel": "synth", "domain_note": "d", "manifest": ["a.c"], "pair_role": "clean"},
-            "S_SEED": {"sandbox_name": "s_seed", "track": "Track C", "track_code": "C", "language": "c", "source_kernel": "synth", "domain_note": "d", "manifest": ["b.c"], "pair_role": "seeded"},
-        }
-    }
-    pub_doc = {
-        "snapshots": {
-            "S_CLEAN": {"manifest_sha256": {"a.c": "a" * 64}},
-            "S_SEED": {"manifest_sha256": {"b.c": "b" * 64}},
-        }
-    }
+    specs_doc, pub_doc, _tb_doc, _c10 = _mk_canonical_22_holdout_docs()
     specs_p.write_text(json.dumps(specs_doc), encoding="utf-8")
     pub_p.write_text(json.dumps(pub_doc), encoding="utf-8")
     master_p.write_text(
@@ -1730,9 +1767,9 @@ def test_codex_g3_04_g3_05_g3_06_temporal_seal_override_hash_and_itt_denominator
         encoding="utf-8",
     )
     reg = bench_v50.load_tier_registry(out_root, "fresh_holdout_v5", verify_git_head=False)
-    assert set(reg["specs"].keys()) == {"S_CLEAN", "S_SEED"}
+    assert len(reg["specs"]) == 22
     # Post-seal tamper detected immediately:
-    specs_p.write_text(json.dumps({"snapshots": {"S_CLEAN": specs_doc["snapshots"]["S_CLEAN"]}}), encoding="utf-8")
+    specs_p.write_text(json.dumps({"snapshots": {"C3_c_alpha": specs_doc["snapshots"]["C3_c_alpha"]}}), encoding="utf-8")
     with pytest.raises(RuntimeError, match="SHA-256 drift"):
         bench_v50.load_tier_registry(out_root, "fresh_holdout_v5", verify_git_head=False)
     specs_p.write_text(json.dumps(specs_doc), encoding="utf-8")
@@ -1749,13 +1786,13 @@ def test_codex_g3_04_g3_05_g3_06_temporal_seal_override_hash_and_itt_denominator
 
     # 3. G3-06: Prespecified ITT denominator preserves unstarted cells and restricts clean_zero_fp to clean controls!
     cells_dir = out_root / "cells"
-    # Only write S_SEED completed with 0 findings (NOT a clean control!) and leave S_CLEAN unstarted!
-    c_seed = cells_dir / "S_SEED__deepseek-v4.1-flash__v50_full"
+    # Only write C3_c_beta completed with 0 findings (NOT a clean control!) and leave all other 21 snapshots unstarted!
+    c_seed = cells_dir / "C3_c_beta__deepseek-v4.1-flash__v50_full"
     c_seed.mkdir(parents=True)
     (c_seed / "cell_result.json").write_text(
         json.dumps({
-            "cell_id": "S_SEED__deepseek-v4.1-flash__v50_full",
-            "snapshot_id": "S_SEED",
+            "cell_id": "C3_c_beta__deepseek-v4.1-flash__v50_full",
+            "snapshot_id": "C3_c_beta",
             "model": "deepseek-v4.1-flash",
             "arm": "v50_full",
             "status": "completed",
@@ -1777,14 +1814,15 @@ def test_codex_g3_04_g3_05_g3_06_temporal_seal_override_hash_and_itt_denominator
         verify_git_head=False,
     )
     agg = scored["arm_model_aggregates"]["v50_full__deepseek-v4.1-flash"]
-    assert agg["scheduled_cells_total"] == 2
+    assert scored["prespecified_schedule_cells"] == 148
+    assert agg["scheduled_cells_total"] == 22
     assert agg["scheduled_cells_observed"] == 1
-    assert agg["unstarted_or_missing_cells"] == 1
-    assert agg["eligible_clean_control_cells"] == 1
-    # S_SEED has 0 FP and completed, but is NOT a clean control -> clean_zero_fp_completed_cells MUST be 0!
+    assert agg["unstarted_or_missing_cells"] == 21
+    assert agg["eligible_clean_control_cells"] == 8
+    # C3_c_beta has 0 FP and completed, but is NOT a clean control -> clean_zero_fp_completed_cells MUST be 0!
     assert agg["clean_zero_fp_completed_cells"] == 0
     assert agg["all_completed_zero_fp_cells"] == 1
-    assert scored["per_cell"]["S_CLEAN__deepseek-v4.1-flash__v50_full"]["status"] == "not_started"
+    assert scored["per_cell"]["C3_c_alpha__deepseek-v4.1-flash__v50_full"]["status"] == "not_started"
 
 
 def test_codex_g4_01_pillar_c_ablation_disables_class_reclassification_and_isolates_same_line_candidates() -> None:
@@ -2222,18 +2260,7 @@ def test_codex_round2_g3_04_g3_05_g3_06_nan_provenance_resume_retry_and_authorit
     pub_p = sealed / "public_snapshots_manifest.json"
     master_p = sealed / "fresh_holdout_v5_master_seal.json"
 
-    valid_specs = {
-        "snapshots": {
-            "S_CLEAN": {"sandbox_name": "s_clean", "track": "Track C", "track_code": "C", "language": "c", "source_kernel": "synth", "domain_note": "d", "manifest": ["a.c"], "pair_role": "clean_control"},
-            "S_SEED": {"sandbox_name": "s_seed", "track": "Track C", "track_code": "C", "language": "c", "source_kernel": "synth", "domain_note": "d", "manifest": ["b.c"], "pair_role": "seeded"},
-        }
-    }
-    valid_pub = {
-        "snapshots": {
-            "S_CLEAN": {"manifest_sha256": {"a.c": "a" * 64}},
-            "S_SEED": {"manifest_sha256": {"b.c": "b" * 64}},
-        }
-    }
+    valid_specs, valid_pub, _valid_tb, _valid_c10 = _mk_canonical_22_holdout_docs()
 
     def _write_seals(freeze_obj: dict[str, Any], master_ts: Any, specs_obj: dict[str, Any], pub_obj: dict[str, Any]) -> None:
         freeze_p.write_text(json.dumps(freeze_obj), encoding="utf-8")
@@ -2424,9 +2451,9 @@ def test_codex_round2_g3_04_g3_05_g3_06_nan_provenance_resume_retry_and_authorit
     #    and confirmatory phases reject partial `requested_snapshots` overrides that would shrink the ITT denominator!
     cells_dir = out_root / "cells"
     for cid_w, sid_w, mod_w in (
-        ("S_CLEAN__deepseek-v4.1-flash__v50_full", "S_CLEAN", "deepseek-v4.1-flash"),
-        ("S_SEED__deepseek-v4.1-flash__v50_full", "S_SEED", "deepseek-v4.1-flash"),
-        ("S_CLEAN__qwen3.8-max__v50_full", "S_CLEAN", "qwen3.8-max"),
+        ("C3_c_alpha__deepseek-v4.1-flash__v50_full", "C3_c_alpha", "deepseek-v4.1-flash"),
+        ("C3_c_beta__deepseek-v4.1-flash__v50_full", "C3_c_beta", "deepseek-v4.1-flash"),
+        ("C3_c_alpha__qwen3.8-max__v50_full", "C3_c_alpha", "qwen3.8-max"),
         ("S_UNSCHED__deepseek-v4.1-flash__v50_full", "S_UNSCHED", "deepseek-v4.1-flash"),
     ):
         cd = cells_dir / cid_w
@@ -2457,7 +2484,7 @@ def test_codex_round2_g3_04_g3_05_g3_06_nan_provenance_resume_retry_and_authorit
             verdicts_path=vp,
             scheduled_models=None,
             requested_arms=["v50_full"],
-            requested_snapshots=["S_CLEAN"],
+            requested_snapshots=["C3_c_alpha"],
             verify_git_head=False,
         )
     bench_v50.build_blind_packet_v50(out_root, tier="fresh_holdout_v5", phase_tag="dev_exploratory_subset", verify_git_head=False)
@@ -2470,7 +2497,7 @@ def test_codex_round2_g3_04_g3_05_g3_06_nan_provenance_resume_retry_and_authorit
         verdicts_path=vp_exp,
         scheduled_models=["deepseek-v4.1-flash"],
         requested_arms=["v50_full"],
-        requested_snapshots=["S_CLEAN"],
+        requested_snapshots=["C3_c_alpha"],
         verify_git_head=False,
     )
     assert sc1["prespecified_schedule_cells"] == 1
@@ -2479,13 +2506,13 @@ def test_codex_round2_g3_04_g3_05_g3_06_nan_provenance_resume_retry_and_authorit
     assert sc1["arm_model_aggregates"]["v50_full__deepseek-v4.1-flash"]["clean_zero_fp_completed_cells"] == 1
     assert sc1["unscheduled_observations_count"] == 3
     assert set(sc1["unscheduled_per_cell"].keys()) == {
-        "S_SEED__deepseek-v4.1-flash__v50_full",
-        "S_CLEAN__qwen3.8-max__v50_full",
+        "C3_c_beta__deepseek-v4.1-flash__v50_full",
+        "C3_c_alpha__qwen3.8-max__v50_full",
         "S_UNSCHED__deepseek-v4.1-flash__v50_full",
     }
 
     # 4b. Confirmatory phase refuses partial `requested_arms=["v50_full"]` WITHOUT leaving an adjudication_seal.json,
-    #     while full prespecified 2-snapshot Track-C confirmatory schedule (2 x 7 = 14 cells) isolates BOTH
+    #     while full prespecified 22-snapshot confirmatory schedule (148 cells) isolates BOTH
     #     unscheduled `qwen3.8-max` AND unscheduled `S_UNSCHED` without expanding primary ITT denominator!
     seal_p3 = out_root / "blind_audit" / "phase3_confirmatory" / "adjudication_seal.json"
     if seal_p3.exists():
@@ -2510,12 +2537,12 @@ def test_codex_round2_g3_04_g3_05_g3_06_nan_provenance_resume_retry_and_authorit
         scheduled_models=None,
         verify_git_head=False,
     )
-    assert sc2["prespecified_schedule_cells"] == 14
+    assert sc2["prespecified_schedule_cells"] == 148
     assert len(sc2["arm_model_aggregates"]) == 7
-    assert sc2["arm_model_aggregates"]["v50_full__deepseek-v4.1-flash"]["scheduled_cells_total"] == 2
+    assert sc2["arm_model_aggregates"]["v50_full__deepseek-v4.1-flash"]["scheduled_cells_total"] == 22
     assert sc2["unscheduled_observations_count"] == 2
     assert set(sc2["unscheduled_per_cell"].keys()) == {
-        "S_CLEAN__qwen3.8-max__v50_full",
+        "C3_c_alpha__qwen3.8-max__v50_full",
         "S_UNSCHED__deepseek-v4.1-flash__v50_full",
     }
 
@@ -3746,3 +3773,288 @@ def test_codex_round6_g3_02_rejected_prediction_sum_and_g3_06_tier_arm_matrix_bl
     )
     assert scored_p4_r6["prespecified_schedule_cells"] == 180
     assert seal_p4_p.exists()
+
+
+# ---------------------------------------------------------------------------
+# Codex 6.3 Round-7 Code-Freeze Regression Tests (G3-02, G3-06A, G3-06C)
+# ---------------------------------------------------------------------------
+
+
+def test_codex_round7_g3_02_cache_contradictions_and_g3_06_norm_composition_digests_reconciliation(
+    tmp_path: Path,
+) -> None:
+    # 1. G3-02: Contradictory top-level vs detailed prompt-cache representations MUST return None
+    #    and retain 100% conservative liability through proxy + GlobalRmbLedger!
+    def _mk_cache_json(extra_u: dict[str, Any]) -> bytes:
+        u = {"prompt_tokens": 6, "completion_tokens": 2, "total_tokens": 8, **extra_u}
+        return json.dumps({
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+            "usage": u,
+        }).encode("utf-8")
+
+    bad_hit_vs_unc = _mk_cache_json({"prompt_cache_hit_tokens": 6, "prompt_tokens_details": {"uncached_tokens": 6}})
+    bad_top_vs_unc = _mk_cache_json({"cached_tokens": 6, "prompt_tokens_details": {"uncached_tokens": 6}})
+    bad_pcm_vs_unc = _mk_cache_json({"prompt_cache_miss_tokens": 0, "prompt_tokens_details": {"uncached_tokens": 6}})
+    bad_pcm_no_hit = _mk_cache_json({"prompt_cache_miss_tokens": 0})
+    good_consistent = _mk_cache_json({
+        "prompt_cache_hit_tokens": 4,
+        "prompt_cache_miss_tokens": 2,
+        "prompt_tokens_details": {"cached_tokens": 4, "uncached_tokens": 2},
+    })
+
+    assert bench_v50._parse_openai_usage_strict_v5(bad_hit_vs_unc, is_sse=False) is None
+    assert bench_v50._parse_openai_usage_strict_v5(bad_top_vs_unc, is_sse=False) is None
+    assert bench_v50._parse_openai_usage_strict_v5(bad_pcm_vs_unc, is_sse=False) is None
+    assert bench_v50._parse_openai_usage_strict_v5(bad_pcm_no_hit, is_sse=False) is None
+    assert bench_v50._parse_openai_usage_strict_v5(good_consistent, is_sse=False) == {
+        "uncached_in": 2,
+        "cached_in": 4,
+        "out": 2,
+    }
+
+    r7_payloads = {
+        "bad_hit_vs_unc": bad_hit_vs_unc,
+        "bad_top_vs_unc": bad_top_vs_unc,
+        "bad_pcm_vs_unc": bad_pcm_vs_unc,
+        "good_consistent": good_consistent,
+    }
+    r7_mode: dict[str, str] = {"mode": "bad_hit_vs_unc"}
+
+    class Round7BillingUpstream(BaseHTTPRequestHandler):
+        def log_message(self, *args: Any) -> None:
+            pass
+
+        def do_POST(self) -> None:
+            raw_len = int(self.headers.get("Content-Length") or 0)
+            _ = self.rfile.read(raw_len)
+            payload = r7_payloads[r7_mode["mode"]]
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    srv_r7 = ThreadingHTTPServer(("127.0.0.1", 0), Round7BillingUpstream)
+    threading.Thread(target=srv_r7.serve_forever, daemon=True).start()
+    up_r7_url = f"http://127.0.0.1:{srv_r7.server_port}"
+    try:
+        ledger_r7 = bench_v50.GlobalRmbLedger(tmp_path / "r7_ledger.json", global_cap_rmb=20.0, phase_name="r7_test")
+        for mname, expect_retained in (
+            ("bad_hit_vs_unc", True),
+            ("bad_top_vs_unc", True),
+            ("bad_pcm_vs_unc", True),
+            ("good_consistent", False),
+        ):
+            r7_mode["mode"] = mname
+            before_tot = ledger_r7.total_rmb()
+            with bench_v50.BailianRmbMeteringProxy(
+                api_key="dummy-key",
+                model="qwen3.8-max",
+                cell_id=f"c_r7_{mname}",
+                log_dir=tmp_path / f"log_r7_{mname}",
+                global_ledger=ledger_r7,
+                cell_cap_rmb=5.0,
+                max_requests=64,
+                openai_upstream=up_r7_url,
+                anthropic_upstream=up_r7_url,
+            ) as prx:
+                req = urllib.request.Request(
+                    prx.openai_base_url + "/chat/completions",
+                    data=json.dumps({"messages": [{"role": "user", "content": "hi"}], "max_tokens": 1000}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    _ = resp.read()
+            sm = prx.summary()
+            assert abs(round(ledger_r7.total_rmb() - before_tot, 6) - sm["cell_rmb"]) < 1e-5
+            if expect_retained:
+                assert sm["unresolved_usage_retained_count"] == 1, f"{mname} failed conservative retention: {sm}"
+                assert sm["cell_rmb"] >= 0.036
+            else:
+                assert sm["unresolved_usage_retained_count"] == 0
+                assert 0.0 < sm["cell_rmb"] < 0.005
+    finally:
+        srv_r7.shutdown()
+        srv_r7.server_close()
+
+    # 2. G3-06A: Track-code normalization (`b` -> `B` = 148 cells), 21-snapshot rejection (`A12_c` omitted),
+    #    canonical path enforcement (`./kernel/slab_common.c` rejected), AND 49 historical digest exclusion!
+    def _seal_docs(rdir: Path, specs_doc: dict[str, Any], pub_doc: dict[str, Any], tb_doc: dict[str, Any], c10: list[str]) -> None:
+        sd = rdir / "sealed_manifests"
+        sd.mkdir(parents=True, exist_ok=True)
+        fp = rdir / "v50_code_freeze_seal.json"
+        sp = sd / "fresh_holdout_v5_specs.json"
+        pp = sd / "public_snapshots_manifest.json"
+        tp = sd / "track_b_v5_gt_manifest.json"
+        mp = sd / "fresh_holdout_v5_master_seal.json"
+        fp.write_text(json.dumps({"frozen_v50_commit_sha": "5" * 40, "sealed_at_epoch_s": 1_800_000_000.0}), encoding="utf-8")
+        sp.write_text(json.dumps(specs_doc), encoding="utf-8")
+        pp.write_text(json.dumps(pub_doc), encoding="utf-8")
+        tp.write_text(json.dumps(tb_doc), encoding="utf-8")
+        mp.write_text(
+            json.dumps({
+                "v50_code_freeze_seal_sha256": bench_v50._sha256_file(fp),
+                "sealed_at_epoch_s": 1_800_000_200.0,
+                "phase4_core10_snapshot_ids": c10,
+                "manifest_files_sha256": {
+                    "fresh_holdout_v5_specs.json": bench_v50._sha256_file(sp),
+                    "public_snapshots_manifest.json": bench_v50._sha256_file(pp),
+                    "track_b_v5_gt_manifest.json": bench_v50._sha256_file(tp),
+                },
+            }),
+            encoding="utf-8",
+        )
+
+    # 2a. Lowercase `"b"` normalizes to `"B"` -> schedules full 148 Phase-3 cells!
+    d_lower = tmp_path / "r7_lower_b"
+    sd_l, pd_l, tb_l, c10_l = _mk_canonical_22_holdout_docs()
+    sd_l["snapshots"]["B7_alpha"]["track_code"] = "b"
+    _seal_docs(d_lower, sd_l, pd_l, tb_l, c10_l)
+    reg_l = bench_v50.load_tier_registry(d_lower, "fresh_holdout_v5", verify_git_head=False)
+    assert reg_l["specs"]["B7_alpha"]["track_code"] == "B"
+    assert len(bench_v50.build_prespecified_cell_schedule("phase3_confirmatory", reg_l["specs"], ["deepseek-v4.1-flash"])) == 148
+
+    # 2b. Omitting non-core `A12_c` (21 snapshots) MUST be rejected!
+    d_21 = tmp_path / "r7_omit_a12"
+    sd_21, pd_21, tb_21, c10_21 = _mk_canonical_22_holdout_docs()
+    del sd_21["snapshots"]["A12_c"]
+    del pd_21["snapshots"]["A12_c"]
+    _seal_docs(d_21, sd_21, pd_21, tb_21, c10_21)
+    with pytest.raises(RuntimeError, match="exactly 22"):
+        bench_v50.load_tier_registry(d_21, "fresh_holdout_v5", verify_git_head=False)
+    with pytest.raises(ValueError, match="exactly 22"):
+        bench_v50.default_snapshots_for_phase("phase3_confirmatory", sd_21["snapshots"])
+
+    # 2c. Non-canonical `./kernel/slab_common.c` AND renamed path carrying real Dev-20 historical SHA-256 digest MUST fail!
+    d_dot = tmp_path / "r7_dotslash"
+    sd_dot, pd_dot, tb_dot, c10_dot = _mk_canonical_22_holdout_docs()
+    sd_dot["snapshots"]["A10_c"]["source_kernel"] = "sc7"
+    sd_dot["snapshots"]["A10_c"]["manifest"] = ["./kernel/slab_common.c"]
+    pd_dot["snapshots"]["A10_c"]["manifest_sha256"] = {"./kernel/slab_common.c": "c" * 64}
+    _seal_docs(d_dot, sd_dot, pd_dot, tb_dot, c10_dot)
+    with pytest.raises(RuntimeError, match="non-canonical"):
+        bench_v50.load_tier_registry(d_dot, "fresh_holdout_v5", verify_git_head=False)
+
+    _, _, dev20_digests = bench_v50._load_dev20_excluded_paths_and_digests()
+    assert len(dev20_digests) == 49
+    hist_digest = sorted(dev20_digests)[0]
+    d_dig = tmp_path / "r7_hist_digest"
+    sd_dig, pd_dig, tb_dig, c10_dig = _mk_canonical_22_holdout_docs()
+    sd_dig["snapshots"]["A10_c"]["manifest"] = ["fresh/renamed_copy.c"]
+    pd_dig["snapshots"]["A10_c"]["manifest_sha256"] = {"fresh/renamed_copy.c": hist_digest}
+    _seal_docs(d_dig, sd_dig, pd_dig, tb_dig, c10_dig)
+    with pytest.raises(RuntimeError, match="excluded Tier-1 Dev-20 content SHA-256"):
+        bench_v50.load_tier_registry(d_dig, "fresh_holdout_v5", verify_git_head=False)
+
+    # 3. G3-06C: All 6 reconciliation/tamper/Codex-verdict failure modes MUST raise AND leave ZERO `adjudication_seal.json`!
+    d_rec = tmp_path / "r7_reconcile"
+    sd_r, pd_r, tb_r, c10_r = _mk_canonical_22_holdout_docs()
+    _seal_docs(d_rec, sd_r, pd_r, tb_r, c10_r)
+    cells_r = d_rec / "cells"
+    a7_cid = "A7_rust__qwen3.8-max__v50_full"
+    a7_dir = cells_r / a7_cid
+    a7_dir.mkdir(parents=True)
+    a7_cell_doc = {
+        "cell_id": a7_cid,
+        "snapshot_id": "A7_rust",
+        "model": "qwen3.8-max",
+        "arm": "v50_full",
+        "status": "completed",
+        "execution_wall_time_s": 5.0,
+        "findings": [
+            {"file": "A7_rust.rs", "in_manifest": True, "start_line": 10, "end_line": 12, "title": "bug1", "description": "d1"},
+            {"file": "A7_rust.rs", "in_manifest": True, "start_line": 20, "end_line": 22, "title": "bug2", "description": "d2"},
+        ],
+        "proxy": {"cell_rmb": 0.05, "forwarded_requests": 5},
+    }
+    (a7_dir / "cell_result.json").write_text(json.dumps(a7_cell_doc), encoding="utf-8")
+
+    bench_v50.build_blind_packet_v50(d_rec, tier="fresh_holdout_v5", phase_tag="phase4_core10", verify_git_head=False)
+    bdir = d_rec / "blind_audit" / "phase4_core10"
+    vdir = d_rec / "blind_audit_vault" / "phase4_core10"
+    pkt_orig = json.loads((bdir / "blind_findings_packet.json").read_text(encoding="utf-8"))
+    key_orig = json.loads((vdir / "unblind_key.json").read_text(encoding="utf-8"))
+    bids = [it["blind_id"] for it in pkt_orig["items"]]
+    assert len(bids) == 2
+    vp_r = bdir / "verdicts.json"
+    vp_r.write_text(json.dumps({"verdicts": [{"blind_id": b, "verdict": "FP"} for b in bids]}), encoding="utf-8")
+    seal_r = bdir / "adjudication_seal.json"
+
+    def _restore_valid() -> None:
+        (bdir / "blind_findings_packet.json").write_text(json.dumps(pkt_orig), encoding="utf-8")
+        (vdir / "unblind_key.json").write_text(json.dumps(key_orig), encoding="utf-8")
+        (a7_dir / "cell_result.json").write_text(json.dumps(a7_cell_doc), encoding="utf-8")
+        if seal_r.exists():
+            seal_r.unlink()
+
+    # 3a. Extra unblind-key entry -> rejected, no seal!
+    _restore_valid()
+    k_extra = dict(key_orig)
+    k_extra["phase4_core10-bf-9999"] = dict(key_orig[bids[0]])
+    (vdir / "unblind_key.json").write_text(json.dumps(k_extra), encoding="utf-8")
+    with pytest.raises(ValueError, match="Unblind-key coverage mismatch"):
+        bench_v50.seal_and_unblind_verdicts_v50(d_rec, tier="fresh_holdout_v5", phase_tag="phase4_core10", verdicts_path=vp_r, verify_git_head=False)
+    assert not seal_r.exists()
+
+    # 3b. Missing unblind-key entry -> rejected (ZERO silent verdict loss!), no seal!
+    _restore_valid()
+    k_miss = {bids[0]: key_orig[bids[0]]}
+    (vdir / "unblind_key.json").write_text(json.dumps(k_miss), encoding="utf-8")
+    with pytest.raises(ValueError, match="Unblind-key coverage mismatch"):
+        bench_v50.seal_and_unblind_verdicts_v50(d_rec, tier="fresh_holdout_v5", phase_tag="phase4_core10", verdicts_path=vp_r, verify_git_head=False)
+    assert not seal_r.exists()
+
+    # 3c. Duplicate blind_id in packet -> rejected, no seal!
+    _restore_valid()
+    pkt_dup = dict(pkt_orig)
+    pkt_dup["items"] = [pkt_orig["items"][0], dict(pkt_orig["items"][0])]
+    (bdir / "blind_findings_packet.json").write_text(json.dumps(pkt_dup), encoding="utf-8")
+    with pytest.raises(ValueError, match="Duplicate blind_id"):
+        bench_v50.seal_and_unblind_verdicts_v50(d_rec, tier="fresh_holdout_v5", phase_tag="phase4_core10", verdicts_path=vp_r, verify_git_head=False)
+    assert not seal_r.exists()
+
+    # 3d. Observed scheduled-cell identity mismatch -> rejected, no seal!
+    _restore_valid()
+    bad_cell = dict(a7_cell_doc, snapshot_id="C3_c_alpha")
+    (a7_dir / "cell_result.json").write_text(json.dumps(bad_cell), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="identity mismatch"):
+        bench_v50.seal_and_unblind_verdicts_v50(d_rec, tier="fresh_holdout_v5", phase_tag="phase4_core10", verdicts_path=vp_r, verify_git_head=False)
+    assert not seal_r.exists()
+
+    # 3e. Unblind key misattributing A7's finding to `not_started` C3_c_alpha -> rejected, no seal!
+    _restore_valid()
+    k_mis = {k: dict(v) for k, v in key_orig.items()}
+    k_mis[bids[0]]["cell_id"] = "C3_c_alpha__qwen3.8-max__v50_full"
+    k_mis[bids[0]]["snapshot_id"] = "C3_c_alpha"
+    k_mis[bids[0]]["sandbox_name"] = "c3_c_alpha"
+    k_mis[bids[0]]["track_code"] = "C"
+    (vdir / "unblind_key.json").write_text(json.dumps(k_mis), encoding="utf-8")
+    with pytest.raises(ValueError):
+        bench_v50.seal_and_unblind_verdicts_v50(d_rec, tier="fresh_holdout_v5", phase_tag="phase4_core10", verdicts_path=vp_r, verify_git_head=False)
+    assert not seal_r.exists()
+
+    # 3f. Codex review quoting approval marker while ending with `VERDICT: REVISIONS_REQUIRED` -> rejected, no seal!
+    _restore_valid()
+    bad_rev = bdir / "codex_bad_review.txt"
+    bad_rev.write_text(
+        "The packet requested `VERDICT: BLIND_VERDICTS_VERIFIED`, but unresolved defects remain.\n\n"
+        "VERDICT: REVISIONS_REQUIRED\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError, match="non-unanimous"):
+        bench_v50.seal_and_unblind_verdicts_v50(
+            d_rec, tier="fresh_holdout_v5", phase_tag="phase4_core10", verdicts_path=vp_r, codex_review_path=bad_rev, verify_git_head=False
+        )
+    assert not seal_r.exists()
+
+    # 3g. Clean affirmative terminal `VERDICT: BLIND_VERDICTS_VERIFIED` succeeds and reconciles both FPs onto A7!
+    good_rev = bdir / "codex_good_review.txt"
+    good_rev.write_text("Independent blind verification complete.\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n", encoding="utf-8")
+    scored_ok = bench_v50.seal_and_unblind_verdicts_v50(
+        d_rec, tier="fresh_holdout_v5", phase_tag="phase4_core10", verdicts_path=vp_r, codex_review_path=good_rev, verify_git_head=False
+    )
+    assert scored_ok["prespecified_schedule_cells"] == 180
+    assert scored_ok["per_cell"][a7_cid]["fp"] == 2
+    assert scored_ok["per_cell"]["C3_c_alpha__qwen3.8-max__v50_full"]["fp"] == 0
+    assert seal_r.exists()

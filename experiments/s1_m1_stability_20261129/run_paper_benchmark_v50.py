@@ -28,6 +28,7 @@ import hashlib
 import json
 import math
 import os
+import posixpath
 import random
 import re
 import secrets
@@ -508,11 +509,17 @@ def _validate_openai_usage_dict(u: Any) -> dict[str, int] | None:
         if tot_tok is None or tot_tok != total_expected:
             return None
 
-    details_cached: int | None = None
+    details_dict: dict[str, Any] | None = None
+    present_cache_vals: list[int] = []
+    present_cc_vals: list[int] = []
+    present_pcm_vals: list[int] = []
+    present_uncached_vals: list[int] = []
+
     if "prompt_tokens_details" in u:
         details = u["prompt_tokens_details"]
         if not isinstance(details, dict):
             return None
+        details_dict = details
         for dk, dv in details.items():
             dv_i = _strict_nonneg_int(dv)
             if dv_i is None or dv_i > prompt_tok:
@@ -527,37 +534,64 @@ def _validate_openai_usage_dict(u: Any) -> dict[str, int] | None:
         )
         if prompt_cache_sum > prompt_tok:
             return None
-        if "cached_tokens" in details:
-            details_cached = _strict_nonneg_int(details["cached_tokens"])
-            if details_cached is None or details_cached > prompt_tok:
+        for ck in ("cached_tokens", "cache_read_tokens", "prompt_cache_hit_tokens"):
+            if ck in details:
+                present_cache_vals.append(int(details[ck]))
+        for cck in ("cache_creation_tokens", "cache_creation_input_tokens"):
+            if cck in details:
+                present_cc_vals.append(int(details[cck]))
+        if "prompt_cache_miss_tokens" in details:
+            present_pcm_vals.append(int(details["prompt_cache_miss_tokens"]))
+        if "uncached_tokens" in details:
+            present_uncached_vals.append(int(details["uncached_tokens"]))
+
+    for ck in ("prompt_cache_hit_tokens", "cached_tokens", "cache_read_tokens", "cache_read_input_tokens"):
+        if ck in u:
+            v_c = _strict_nonneg_int(u[ck])
+            if v_c is None or v_c > prompt_tok:
                 return None
+            present_cache_vals.append(v_c)
 
-    hit_cached: int | None = None
-    if "prompt_cache_hit_tokens" in u:
-        hit_cached = _strict_nonneg_int(u["prompt_cache_hit_tokens"])
-        if hit_cached is None or hit_cached > prompt_tok:
-            return None
-
-    top_cached: int | None = None
-    if "cached_tokens" in u:
-        top_cached = _strict_nonneg_int(u["cached_tokens"])
-        if top_cached is None or top_cached > prompt_tok:
-            return None
-
-    present_cache_vals = [v for v in (details_cached, hit_cached, top_cached) if v is not None]
-    if len(set(present_cache_vals)) > 1:
-        return None
-    cached_tok = present_cache_vals[0] if present_cache_vals else 0
+    for cck in ("cache_creation_tokens", "cache_creation_input_tokens"):
+        if cck in u:
+            v_cc = _strict_nonneg_int(u[cck])
+            if v_cc is None or v_cc > prompt_tok:
+                return None
+            present_cc_vals.append(v_cc)
 
     if "prompt_cache_miss_tokens" in u:
-        pcm = _strict_nonneg_int(u["prompt_cache_miss_tokens"])
-        if pcm is None or pcm > prompt_tok:
+        pcm_top = _strict_nonneg_int(u["prompt_cache_miss_tokens"])
+        if pcm_top is None or pcm_top > prompt_tok:
             return None
-        if present_cache_vals:
-            if cached_tok + pcm != prompt_tok:
-                return None
-        else:
-            cached_tok = prompt_tok - pcm
+        present_pcm_vals.append(pcm_top)
+
+    if "uncached_tokens" in u:
+        unc_top = _strict_nonneg_int(u["uncached_tokens"])
+        if unc_top is None or unc_top > prompt_tok:
+            return None
+        present_uncached_vals.append(unc_top)
+
+    if len(set(present_cache_vals)) > 1 or len(set(present_cc_vals)) > 1:
+        return None
+    if len(set(present_pcm_vals)) > 1 or len(set(present_uncached_vals)) > 1:
+        return None
+
+    # Conservative rule (G3-02): NEVER infer a cache-hit discount without an explicit cache-hit counter!
+    cached_tok = present_cache_vals[0] if present_cache_vals else 0
+    cc_tok = present_cc_vals[0] if present_cc_vals else 0
+    if cached_tok + cc_tok > prompt_tok:
+        return None
+    if present_pcm_vals:
+        pcm = present_pcm_vals[0]
+        if cached_tok + pcm != prompt_tok:
+            return None
+    if present_uncached_vals:
+        unc_v = present_uncached_vals[0]
+        if cached_tok + cc_tok + unc_v != prompt_tok:
+            return None
+    if details_dict is not None:
+        if cached_tok + int(details_dict.get("uncached_tokens", 0)) + int(details_dict.get("cache_creation_tokens", 0)) > prompt_tok:
+            return None
 
     if "completion_tokens_details" in u:
         cdet = u["completion_tokens_details"]
@@ -2130,6 +2164,58 @@ def _resolve_control_role_from_spec(
     )
 
 
+_DEV20_EXCLUDED_CACHE: tuple[set[tuple[str, str]], set[str], set[str]] | None = None
+
+
+def _load_dev20_excluded_paths_and_digests() -> tuple[set[tuple[str, str]], set[str], set[str]]:
+    """Return cached Dev-20 `(kernel, norm_path)` pairs, 32 canonical target paths, and 49 content SHA-256 digests (G3-06A)."""
+    global _DEV20_EXCLUDED_CACHE
+    if _DEV20_EXCLUDED_CACHE is not None:
+        kp, ap, dg = _DEV20_EXCLUDED_CACHE
+        return set(kp), set(ap), set(dg)
+    dev20_specs = _get_legacy_v42().SNAPSHOT_SPECS
+    kernel_paths: set[tuple[str, str]] = set()
+    all_paths: set[str] = set()
+    for dsp in dev20_specs.values():
+        sk = str(dsp.get("source_kernel") or "").strip().lower()
+        for mf in dsp.get("manifest") or []:
+            np = posixpath.normpath(str(mf).strip().replace("\\", "/"))
+            kernel_paths.add((sk, np))
+            all_paths.add(np)
+    digests: set[str] = set()
+    pub8 = HISTORICAL_DEV20_ROOT / "sealed_manifests" / "public_snapshots_manifest.json"
+    if pub8.exists():
+        pub8_doc = json.loads(pub8.read_text(encoding="utf-8"))
+        for sp_info in (pub8_doc.get("snapshots") or {}).values():
+            for digest in (sp_info.get("manifest_sha256") or {}).values():
+                if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest.strip().lower()):
+                    digests.add(digest.strip().lower())
+    inv_p = DEFAULT_OUT_ROOT / "dev20_historical_inventory.json"
+    if inv_p.exists():
+        inv_doc = json.loads(inv_p.read_text(encoding="utf-8"))
+        for digest in inv_doc.get("dev20_target_file_content_sha256_exclusion_set") or []:
+            if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest.strip().lower()):
+                digests.add(digest.strip().lower())
+    _DEV20_EXCLUDED_CACHE = (kernel_paths, all_paths, digests)
+    return set(kernel_paths), set(all_paths), set(digests)
+
+
+def _canonicalize_rel_manifest_path(raw_path: Any, snapshot_id: str) -> str:
+    """Enforce strictly canonical relative POSIX manifest paths (rejecting `./`, `//`, `..`, backslashes, G3-06A)."""
+    if not isinstance(raw_path, str) or not raw_path.strip() or raw_path != raw_path.strip():
+        raise RuntimeError(f"Snapshot {snapshot_id} contains invalid manifest path entry: {raw_path!r}")
+    if "\\" in raw_path or raw_path.startswith("/") or raw_path.endswith("/"):
+        raise RuntimeError(f"Snapshot {snapshot_id} contains non-canonical or absolute manifest path: {raw_path!r}")
+    norm_p = posixpath.normpath(raw_path)
+    if norm_p in ("", ".", "..") or norm_p.startswith("../") or "/../" in norm_p:
+        raise RuntimeError(f"Snapshot {snapshot_id} contains illegal non-relative manifest path: {raw_path!r}")
+    if raw_path != norm_p:
+        raise RuntimeError(
+            f"Snapshot {snapshot_id} contains non-canonical manifest path {raw_path!r} (canonical={norm_p!r})"
+        )
+    return norm_p
+
+
 def load_tier_registry(out_root: Path, tier: str, *, verify_git_head: bool = True) -> dict[str, Any]:
     """Load snapshot specs, patches, and duplicate-prune rules for `dev20` or `fresh_holdout_v5`."""
     if tier == "dev20":
@@ -2293,11 +2379,7 @@ def load_tier_registry(out_root: Path, tier: str, *, verify_git_head: bool = Tru
             raise RuntimeError(
                 f"fresh_holdout_v5_specs.json overlaps Tier-1 Dev-20 snapshot ID(s): {overlap_dev20_ids}"
             )
-        dev20_target_files = {
-            (str(dsp.get("source_kernel") or "").strip().lower(), str(mf).strip())
-            for dsp in dev20_specs.values()
-            for mf in (dsp.get("manifest") or [])
-        }
+        dev20_kernel_paths, dev20_all_rel_paths, dev20_excluded_digests = _load_dev20_excluded_paths_and_digests()
         expected_hashes: dict[str, dict[str, str]] = {}
         validated_specs: dict[str, dict[str, Any]] = {}
         for sid, sp in snaps_dict.items():
@@ -2307,28 +2389,28 @@ def load_tier_registry(out_root: Path, tier: str, *, verify_git_head: bool = Tru
                 v_s = sp.get(req_str_k)
                 if not isinstance(v_s, str) or not v_s.strip():
                     raise RuntimeError(f"Snapshot {sid} missing mandatory non-empty string field `{req_str_k}`!")
-            if str(sp["track_code"]).strip().upper() not in ("A", "B", "C"):
+            norm_tc = str(sp["track_code"]).strip().upper()
+            norm_lang = str(sp["language"]).strip().lower()
+            if norm_tc not in ("A", "B", "C"):
                 raise RuntimeError(f"Snapshot {sid} has invalid track_code={sp['track_code']!r}")
-            if str(sp["language"]).strip().lower() not in ("c", "rust"):
+            if norm_lang not in ("c", "rust"):
                 raise RuntimeError(f"Snapshot {sid} has invalid language={sp['language']!r}")
             raw_manifest = sp.get("manifest")
             if not isinstance(raw_manifest, list) or len(raw_manifest) == 0:
                 raise RuntimeError(f"Snapshot {sid} has empty or missing mandatory `manifest` list!")
             req_files_list: list[str] = []
             for m_item in raw_manifest:
-                if not isinstance(m_item, str) or not m_item.strip() or m_item != m_item.strip():
-                    raise RuntimeError(f"Snapshot {sid} contains invalid manifest path entry: {m_item!r}")
-                mp = Path(m_item)
-                if mp.is_absolute() or ".." in mp.parts:
-                    raise RuntimeError(f"Snapshot {sid} contains illegal non-relative manifest path: {m_item!r}")
-                req_files_list.append(m_item)
+                canon_m = _canonicalize_rel_manifest_path(m_item, sid)
+                req_files_list.append(canon_m)
             if len(set(req_files_list)) != len(req_files_list):
                 raise RuntimeError(f"Snapshot {sid} contains duplicate entries in `manifest`!")
             sk_norm = str(sp["source_kernel"]).strip().lower()
-            overlap_targets = [f for f in req_files_list if (sk_norm, f) in dev20_target_files]
+            overlap_targets = [
+                f for f in req_files_list if (sk_norm, f) in dev20_kernel_paths or f in dev20_all_rel_paths
+            ]
             if overlap_targets:
                 raise RuntimeError(
-                    f"fresh_holdout_v5 snapshot {sid} overlaps Tier-1 Dev-20 target file(s) in {sk_norm}: {overlap_targets}"
+                    f"fresh_holdout_v5 snapshot {sid} overlaps excluded Tier-1 Dev-20 target path(s) in {sk_norm}: {overlap_targets}"
                 )
 
             pinfo = pub_snaps.get(sid)
@@ -2336,21 +2418,32 @@ def load_tier_registry(out_root: Path, tier: str, *, verify_git_head: bool = Tru
                 raise RuntimeError(f"Missing or empty sealed per-snapshot manifest_sha256 for {sid} in public_snapshots_manifest.json!")
             m_map: dict[str, str] = {}
             for k_f, v_h in pinfo["manifest_sha256"].items():
-                if not isinstance(k_f, str) or not isinstance(v_h, str) or not re.fullmatch(r"[0-9a-f]{64}", v_h.lower()):
+                canon_kf = _canonicalize_rel_manifest_path(k_f, sid)
+                if not isinstance(v_h, str) or not re.fullmatch(r"[0-9a-f]{64}", v_h.lower()):
                     raise RuntimeError(f"Invalid per-file SHA-256 entry for snapshot {sid}: {k_f!r} -> {v_h!r}")
-                m_map[k_f] = v_h.lower()
+                norm_vh = v_h.lower()
+                if norm_vh in dev20_excluded_digests:
+                    raise RuntimeError(
+                        f"fresh_holdout_v5 snapshot {sid} file {canon_kf!r} matches excluded Tier-1 Dev-20 content SHA-256 digest ({norm_vh})!"
+                    )
+                if canon_kf in m_map:
+                    raise RuntimeError(f"Duplicate canonical path {canon_kf!r} in manifest_sha256 for {sid}!")
+                m_map[canon_kf] = norm_vh
             if set(m_map.keys()) != set(req_files_list):
                 raise RuntimeError(f"Incomplete or mismatched per-file SHA-256 digests for snapshot {sid}!")
             expected_hashes[sid] = m_map
 
             is_clean, norm_role = _resolve_control_role_from_spec(sid, sp, sealed_pair_roles=sealed_pair_roles)
             sp_copy = dict(sp)
+            sp_copy["track_code"] = norm_tc
+            sp_copy["language"] = norm_lang
+            sp_copy["manifest"] = list(req_files_list)
             if "in_phase4_core10" in sp_copy and not isinstance(sp_copy["in_phase4_core10"], bool):
                 raise RuntimeError(
                     f"Snapshot {sid} has non-boolean `in_phase4_core10`: {sp_copy['in_phase4_core10']!r}"
                 )
             # Propagate & cross-verify authoritative Track B pair_id from sealed `track_b_v5_gt_manifest.json` (G3-06)!
-            if str(sp["track_code"]).strip().upper() == "B" and tb_v5.exists():
+            if norm_tc == "B" and tb_v5.exists():
                 if sid not in sealed_pair_ids:
                     raise RuntimeError(f"Track B snapshot {sid} missing from sealed track_b_v5_gt_manifest.json!")
                 raw_pid = sp_copy.get("pair_id")
@@ -2362,6 +2455,11 @@ def load_tier_registry(out_root: Path, tier: str, *, verify_git_head: bool = Tru
             sp_copy["is_clean_control"] = is_clean
             sp_copy["pair_role"] = norm_role
             validated_specs[sid] = sp_copy
+
+        try:
+            validate_phase3_confirmatory_composition(validated_specs)
+        except ValueError as exc:
+            raise RuntimeError(f"Invalid Fresh-Holdout-v5 4/12/6 cohort composition: {exc}") from exc
 
         def _validate_sealed_core10_ids_decl(raw_val: Any, source_name: str) -> list[str]:
             if (
@@ -2520,6 +2618,13 @@ def isolated_snapshot_sandbox(
             assert (sandbox / "vendor").is_dir(), "mossos/vendor/ must remain intact!"
 
         pre_hashes = legacy_v42._hash_manifest_files(sandbox, spec["manifest"])
+        if registry.get("tier") == "fresh_holdout_v5":
+            _, _, dev20_digests = _load_dev20_excluded_paths_and_digests()
+            bad_digests = {f: h for f, h in pre_hashes.items() if h.lower() in dev20_digests}
+            if bad_digests:
+                raise RuntimeError(
+                    f"Materialized fresh_holdout_v5 snapshot {snapshot_id} matches excluded Tier-1 Dev-20 content SHA-256: {bad_digests}"
+                )
         expected_sha = (registry.get("expected_manifest_sha256") or {}).get(snapshot_id)
         if registry.get("tier") == "fresh_holdout_v5" and expected_sha is None:
             raise RuntimeError(
@@ -4062,6 +4167,7 @@ def build_blind_packet_v50(
         "tier": tier,
         "phase_tag": phase_tag,
         "seed": seed,
+        "include_static": bool(include_static),
         "total_blind_items": len(blind_items),
         "stripped_fields": [
             "arm",
@@ -4201,6 +4307,31 @@ def build_prespecified_cell_schedule(
     return schedule
 
 
+def verify_codex_blind_review_signoff(txt: str, review_path: Path) -> None:
+    """Require an unambiguous terminal `VERDICT: BLIND_VERDICTS_VERIFIED` sign-off (G3-06C)."""
+    if not txt or not txt.strip():
+        raise RuntimeError(f"Refusing to unblind: Codex 6.3 review at {review_path} is empty!")
+    verdict_tokens = re.findall(r"\bVERDICT\s*:\s*([A-Za-z0-9_-]+)", txt)
+    if not verdict_tokens or set(verdict_tokens) != {"BLIND_VERDICTS_VERIFIED"}:
+        raise RuntimeError(
+            f"Refusing to unblind: Codex 6.3 review at {review_path} has non-unanimous or missing verdict tokens: {verdict_tokens}"
+        )
+    # Require the final non-empty, non-code-fence line (and unquoted — not starting with `>`) to be the exact affirmative verdict!
+    non_empty_lines = [
+        ln.strip() for ln in txt.splitlines() if ln.strip() and not ln.strip().startswith("```")
+    ]
+    if not non_empty_lines:
+        raise RuntimeError(f"Refusing to unblind: Codex 6.3 review at {review_path} has no terminal verdict line!")
+    final_ln = non_empty_lines[-1]
+    if final_ln.startswith(">") or not re.fullmatch(
+        r"(?:\*\*|`)?VERDICT:\s*BLIND_VERDICTS_VERIFIED(?:\*\*|`)?", final_ln
+    ):
+        raise RuntimeError(
+            f"Refusing to unblind: Codex 6.3 review at {review_path} does not terminate with a standalone "
+            f"`VERDICT: BLIND_VERDICTS_VERIFIED` line (final line={final_ln!r})!"
+        )
+
+
 def seal_and_unblind_verdicts_v50(
     out_root: Path,
     *,
@@ -4214,9 +4345,9 @@ def seal_and_unblind_verdicts_v50(
     requested_snapshots: list[str] | None = None,
     verify_git_head: bool = True,
 ) -> dict[str, Any]:
-    """Verify Codex 6.3 `BLIND_VERDICTS_VERIFIED` sign-off (when supplied), seal SHA-256, and compute prespecified ITT metrics (G3-06)."""
-    # G3-06A/C: Validate tier binding, registry provenance, models, arms, and complete ITT schedule
-    # STRICTLY BEFORE writing `adjudication_seal.json` so failed scoring calls leave ZERO stale seal artifacts!
+    """Verify Codex 6.3 `BLIND_VERDICTS_VERIFIED` sign-off (when supplied), reconcile 1:1 with observed findings, seal SHA-256, and compute prespecified ITT metrics (G3-06)."""
+    # G3-06A/C: Perform ALL validation, observed-cell reconciliation, unblind-key attribution verification,
+    # and aggregate calculation STRICTLY IN MEMORY BEFORE writing `adjudication_seal.json` or `unblinded_scores.json`!
     validate_phase_tier_binding(phase_tag, tier)
     registry = load_tier_registry(out_root, tier, verify_git_head=verify_git_head)
     specs = registry["specs"]
@@ -4235,27 +4366,43 @@ def seal_and_unblind_verdicts_v50(
         sealed_core10_ids=registry.get("phase4_core10_snapshot_ids"),
         tier=tier,
     )
+    scheduled_sids = {row["snapshot_id"] for row in schedule}
 
     blind_dir = out_root / "blind_audit" / phase_tag
     vault_dir = out_root / "blind_audit_vault" / phase_tag
     packet = json.loads((blind_dir / "blind_findings_packet.json").read_text(encoding="utf-8"))
     unblind_key = json.loads((vault_dir / "unblind_key.json").read_text(encoding="utf-8"))
+    if not isinstance(packet, dict) or not isinstance(unblind_key, dict):
+        raise ValueError("Malformed blind_findings_packet.json or unblind_key.json (expected JSON objects).")
     if packet.get("tier") != tier or packet.get("phase_tag") != phase_tag:
         raise ValueError(
             f"Blind packet provenance mismatch: packet=({packet.get('tier')!r}, {packet.get('phase_tag')!r}) "
             f"!= requested=({tier!r}, {phase_tag!r})"
         )
+    packet_items = packet.get("items")
+    if not isinstance(packet_items, list):
+        raise ValueError("blind_findings_packet.json must contain an `items` list.")
+    if "total_blind_items" in packet and packet["total_blind_items"] != len(packet_items):
+        raise ValueError(
+            f"blind_findings_packet.json total_blind_items={packet['total_blind_items']!r} != len(items)={len(packet_items)}"
+        )
+    packet_by_bid: dict[str, dict[str, Any]] = {}
+    for it in packet_items:
+        if not isinstance(it, dict):
+            raise ValueError("blind_findings_packet.json contains non-object item.")
+        bid_p = it.get("blind_id")
+        if not isinstance(bid_p, str) or not bid_p.strip():
+            raise ValueError(f"blind_findings_packet.json contains empty/invalid blind_id: {bid_p!r}")
+        if bid_p in packet_by_bid:
+            raise ValueError(f"Duplicate blind_id in blind_findings_packet.json: {bid_p!r}")
+        packet_by_bid[bid_p] = it
 
     codex_verified = False
     codex_review_sha = ""
     if codex_review_path is not None:
         if not codex_review_path.exists():
             raise FileNotFoundError(f"Codex blind-review signoff file missing: {codex_review_path}")
-        txt = codex_review_path.read_text(encoding="utf-8")
-        if "VERDICT: BLIND_VERDICTS_VERIFIED" not in txt:
-            raise RuntimeError(
-                f"Refusing to unblind: Codex 6.3 review at {codex_review_path} lacks `VERDICT: BLIND_VERDICTS_VERIFIED`!"
-            )
+        verify_codex_blind_review_signoff(codex_review_path.read_text(encoding="utf-8"), codex_review_path)
         codex_verified = True
         codex_review_sha = _sha256_file(codex_review_path)
 
@@ -4266,33 +4413,25 @@ def seal_and_unblind_verdicts_v50(
 
     by_bid: dict[str, dict[str, Any]] = {}
     for v in verdicts_list:
+        if not isinstance(v, dict):
+            raise ValueError("blind_verdicts.json contains non-object verdict entry.")
         bid = str(v.get("blind_id") or "")
         verd = str(v.get("verdict") or "").upper()
-        if verd not in ("TP", "FP"):
-            raise ValueError(f"Invalid verdict for {bid}: {verd!r}")
+        if not bid or verd not in ("TP", "FP"):
+            raise ValueError(f"Invalid verdict for {bid!r}: {verd!r}")
         if bid in by_bid:
             raise ValueError(f"Duplicate verdict for {bid}")
         by_bid[bid] = v
 
-    expected_bids = {it["blind_id"] for it in packet["items"]}
+    expected_bids = set(packet_by_bid.keys())
     if set(by_bid.keys()) != expected_bids:
         missing = sorted(expected_bids - set(by_bid.keys()))
         extra = sorted(set(by_bid.keys()) - expected_bids)
         raise ValueError(f"Verdict coverage mismatch: missing={missing[:5]}, extra={extra[:5]}")
-
-    seal = {
-        "phase_tag": phase_tag,
-        "tier": tier,
-        "sealed_at_epoch": time.time(),
-        "packet_sha256": _sha256_file(blind_dir / "blind_findings_packet.json"),
-        "blind_verdicts_path": str(verdicts_path),
-        "blind_verdicts_sha256": _sha256_file(verdicts_path),
-        "codex_blind_review_verified": codex_verified,
-        "codex_blind_review_sha256": codex_review_sha,
-        "total_adjudicated_items": len(by_bid),
-        "prespecified_schedule_cells": len(schedule),
-    }
-    _write_json(blind_dir / "adjudication_seal.json", seal)
+    if set(unblind_key.keys()) != expected_bids:
+        missing_k = sorted(expected_bids - set(unblind_key.keys()))
+        extra_k = sorted(set(unblind_key.keys()) - expected_bids)
+        raise ValueError(f"Unblind-key coverage mismatch: missing={missing_k[:5]}, extra={extra_k[:5]}")
 
     per_cell: dict[str, dict[str, Any]] = {}
     for row_s in schedule:
@@ -4341,8 +4480,8 @@ def seal_and_unblind_verdicts_v50(
             "items": [],
         }
 
-    # Reconcile observed `cell_result.json` files: ONLY matching scheduled `cell_id`s enter `per_cell`;
-    # any unscheduled extra observations are tracked strictly separately in `unscheduled_extra_cells`!
+    # Reconcile observed `cell_result.json` files and static comparator records BEFORE attributing verdicts (G3-06C)!
+    observed_dyn_findings: dict[str, list[dict[str, Any]]] = {}
     cells_dir = out_root / cells_subdir
     if cells_dir.exists():
         for res_path in sorted(cells_dir.glob("*/cell_result.json")):
@@ -4353,9 +4492,14 @@ def seal_and_unblind_verdicts_v50(
             arm_s = str(d.get("arm") or "")
             if cid in scheduled_cell_ids:
                 c_rec = per_cell[cid]
-                if sid != c_rec["snapshot_id"] or model_s != c_rec["model"] or arm_s != c_rec["arm"]:
+                if (
+                    res_path.parent.name != cid
+                    or sid != c_rec["snapshot_id"]
+                    or model_s != c_rec["model"]
+                    or arm_s != c_rec["arm"]
+                ):
                     raise RuntimeError(
-                        f"Observed cell_result identity mismatch for {cid}: "
+                        f"Observed cell_result identity mismatch for {cid} (dir={res_path.parent.name}): "
                         f"got ({sid}, {model_s}, {arm_s}) != expected ({c_rec['snapshot_id']}, {c_rec['model']}, {c_rec['arm']})"
                     )
                 c_rec["observed_result_file"] = True
@@ -4372,11 +4516,115 @@ def seal_and_unblind_verdicts_v50(
                 u_rec["cell_rmb"] = float((d.get("proxy") or {}).get("cell_rmb") or 0.0)
                 u_rec["forwarded_requests"] = int((d.get("proxy") or {}).get("forwarded_requests") or 0)
                 unscheduled_extra_cells[cid] = u_rec
+            observed_dyn_findings[cid] = list(d.get("findings") or [])
 
-    for bid, meta in unblind_key.items():
+    observed_static_findings: dict[str, tuple[str, str, list[dict[str, Any]]]] = {}
+    static_p = out_root / "static_zero_cost" / f"static_results_{tier}.json"
+    if static_p.exists():
+        sd_doc = json.loads(static_p.read_text(encoding="utf-8"))
+        sd_cells = sd_doc.get("cells") if isinstance(sd_doc.get("cells"), dict) else sd_doc
+        if isinstance(sd_cells, dict):
+            for s_cid, s_d in sd_cells.items():
+                if isinstance(s_d, dict):
+                    observed_static_findings[str(s_cid)] = (
+                        str(s_d.get("snapshot_id") or ""),
+                        str(s_d.get("arm") or ""),
+                        list(s_d.get("findings") or []),
+                    )
+
+    seen_cell_finding_indices: dict[str, set[int]] = {}
+    for bid, pkt_item in packet_by_bid.items():
         v = by_bid[bid]
-        cid = str(meta["cell_id"])
-        sid = str(meta["snapshot_id"])
+        meta = unblind_key[bid]
+        if not isinstance(meta, dict):
+            raise ValueError(f"Malformed unblind_key entry for {bid!r}: expected object")
+        cid = str(meta.get("cell_id") or "")
+        sid = str(meta.get("snapshot_id") or "")
+        model_m = str(meta.get("model") or "")
+        arm_m = str(meta.get("arm") or "")
+        tc_m = str(meta.get("track_code") or "").strip().upper()
+        if sid not in specs:
+            raise ValueError(f"unblind_key[{bid!r}] references unknown snapshot_id={sid!r}")
+        sp_sid = specs[sid]
+        exp_tc = str(sp_sid["track_code"]).strip().upper()
+        exp_lang = str(sp_sid["language"]).strip().lower()
+        if meta.get("sandbox_name") != sp_sid["sandbox_name"] or tc_m != exp_tc:
+            raise ValueError(
+                f"unblind_key[{bid!r}] metadata disagrees with snapshot spec {sid}: "
+                f"got ({meta.get('sandbox_name')!r}, {tc_m!r}) != expected ({sp_sid['sandbox_name']!r}, {exp_tc!r})"
+            )
+        if cid != f"{sid}__{model_m}__{arm_m}":
+            raise ValueError(
+                f"unblind_key[{bid!r}] cell_id {cid!r} disagrees with ({sid!r}, {model_m!r}, {arm_m!r})"
+            )
+        if (
+            str(pkt_item.get("snapshot_name") or "") != sp_sid["sandbox_name"]
+            or str(pkt_item.get("track_code") or "").strip().upper() != exp_tc
+            or str(pkt_item.get("language") or "").strip().lower() != exp_lang
+            or str(pkt_item.get("file") or "") != str(meta.get("file") or "")
+            or int(pkt_item.get("start_line") or 0) != int(meta.get("start_line") or 0)
+            or int(pkt_item.get("end_line") or 0) != int(meta.get("end_line") or 0)
+        ):
+            raise ValueError(
+                f"Packet item {bid!r} disagrees with unblind_key[{bid!r}] identity/location fields!"
+            )
+
+        is_static_rec = model_m == "static" and arm_m == "static_baselines"
+        if is_confirmatory_phase(phase_tag):
+            if cid not in scheduled_cell_ids:
+                if not (is_static_rec and sid in scheduled_sids and packet.get("include_static") is not False):
+                    raise ValueError(
+                        f"Confirmatory unblind_key[{bid!r}] references unauthorized/unscheduled cell {cid!r}!"
+                    )
+
+        orig_idx = _strict_nonneg_int(meta.get("orig_index"))
+        if orig_idx is None or orig_idx < 1:
+            raise ValueError(f"unblind_key[{bid!r}] has invalid orig_index={meta.get('orig_index')!r}")
+        cell_seen = seen_cell_finding_indices.setdefault(cid, set())
+        if orig_idx in cell_seen:
+            raise ValueError(f"Duplicate finding attribution for ({cid!r}, orig_index={orig_idx}) via {bid!r}!")
+        cell_seen.add(orig_idx)
+
+        if is_static_rec:
+            if cid not in observed_static_findings:
+                raise ValueError(f"unblind_key[{bid!r}] references missing static cell {cid!r}!")
+            st_sid, st_arm, st_findings = observed_static_findings[cid]
+            if st_sid != sid or st_arm != arm_m or orig_idx > len(st_findings):
+                raise ValueError(
+                    f"unblind_key[{bid!r}] static finding index/identity mismatch for {cid!r} (orig_index={orig_idx})!"
+                )
+            src_f = st_findings[orig_idx - 1]
+            src_desc = re.sub(r"^\[-W[^\]]+\]\s*", "", str(src_f.get("description") or "").strip())
+            if (
+                str(src_f.get("file") or "") != str(pkt_item.get("file") or "")
+                or bool(src_f.get("in_manifest", False)) != bool(pkt_item.get("in_manifest", False))
+                or int(src_f.get("start_line") or 0) != int(pkt_item.get("start_line") or 0)
+                or int(src_f.get("end_line") or 0) != int(pkt_item.get("end_line") or 0)
+                or str(src_f.get("title") or "").strip() != str(pkt_item.get("title") or "").strip()
+                or src_desc != str(pkt_item.get("description") or "").strip()
+            ):
+                raise ValueError(f"unblind_key[{bid!r}] does not match source static finding {cid}[{orig_idx}]!")
+        else:
+            if cid not in observed_dyn_findings:
+                raise ValueError(
+                    f"unblind_key[{bid!r}] attributes finding to unobserved/not_started cell {cid!r}!"
+                )
+            dyn_findings = observed_dyn_findings[cid]
+            if orig_idx > len(dyn_findings):
+                raise ValueError(
+                    f"unblind_key[{bid!r}] orig_index={orig_idx} out of range for {cid!r} (len={len(dyn_findings)})!"
+                )
+            src_f = dyn_findings[orig_idx - 1]
+            if (
+                str(src_f.get("file") or "") != str(pkt_item.get("file") or "")
+                or bool(src_f.get("in_manifest", False)) != bool(pkt_item.get("in_manifest", False))
+                or int(src_f.get("start_line") or 0) != int(pkt_item.get("start_line") or 0)
+                or int(src_f.get("end_line") or 0) != int(pkt_item.get("end_line") or 0)
+                or str(src_f.get("title") or "").strip() != str(pkt_item.get("title") or "").strip()
+                or str(src_f.get("description") or "").strip() != str(pkt_item.get("description") or "").strip()
+            ):
+                raise ValueError(f"unblind_key[{bid!r}] does not match source finding {cid}[{orig_idx}]!")
+
         if cid in scheduled_cell_ids:
             c = per_cell[cid]
         else:
@@ -4385,9 +4633,9 @@ def seal_and_unblind_verdicts_v50(
                 _make_unscheduled_rec(
                     cid,
                     sid,
-                    str(meta["model"]),
-                    str(meta["arm"]),
-                    track_code=str(meta["track_code"]),
+                    model_m,
+                    arm_m,
+                    track_code=exp_tc,
                     status=str(meta.get("cell_status", "completed")),
                 ),
             )
@@ -4404,6 +4652,27 @@ def seal_and_unblind_verdicts_v50(
         else:
             c["fp"] += 1
         c["items"].append({"blind_id": bid, **v, "file": meta["file"], "start_line": meta["start_line"]})
+
+    # Completeness reconciliation: ZERO lost findings on any observed scheduled cell (or included static cell)!
+    for cid_s in sorted(scheduled_cell_ids):
+        if cid_s in observed_dyn_findings:
+            exp_idx_set = set(range(1, len(observed_dyn_findings[cid_s]) + 1))
+            got_idx_set = seen_cell_finding_indices.get(cid_s, set())
+            if got_idx_set != exp_idx_set:
+                raise ValueError(
+                    f"Incomplete finding reconciliation for scheduled cell {cid_s!r}: "
+                    f"adjudicated indices={sorted(got_idx_set)} != observed indices={sorted(exp_idx_set)}"
+                )
+    if packet.get("include_static") is True:
+        for s_cid, (s_sid, _s_arm, s_findings) in sorted(observed_static_findings.items()):
+            if s_sid in scheduled_sids:
+                exp_idx_set = set(range(1, len(s_findings) + 1))
+                got_idx_set = seen_cell_finding_indices.get(s_cid, set())
+                if got_idx_set != exp_idx_set:
+                    raise ValueError(
+                        f"Incomplete finding reconciliation for static cell {s_cid!r}: "
+                        f"adjudicated indices={sorted(got_idx_set)} != observed indices={sorted(exp_idx_set)}"
+                    )
 
     # Invariant check: primary ITT `per_cell` keys MUST equal prespecified schedule exactly!
     assert set(per_cell.keys()) == scheduled_cell_ids
@@ -4516,6 +4785,18 @@ def seal_and_unblind_verdicts_v50(
 
     assert sum(a["scheduled_cells_total"] for a in out_agg.values()) == len(schedule)
 
+    seal = {
+        "phase_tag": phase_tag,
+        "tier": tier,
+        "sealed_at_epoch": time.time(),
+        "packet_sha256": _sha256_file(blind_dir / "blind_findings_packet.json"),
+        "blind_verdicts_path": str(verdicts_path),
+        "blind_verdicts_sha256": _sha256_file(verdicts_path),
+        "codex_blind_review_verified": codex_verified,
+        "codex_blind_review_sha256": codex_review_sha,
+        "total_adjudicated_items": len(by_bid),
+        "prespecified_schedule_cells": len(schedule),
+    }
     scored = {
         "seal": seal,
         "prespecified_schedule_cells": len(schedule),
@@ -4524,6 +4805,8 @@ def seal_and_unblind_verdicts_v50(
         "unscheduled_observations_count": len(out_unscheduled),
         "unscheduled_per_cell": out_unscheduled,
     }
+    # Publish seal & scored output ONLY AFTER 100% of validation, attribution, and reconciliation passed (G3-06C)!
+    _write_json(blind_dir / "adjudication_seal.json", seal)
     _write_json(blind_dir / "unblinded_scores.json", scored)
     return scored
 
@@ -4696,6 +4979,52 @@ def validate_phase4_core10_selection(
     return core
 
 
+def validate_phase3_confirmatory_composition(specs: dict[str, Any]) -> list[str]:
+    """Enforce the complete registered 22-snapshot Fresh-Holdout-v5 4/12/6 composition (148 cells, G3-06A)."""
+    if len(specs) != 22:
+        raise ValueError(
+            f"Fresh-Holdout-v5 confirmatory cohort requires exactly 22 snapshots (4 Track C + 12 Track B + 6 Track A), "
+            f"got {len(specs)}!"
+        )
+    c_sids = [sid for sid, sp in specs.items() if str(sp.get("track_code") or "").strip().upper() == "C"]
+    b_sids = [sid for sid, sp in specs.items() if str(sp.get("track_code") or "").strip().upper() == "B"]
+    a_sids = [sid for sid, sp in specs.items() if str(sp.get("track_code") or "").strip().upper() == "A"]
+    if len(c_sids) != 4 or len(b_sids) != 12 or len(a_sids) != 6:
+        raise ValueError(
+            f"Fresh-Holdout-v5 track composition imbalance: expected (C=4, B=12, A=6), "
+            f"got (C={len(c_sids)}, B={len(b_sids)}, A={len(a_sids)})."
+        )
+    for lang in ("c", "rust"):
+        lang_c = [sid for sid in c_sids if str(specs[sid].get("language") or "").strip().lower() == lang]
+        if len(lang_c) != 2:
+            raise ValueError(f"Fresh-Holdout-v5 Track C requires 2 {lang} snapshots, got {len(lang_c)}: {lang_c}")
+        if sorted(_is_clean_control_snapshot(sid, specs[sid]) for sid in lang_c) != [False, True]:
+            raise ValueError(f"Fresh-Holdout-v5 Track C {lang} must have 1 seeded + 1 clean_control: {lang_c}")
+    missing_b_pids = [
+        sid for sid in b_sids if not (isinstance(specs[sid].get("pair_id"), str) and specs[sid]["pair_id"].strip())
+    ]
+    if missing_b_pids:
+        raise ValueError(
+            f"Fresh-Holdout-v5 Track B snapshots missing authoritative `pair_id`: {missing_b_pids}"
+        )
+    b_pairs: dict[str, dict[str, list[str]]] = {}
+    for sid in b_sids:
+        pid = str(specs[sid]["pair_id"]).strip()
+        grp = b_pairs.setdefault(pid, {"pre": [], "post": []})
+        grp["post" if _is_clean_control_snapshot(sid, specs[sid]) else "pre"].append(sid)
+    if len(b_pairs) != 6 or any(len(g["pre"]) != 1 or len(g["post"]) != 1 for g in b_pairs.values()):
+        raise ValueError(
+            f"Fresh-Holdout-v5 Track B requires 6 complete matched (pre_fix, post_fix) pairs, got {b_pairs}"
+        )
+    a_rust = [sid for sid in a_sids if str(specs[sid].get("language") or "").strip().lower() == "rust"]
+    a_c = [sid for sid in a_sids if str(specs[sid].get("language") or "").strip().lower() == "c"]
+    if len(a_rust) != 3 or len(a_c) != 3:
+        raise ValueError(f"Fresh-Holdout-v5 Track A requires 3 Rust + 3 C snapshots, got rust={a_rust}, c={a_c}")
+    if any(_is_clean_control_snapshot(sid, specs[sid]) for sid in a_sids):
+        raise ValueError("Fresh-Holdout-v5 Track A snapshots cannot be clean controls.")
+    return list(specs.keys())
+
+
 def default_arms_for_snapshot(phase: str, spec: dict[str, Any], requested_arms: list[str] | None) -> list[str]:
     if requested_arms is not None:
         if len(requested_arms) == 0:
@@ -4705,7 +5034,7 @@ def default_arms_for_snapshot(phase: str, spec: dict[str, Any], requested_arms: 
         return ["v50_full"]
     if phase == "phase3_confirmatory":
         # Track C (4 x 7 = 28) + Track B (12 x 7 = 84) + Track A (6 x 6 = 36, excluding unsym_stage2) = 148 cells
-        if spec.get("track_code") in ("C", "B"):
+        if str(spec.get("track_code") or "").strip().upper() in ("C", "B"):
             return list(ALL_DYNAMIC_ARMS)
         return list(PRIMARY_6_DYNAMIC_ARMS)
     if phase.startswith("phase4_core10"):
@@ -4735,9 +5064,7 @@ def default_snapshots_for_phase(
                 f"Confirmatory fresh-holdout phase {phase!r} forbids Tier-1 Dev-20 snapshots: {dev20_overlap[:5]}"
             )
     if phase == "phase3_confirmatory":
-        if not specs:
-            raise ValueError("phase3_confirmatory tier registry has no snapshots")
-        return list(specs.keys())
+        return validate_phase3_confirmatory_composition(specs)
     if phase.startswith("phase4_core10"):
         return validate_phase4_core10_selection(specs, sealed_core10_ids=sealed_core10_ids)
     raise ValueError(f"Unrecognized phase {phase!r} for default snapshot schedule; pass --snapshots explicitly.")
