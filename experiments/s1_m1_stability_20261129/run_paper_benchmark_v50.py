@@ -4039,8 +4039,98 @@ def _expected_static_cell_id(snapshot_id: str, arm: str, language: str | None = 
 
 
 def _is_unstarted_cell_status(status: Any) -> bool:
-    """Return True for empty or explicit `not_started` cell records that MUST NEVER carry findings (G3-06C)."""
+    """Return True for empty or explicit `not_started` cell records that MUST NEVER carry findings or activity (G3-06C)."""
     return str(status or "").strip().lower() in ("", "not_started")
+
+
+def _is_nonzero_unstarted_metric(val: Any) -> bool:
+    if val is None:
+        return False
+    if isinstance(val, bool):
+        return bool(val)
+    if isinstance(val, (int, float)):
+        fval = float(val)
+        return (not math.isfinite(fval)) or fval != 0.0
+    return bool(val)
+
+
+def _assert_unstarted_record_has_zero_activity(
+    cid: str,
+    record: dict[str, Any],
+    *,
+    is_static: bool = False,
+) -> None:
+    """Reject any explicit `not_started` dynamic or static record carrying findings, wall time, spend, requests, or tool output (G3-06C)."""
+    kind = "Static" if is_static else "Dynamic"
+    findings = list(record.get("findings") or [])
+    if findings:
+        raise ValueError(
+            f"{kind} cell {cid!r} has explicit unstarted status={record.get('status')!r} with non-empty "
+            f"findings ({len(findings)}); explicit not_started cells cannot carry findings or receive verdicts!"
+        )
+    top_numeric_fields = (
+        "execution_wall_time_s",
+        "wall_time_s",
+        "total_wall_time_s",
+        "accounting_and_cleanup_time_s",
+        "sandbox_teardown_time_s",
+        "rmb",
+        "cell_rmb",
+        "forwarded_requests",
+        "refused_requests",
+        "total_requests",
+        "input_tokens",
+        "output_tokens",
+        "cached_input_tokens",
+        "uncached_input_tokens",
+    )
+    for k in top_numeric_fields:
+        if k in record and _is_nonzero_unstarted_metric(record[k]):
+            raise ValueError(
+                f"{kind} cell {cid!r} has explicit unstarted status={record.get('status')!r} with non-zero "
+                f"activity field {k}={record[k]!r}; explicit not_started cells must have zero activity!"
+            )
+    proxy_obj = record.get("proxy")
+    if proxy_obj is not None:
+        if not isinstance(proxy_obj, dict):
+            raise ValueError(
+                f"{kind} cell {cid!r} has explicit unstarted status with malformed proxy payload: {proxy_obj!r}"
+            )
+        for pk in (
+            "cell_rmb",
+            "rmb",
+            "forwarded_requests",
+            "refused_requests",
+            "total_requests",
+            "unresolved_usage_retained_count",
+            "input_tokens",
+            "output_tokens",
+            "cached_input_tokens",
+            "uncached_input_tokens",
+            "total_input_tokens",
+            "total_output_tokens",
+        ):
+            if pk in proxy_obj and _is_nonzero_unstarted_metric(proxy_obj[pk]):
+                raise ValueError(
+                    f"{kind} cell {cid!r} has explicit unstarted status={record.get('status')!r} with non-zero "
+                    f"proxy.{pk}={proxy_obj[pk]!r}; explicit not_started cells must have zero activity!"
+                )
+    if "compiled_cleanly" in record and record["compiled_cleanly"] not in (None, False):
+        raise ValueError(
+            f"{kind} cell {cid!r} has explicit unstarted status with compiled_cleanly={record['compiled_cleanly']!r}!"
+        )
+    if "returncodes" in record and record["returncodes"]:
+        raise ValueError(
+            f"{kind} cell {cid!r} has explicit unstarted status with non-empty returncodes={record['returncodes']!r}!"
+        )
+    if "returncode" in record and record["returncode"] is not None:
+        raise ValueError(
+            f"{kind} cell {cid!r} has explicit unstarted status with returncode={record['returncode']!r}!"
+        )
+    if "stderr_tail" in record and str(record["stderr_tail"] or "").strip():
+        raise ValueError(
+            f"{kind} cell {cid!r} has explicit unstarted status with non-empty stderr_tail!"
+        )
 
 
 def build_blind_packet_v50(
@@ -4056,6 +4146,8 @@ def build_blind_packet_v50(
     verify_git_head: bool = True,
 ) -> dict[str, Any]:
     """Pool findings, strip all arm/model/schema fingerprints, shuffle with fixed seed, isolate `0600` unblind key."""
+    if not isinstance(include_static, bool):
+        raise TypeError(f"`include_static` must be a literal bool (True or False), got {include_static!r}")
     validate_phase_tier_binding(phase_tag, tier)
     registry = load_tier_registry(out_root, tier, verify_git_head=verify_git_head)
     specs = registry["specs"]
@@ -4119,11 +4211,7 @@ def build_blind_packet_v50(
             cell_status_s = str(d.get("status") or "").strip()
             cell_findings = list(d.get("findings") or [])
             if _is_unstarted_cell_status(cell_status_s):
-                if cell_findings:
-                    raise ValueError(
-                        f"Cell {d.get('cell_id')!r} has explicit status={cell_status_s!r} with non-empty "
-                        f"findings ({len(cell_findings)}); not_started cells cannot emit findings!"
-                    )
+                _assert_unstarted_record_has_zero_activity(str(d.get("cell_id") or res_path.parent.name), d, is_static=False)
                 continue
             spec = specs[sid]
             for idx, f in enumerate(cell_findings, start=1):
@@ -4147,7 +4235,7 @@ def build_blind_packet_v50(
                     },
                 })
 
-    if include_static:
+    if include_static is True:
         sp = out_root / "static_zero_cost" / f"static_results_{tier}.json"
         if sp.exists():
             sd_doc = json.loads(sp.read_text(encoding="utf-8"))
@@ -4173,11 +4261,7 @@ def build_blind_packet_v50(
                 st_status = str(d.get("status") or "").strip()
                 st_findings = list(d.get("findings") or [])
                 if _is_unstarted_cell_status(st_status):
-                    if st_findings:
-                        raise ValueError(
-                            f"Static cell {cid!r} has explicit status={st_status!r} with non-empty "
-                            f"findings ({len(st_findings)}); not_started cells cannot emit findings!"
-                        )
+                    _assert_unstarted_record_has_zero_activity(str(cid), d, is_static=True)
                     continue
                 for idx, f in enumerate(st_findings, start=1):
                     raw_records.append({
@@ -4237,7 +4321,7 @@ def build_blind_packet_v50(
         "tier": tier,
         "phase_tag": phase_tag,
         "seed": seed,
-        "include_static": bool(include_static),
+        "include_static": include_static,
         "total_blind_items": len(blind_items),
         "stripped_fields": [
             "arm",
@@ -4378,51 +4462,113 @@ def build_prespecified_cell_schedule(
 
 
 def verify_codex_blind_review_signoff(txt: str, review_path: Path) -> None:
-    """Require an unambiguous, unquoted, unfenced standalone terminal `VERDICT: BLIND_VERDICTS_VERIFIED` sign-off (G3-06C)."""
+    """Require an unambiguous, unquoted, unfenced, top-level standalone terminal `VERDICT: BLIND_VERDICTS_VERIFIED` sign-off (G3-06C)."""
     if not txt or not txt.strip():
         raise RuntimeError(f"Refusing to unblind: Codex 6.3 review at {review_path} is empty!")
-    verdict_tokens = re.findall(r"\bVERDICT\s*:\s*([A-Za-z0-9_-]+)", txt)
-    if not verdict_tokens or set(verdict_tokens) != {"BLIND_VERDICTS_VERIFIED"}:
+
+    # 1. Inspect EVERY uppercase `VERDICT:` directive (even when formatted with Markdown/HTML/quotes or empty on-line RHS).
+    uppercase_verdicts = list(re.finditer(r"\bVERDICT[\*_`\"'\]\)]*\s*:[ \t]*([^\r\n]*)", txt))
+    if not uppercase_verdicts:
         raise RuntimeError(
-            f"Refusing to unblind: Codex 6.3 review at {review_path} has non-unanimous or missing verdict tokens: {verdict_tokens}"
+            f"Refusing to unblind: Codex 6.3 review at {review_path} has no `VERDICT:` directive!"
         )
-    # Track CommonMark fenced code blocks (```+ and ~~~+) line-by-line; NEVER accept fenced, indented, or quoted verdicts!
+    for m_v in uppercase_verdicts:
+        rhs_raw = m_v.group(1).strip()
+        rhs_clean = re.sub(r"<[^>]+>", " ", rhs_raw)
+        rhs_clean = re.sub(r"^[\s\*_`\"'\[\(\{<]+", "", rhs_clean)
+        m_tok = re.match(r"([A-Za-z0-9_-]+)", rhs_clean)
+        tok = m_tok.group(1) if m_tok else ""
+        if tok != "BLIND_VERDICTS_VERIFIED" or re.search(
+            r"(?i)\b(revisions_required|revision_required|rejected|not_verified|fail|failed|blocked|pending|draft)\b",
+            rhs_clean,
+        ):
+            raise RuntimeError(
+                f"Refusing to unblind: Codex 6.3 review at {review_path} contains non-unanimous / non-affirmative or malformed "
+                f"verdict directive: {m_v.group(0)!r}"
+            )
+
+    # 2. Also reject any case-insensitive `verdict:` line containing a rejection/revision keyword (even formatted).
+    for m_ci in re.finditer(r"(?i)\bverdict[\*_`\"'\]\)]*\s*:[ \t]*([^\r\n]*)", txt):
+        ci_clean = re.sub(r"<[^>]+>", " ", m_ci.group(1))
+        ci_clean = re.sub(r"[\*_`\"'\[\(\{<\)\]\}>]+", " ", ci_clean)
+        if re.search(
+            r"(?i)\b(revisions_required|revision_required|rejected|not_verified|fail|failed|blocked|revise)\b",
+            ci_clean,
+        ):
+            raise RuntimeError(
+                f"Refusing to unblind: Codex 6.3 review at {review_path} contains conflicting verdict statement: "
+                f"{m_ci.group(0)!r}"
+            )
+
+    # 3. Track CommonMark fenced code blocks (```+ / ~~~+) AND raw HTML/comment blocks that can span blank lines!
+    raw_lines = txt.splitlines()
     in_fence = False
     fence_char = ""
     fence_len = 0
-    annotated_lines: list[tuple[str, bool]] = []
-    for raw_ln in txt.splitlines():
-        if not in_fence:
-            m_open = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", raw_ln)
-            if m_open and not (m_open.group(1)[0] == "`" and "`" in m_open.group(2)):
-                in_fence = True
-                fence_char = m_open.group(1)[0]
-                fence_len = len(m_open.group(1))
-                annotated_lines.append((raw_ln, True))
-                continue
-            annotated_lines.append((raw_ln, False))
-        else:
-            annotated_lines.append((raw_ln, True))
+    in_html_comment = False
+    raw_html_tag: str | None = None
+    annotated_lines: list[tuple[int, str, bool]] = []
+    for idx, raw_ln in enumerate(raw_lines):
+        if in_fence:
+            annotated_lines.append((idx, raw_ln, True))
             if re.match(rf"^ {{0,3}}{re.escape(fence_char)}{{{fence_len},}}[ \t]*$", raw_ln):
                 in_fence = False
                 fence_char = ""
                 fence_len = 0
-    if in_fence:
+            continue
+        if in_html_comment:
+            annotated_lines.append((idx, raw_ln, True))
+            if "-->" in raw_ln:
+                in_html_comment = False
+            continue
+        if raw_html_tag is not None:
+            annotated_lines.append((idx, raw_ln, True))
+            if re.search(rf"(?i)</{raw_html_tag}\s*>", raw_ln):
+                raw_html_tag = None
+            continue
+
+        m_open = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", raw_ln)
+        if m_open and not (m_open.group(1)[0] == "`" and "`" in m_open.group(2)):
+            in_fence = True
+            fence_char = m_open.group(1)[0]
+            fence_len = len(m_open.group(1))
+            annotated_lines.append((idx, raw_ln, True))
+            continue
+        if re.match(r"^ {0,3}<!--", raw_ln):
+            annotated_lines.append((idx, raw_ln, True))
+            if "-->" not in raw_ln:
+                in_html_comment = True
+            continue
+        m_raw_html = re.match(r"(?i)^ {0,3}<(pre|script|style|textarea)(?:[\s>]|$)", raw_ln)
+        if m_raw_html:
+            tag_nm = m_raw_html.group(1).lower()
+            annotated_lines.append((idx, raw_ln, True))
+            if not re.search(rf"(?i)</{tag_nm}\s*>", raw_ln):
+                raw_html_tag = tag_nm
+            continue
+        annotated_lines.append((idx, raw_ln, False))
+
+    if in_fence or in_html_comment or raw_html_tag is not None:
         raise RuntimeError(
-            f"Refusing to unblind: Codex 6.3 review at {review_path} contains an unclosed fenced code block!"
+            f"Refusing to unblind: Codex 6.3 review at {review_path} contains an unclosed code/HTML block!"
         )
-    non_empty_lines = [(raw_ln, is_fenced) for raw_ln, is_fenced in annotated_lines if raw_ln.strip()]
+
+    non_empty_lines = [(idx, raw_ln, in_blk) for idx, raw_ln, in_blk in annotated_lines if raw_ln.strip()]
     if not non_empty_lines:
         raise RuntimeError(f"Refusing to unblind: Codex 6.3 review at {review_path} has no terminal verdict line!")
-    final_raw_ln, final_is_fenced = non_empty_lines[-1]
+    final_idx, final_raw_ln, final_in_block = non_empty_lines[-1]
+    # Require BOF or a strictly blank preceding line so CommonMark lazy blockquote/list/paragraph continuation is impossible!
+    preceded_by_blank_or_bof = (final_idx == 0) or (raw_lines[final_idx - 1].strip() == "")
     if (
-        final_is_fenced
+        final_in_block
+        or not preceded_by_blank_or_bof
         or final_raw_ln.startswith((" ", "\t"))
         or not re.fullmatch(r"VERDICT:[ ]+BLIND_VERDICTS_VERIFIED", final_raw_ln.rstrip())
     ):
         raise RuntimeError(
             f"Refusing to unblind: Codex 6.3 review at {review_path} does not terminate with an unquoted, "
-            f"unfenced standalone `VERDICT: BLIND_VERDICTS_VERIFIED` line (final line={final_raw_ln!r})!"
+            f"unfenced, blank-line-separated standalone `VERDICT: BLIND_VERDICTS_VERIFIED` line "
+            f"(final line={final_raw_ln!r}, preceded_by_blank_or_bof={preceded_by_blank_or_bof})!"
         )
 
 
@@ -4586,9 +4732,6 @@ def seal_and_unblind_verdicts_v50(
             arm_s = str(d.get("arm") or "")
             raw_status = str(d.get("status") or "").strip()
             cell_findings = list(d.get("findings") or [])
-            exec_t = float(d.get("execution_wall_time_s") or d.get("wall_time_s") or 0.0)
-            cell_rmb = float((d.get("proxy") or {}).get("cell_rmb") or 0.0)
-            fwd_reqs = int((d.get("proxy") or {}).get("forwarded_requests") or 0)
             if cid in scheduled_cell_ids:
                 c_rec = per_cell[cid]
                 if (
@@ -4602,13 +4745,11 @@ def seal_and_unblind_verdicts_v50(
                         f"got ({sid}, {model_s}, {arm_s}) != expected ({c_rec['snapshot_id']}, {c_rec['model']}, {c_rec['arm']})"
                     )
             if _is_unstarted_cell_status(raw_status):
-                if cell_findings or fwd_reqs != 0 or cell_rmb != 0.0:
-                    raise ValueError(
-                        f"Observed cell_result for {cid!r} has explicit status={raw_status!r} with findings/activity "
-                        f"(findings={len(cell_findings)}, reqs={fwd_reqs}, rmb={cell_rmb}); "
-                        "explicit not_started cells cannot carry findings or receive verdicts!"
-                    )
+                _assert_unstarted_record_has_zero_activity(cid or res_path.parent.name, d, is_static=False)
                 continue
+            exec_t = float(d.get("execution_wall_time_s") or d.get("wall_time_s") or 0.0)
+            cell_rmb = float((d.get("proxy") or {}).get("cell_rmb") or 0.0)
+            fwd_reqs = int((d.get("proxy") or {}).get("forwarded_requests") or 0)
             if cid in scheduled_cell_ids:
                 c_rec = per_cell[cid]
                 c_rec["observed_result_file"] = True
@@ -4655,11 +4796,8 @@ def seal_and_unblind_verdicts_v50(
                             f"(snapshot={s_sid!r}, arm={s_arm!r}, expected={exp_st_cid!r})!"
                         )
                 if _is_unstarted_cell_status(s_status):
-                    if s_findings and (in_scope_static or packet.get("include_static") is True):
-                        raise ValueError(
-                            f"Observed static cell {s_cid_str!r} has explicit status={s_status!r} with non-empty "
-                            f"findings ({len(s_findings)}); explicit not_started cells cannot receive verdicts!"
-                        )
+                    if in_scope_static or packet.get("include_static") is True:
+                        _assert_unstarted_record_has_zero_activity(s_cid_str, s_d, is_static=True)
                     continue
                 observed_static_findings[s_cid_str] = (s_sid, s_arm, s_status, s_findings)
 

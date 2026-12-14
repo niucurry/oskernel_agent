@@ -4169,16 +4169,27 @@ def test_codex_round8_pure_5880_cache_pairs_and_unquoted_unfenced_terminal_verdi
         "All checks complete.\n\n**VERDICT: BLIND_VERDICTS_VERIFIED**\n",
         "All checks complete.\n\nVERDICT: BLIND_VERDICTS_VERIFIED (draft)\n",
         "VERDICT: REVISIONS_REQUIRED\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        # Round-9 residual edge cases: CommonMark lazy blockquote/list continuation & formatted rejection directives!
+        "> Example only, pending independent review:\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        "- Example pending review:\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        "Example prose without blank line:\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        "VERDICT: **REVISIONS_REQUIRED**\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        "VERDICT: `REVISIONS_REQUIRED`\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        "**VERDICT**: **REVISIONS_REQUIRED**\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        "VERDICT:\nREVISIONS_REQUIRED\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        "<!--\nDraft template:\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        "<pre>\nDraft template:\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
     ]
     for bad_txt in rejected_reviews:
         with pytest.raises(RuntimeError):
             bench_v50.verify_codex_blind_review_signoff(bad_txt, fake_p)
 
-    # Clean standalone unquoted unfenced terminal verdict MUST pass!
+    # Clean standalone unquoted unfenced blank-line-separated (or single-line) terminal verdict MUST pass!
     bench_v50.verify_codex_blind_review_signoff(
         "Independent source verification complete.\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
         fake_p,
     )
+    bench_v50.verify_codex_blind_review_signoff("VERDICT: BLIND_VERDICTS_VERIFIED\n", fake_p)
 
 
 def test_codex_round8_proxy_nested_cache_read_static_identities_not_started_and_atomic_seal_order(
@@ -4459,3 +4470,95 @@ def test_codex_round8_proxy_nested_cache_read_static_identities_not_started_and_
     assert scored_ns["per_cell"][ns_cid]["fp"] == 2
     assert scores_ns.exists()
     assert seal_ns.exists()
+
+    # 5. Round-9 residual gaps (G3-06C-A non-bool `include_static`, G3-06C-B `not_started` nonzero wall time / RMB):
+    # 5a. Non-bool `include_static` (`"false"`, `1`, `"true"`, `None`) MUST raise TypeError in `build_blind_packet_v50`!
+    for bad_inc in ("false", 1, "true", None, 0):
+        with pytest.raises(TypeError, match="literal bool"):
+            bench_v50.build_blind_packet_v50(
+                d_st,
+                tier="fresh_holdout_v5",
+                phase_tag="phase3_confirmatory",
+                include_static=bad_inc,  # type: ignore[arg-type]
+                verify_git_head=False,
+            )
+
+    # 5b. Explicit `not_started` dynamic record with 4s execution_wall_time_s (0 findings, 0 reqs) MUST be rejected!
+    d_act = tmp_path / "r9_unstarted_activity"
+    _seal_docs(d_act)
+    act_cid = "A7_rust__qwen3.8-max__v50_full"
+    act_dir = d_act / "cells" / act_cid
+    act_dir.mkdir(parents=True)
+    dyn_ns_time = {
+        "cell_id": act_cid,
+        "snapshot_id": "A7_rust",
+        "model": "qwen3.8-max",
+        "arm": "v50_full",
+        "status": "not_started",
+        "execution_wall_time_s": 4.0,
+        "findings": [],
+        "proxy": {"cell_rmb": 0.0, "forwarded_requests": 0},
+    }
+    (act_dir / "cell_result.json").write_text(json.dumps(dyn_ns_time), encoding="utf-8")
+    with pytest.raises(ValueError, match="zero activity"):
+        bench_v50.build_blind_packet_v50(d_act, tier="fresh_holdout_v5", phase_tag="phase4_core10", verify_git_head=False)
+
+    # Even if packet was built with clean zero-activity placeholder, tampering `execution_wall_time_s=4.0` before scoring MUST fail with ZERO seal!
+    dyn_ns_clean = dict(dyn_ns_time, execution_wall_time_s=0.0)
+    (act_dir / "cell_result.json").write_text(json.dumps(dyn_ns_clean), encoding="utf-8")
+    bench_v50.build_blind_packet_v50(d_act, tier="fresh_holdout_v5", phase_tag="phase4_core10", verify_git_head=False)
+    bdir_act = d_act / "blind_audit" / "phase4_core10"
+    vp_act = bdir_act / "verdicts.json"
+    vp_act.write_text(json.dumps({"verdicts": []}), encoding="utf-8")
+    seal_act = bdir_act / "adjudication_seal.json"
+    (act_dir / "cell_result.json").write_text(json.dumps(dyn_ns_time), encoding="utf-8")
+    with pytest.raises(ValueError, match="zero activity"):
+        bench_v50.seal_and_unblind_verdicts_v50(
+            d_act, tier="fresh_holdout_v5", phase_tag="phase4_core10", verdicts_path=vp_act, verify_git_head=False
+        )
+    assert not seal_act.exists()
+
+    # 5c. Explicit `not_started` static record with `wall_time_s=4.0` OR `rmb=0.1` MUST be rejected at packet build & scoring with ZERO seal!
+    (act_dir / "cell_result.json").write_text(json.dumps(dyn_ns_clean), encoding="utf-8")
+    st_dir_act = d_act / "static_zero_cost"
+    st_dir_act.mkdir(parents=True)
+    for bad_static_field, bad_static_val in (("wall_time_s", 4.0), ("rmb", 0.1), ("compiled_cleanly", True)):
+        bad_st_cell = {
+            "cell_id": "C3_c_alpha__static__gcc_fanalyzer",
+            "snapshot_id": "C3_c_alpha",
+            "arm": "static_gcc_fanalyzer",
+            "status": "not_started",
+            "findings": [],
+            bad_static_field: bad_static_val,
+        }
+        (st_dir_act / "static_results_fresh_holdout_v5.json").write_text(
+            json.dumps({"cells": {"C3_c_alpha__static__gcc_fanalyzer": bad_st_cell}}), encoding="utf-8"
+        )
+        with pytest.raises(ValueError, match="explicit unstarted status"):
+            bench_v50.build_blind_packet_v50(
+                d_act, tier="fresh_holdout_v5", phase_tag="phase4_core10", include_static=True, verify_git_head=False
+            )
+        # Also verify scorer rejects when static file is tampered after clean packet creation!
+        clean_st_cell = {
+            "cell_id": "C3_c_alpha__static__gcc_fanalyzer",
+            "snapshot_id": "C3_c_alpha",
+            "arm": "static_gcc_fanalyzer",
+            "status": "not_started",
+            "findings": [],
+            "wall_time_s": 0.0,
+            "rmb": 0.0,
+        }
+        (st_dir_act / "static_results_fresh_holdout_v5.json").write_text(
+            json.dumps({"cells": {"C3_c_alpha__static__gcc_fanalyzer": clean_st_cell}}), encoding="utf-8"
+        )
+        bench_v50.build_blind_packet_v50(
+            d_act, tier="fresh_holdout_v5", phase_tag="phase4_core10", include_static=True, verify_git_head=False
+        )
+        (st_dir_act / "static_results_fresh_holdout_v5.json").write_text(
+            json.dumps({"cells": {"C3_c_alpha__static__gcc_fanalyzer": bad_st_cell}}), encoding="utf-8"
+        )
+        with pytest.raises(ValueError, match="explicit unstarted status"):
+            bench_v50.seal_and_unblind_verdicts_v50(
+                d_act, tier="fresh_holdout_v5", phase_tag="phase4_core10", verdicts_path=vp_act, verify_git_head=False
+            )
+        assert not seal_act.exists()
