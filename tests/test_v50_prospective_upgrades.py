@@ -3667,17 +3667,26 @@ def test_codex_round6_g3_02_rejected_prediction_sum_and_g3_06_tier_arm_matrix_bl
     (static_d / "static_results_fresh_holdout_v5.json").write_text(
         json.dumps({
             "cells": {
-                "A8_rust__static__static_baselines": {
+                "A8_rust__static__cargo_clippy": {
+                    "cell_id": "A8_rust__static__cargo_clippy",
                     "snapshot_id": "A8_rust",
-                    "arm": "static_baselines",
+                    "arm": "static_cargo_clippy",
                     "status": "completed",
                     "findings": [{"file": "A8_rust.rs", "in_manifest": True, "start_line": 3, "end_line": 4, "title": "static_a8_out", "description": "static_a8_out"}],
                 },
-                "A7_rust__static__static_baselines": {
+                "A7_rust__static__cargo_clippy": {
+                    "cell_id": "A7_rust__static__cargo_clippy",
                     "snapshot_id": "A7_rust",
-                    "arm": "static_baselines",
+                    "arm": "static_cargo_clippy",
                     "status": "completed",
                     "findings": [{"file": "A7_rust.rs", "in_manifest": True, "start_line": 3, "end_line": 4, "title": "static_a7_in", "description": "static_a7_in"}],
+                },
+                "C3_c_alpha__static__gcc_fanalyzer": {
+                    "cell_id": "C3_c_alpha__static__gcc_fanalyzer",
+                    "snapshot_id": "C3_c_alpha",
+                    "arm": "static_gcc_fanalyzer",
+                    "status": "completed",
+                    "findings": [{"file": "C3_c_alpha.c", "in_manifest": True, "start_line": 5, "end_line": 6, "title": "static_c3_gcc", "description": "[-Wanalyzer-null-dereference] static_c3_gcc"}],
                 },
             }
         }),
@@ -3691,9 +3700,9 @@ def test_codex_round6_g3_02_rejected_prediction_sum_and_g3_06_tier_arm_matrix_bl
         include_static=True,
         verify_git_head=False,
     )
-    assert pkt_info["total_blind_items"] == 2
+    assert pkt_info["total_blind_items"] == 3
     pkt_doc = json.loads((root_r6 / "blind_audit" / "phase4_core10" / "blind_findings_packet.json").read_text(encoding="utf-8"))
-    assert {it["title"] for it in pkt_doc["items"]} == {"registered_p4_finding", "static_a7_in"}
+    assert {it["title"] for it in pkt_doc["items"]} == {"registered_p4_finding", "static_a7_in", "static_c3_gcc"}
 
     # 2b. G3-06A & G3-06C: Tier binding, Phase-3 full per-track arm matrix, AND zero stale `adjudication_seal.json` on failure!
     for bad_phase, bad_tier in (
@@ -4058,3 +4067,395 @@ def test_codex_round7_g3_02_cache_contradictions_and_g3_06_norm_composition_dige
     assert scored_ok["per_cell"][a7_cid]["fp"] == 2
     assert scored_ok["per_cell"]["C3_c_alpha__qwen3.8-max__v50_full"]["fp"] == 0
     assert seal_r.exists()
+
+
+# ---------------------------------------------------------------------------
+# Codex 6.3 Round-8 Code-Freeze Regression Tests (G3-02, G3-06C A/B/C/D)
+# ---------------------------------------------------------------------------
+
+
+def test_codex_round8_pure_5880_cache_pairs_and_unquoted_unfenced_terminal_verdict() -> None:
+    """Pure in-memory regression (no tmp_path): exhaustive 5,880 cache-counter pairs + strict terminal verdict parser."""
+    from itertools import combinations
+
+    # 1. Exhaustive 5,880-pair matrix: C(16, 2) = 120 slot pairs x 7 x 7 values (prompt_tokens=6).
+    #    Every slot is (level: "top"|"det", role: "hit"|"cc"|"pcm"|"unc", key: str).
+    slots: list[tuple[str, str, str]] = []
+    for level in ("top", "det"):
+        for k in ("prompt_cache_hit_tokens", "cached_tokens", "cache_read_tokens", "cache_read_input_tokens"):
+            slots.append((level, "hit", k))
+        for k in ("cache_creation_tokens", "cache_creation_input_tokens"):
+            slots.append((level, "cc", k))
+        slots.append((level, "pcm", "prompt_cache_miss_tokens"))
+        slots.append((level, "unc", "uncached_tokens"))
+    assert len(slots) == 16
+
+    prompt_tok = 6
+    comp_tok = 2
+    checked = 0
+    for (lvl1, role1, k1), (lvl2, role2, k2) in combinations(slots, 2):
+        for v1 in range(prompt_tok + 1):
+            for v2 in range(prompt_tok + 1):
+                checked += 1
+                u: dict[str, Any] = {
+                    "prompt_tokens": prompt_tok,
+                    "completion_tokens": comp_tok,
+                    "total_tokens": prompt_tok + comp_tok,
+                }
+                det: dict[str, int] = {}
+                for lvl, k, v in ((lvl1, k1, v1), (lvl2, k2, v2)):
+                    if lvl == "top":
+                        u[k] = v
+                    else:
+                        det[k] = v
+                if det:
+                    u["prompt_tokens_details"] = det
+
+                # Exact conservative mathematical oracle
+                by_role: dict[str, list[int]] = {"hit": [], "cc": [], "pcm": [], "unc": []}
+                by_role[role1].append(v1)
+                by_role[role2].append(v2)
+                valid = True
+                for vals in by_role.values():
+                    if len(set(vals)) > 1:
+                        valid = False
+                cached_exp = by_role["hit"][0] if by_role["hit"] else 0
+                cc_exp = by_role["cc"][0] if by_role["cc"] else 0
+                if cached_exp + cc_exp > prompt_tok:
+                    valid = False
+                if by_role["pcm"] and cached_exp + by_role["pcm"][0] != prompt_tok:
+                    valid = False
+                if by_role["unc"] and cached_exp + cc_exp + by_role["unc"][0] != prompt_tok:
+                    valid = False
+
+                got = bench_v50._validate_openai_usage_dict(u)
+                if not valid:
+                    assert got is None, f"Contradictory cache payload accepted: {u} -> {got}"
+                else:
+                    assert got == {
+                        "uncached_in": prompt_tok - cached_exp,
+                        "cached_in": cached_exp,
+                        "out": comp_tok,
+                    }, f"Valid cache payload mismatch: {u} -> {got}"
+    assert checked == 5880
+
+    # Explicit Round-8 counterexample: top-level `cached_tokens=6` vs nested `cache_read_input_tokens=0` -> None!
+    assert bench_v50._validate_openai_usage_dict({
+        "prompt_tokens": 6,
+        "completion_tokens": 2,
+        "total_tokens": 8,
+        "cached_tokens": 6,
+        "prompt_tokens_details": {"cache_read_input_tokens": 0},
+    }) is None
+    assert bench_v50._validate_openai_usage_dict({
+        "prompt_tokens": 6,
+        "completion_tokens": 2,
+        "total_tokens": 8,
+        "prompt_tokens_details": {"cache_read_input_tokens": 4, "uncached_tokens": 2},
+    }) == {"uncached_in": 2, "cached_in": 4, "out": 2}
+
+    # 2. G3-06C-C: Strict unquoted, unfenced, unindented standalone terminal approval!
+    fake_p = Path("codex_review_test.txt")
+    rejected_reviews = [
+        "All checks complete.\n\n`VERDICT: BLIND_VERDICTS_VERIFIED`\n",
+        "All checks complete.\n\n```text\nVERDICT: BLIND_VERDICTS_VERIFIED\n```\n",
+        "All checks complete.\n\n~~~\nVERDICT: BLIND_VERDICTS_VERIFIED\n~~~\n",
+        "All checks complete.\n\n```text\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        "All checks complete.\n\n    VERDICT: BLIND_VERDICTS_VERIFIED\n",
+        "All checks complete.\n\n\tVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        "All checks complete.\n\n  VERDICT: BLIND_VERDICTS_VERIFIED\n",
+        "All checks complete.\n\n> VERDICT: BLIND_VERDICTS_VERIFIED\n",
+        'All checks complete.\n\n"VERDICT: BLIND_VERDICTS_VERIFIED"\n',
+        "All checks complete.\n\n**VERDICT: BLIND_VERDICTS_VERIFIED**\n",
+        "All checks complete.\n\nVERDICT: BLIND_VERDICTS_VERIFIED (draft)\n",
+        "VERDICT: REVISIONS_REQUIRED\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+    ]
+    for bad_txt in rejected_reviews:
+        with pytest.raises(RuntimeError):
+            bench_v50.verify_codex_blind_review_signoff(bad_txt, fake_p)
+
+    # Clean standalone unquoted unfenced terminal verdict MUST pass!
+    bench_v50.verify_codex_blind_review_signoff(
+        "Independent source verification complete.\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        fake_p,
+    )
+
+
+def test_codex_round8_proxy_nested_cache_read_static_identities_not_started_and_atomic_seal_order(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 1. G3-02: End-to-end proxy + GlobalRmbLedger retains conservative reservation on nested `cache_read_input_tokens=0`!
+    bad_payload = json.dumps({
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+        "usage": {
+            "prompt_tokens": 6,
+            "completion_tokens": 2,
+            "total_tokens": 8,
+            "cached_tokens": 6,
+            "prompt_tokens_details": {"cache_read_input_tokens": 0},
+        },
+    }).encode("utf-8")
+
+    class _Round8BillingUpstream(BaseHTTPRequestHandler):
+        def log_message(self, *args: Any) -> None:
+            pass
+
+        def do_POST(self) -> None:
+            raw_len = int(self.headers.get("Content-Length") or 0)
+            _ = self.rfile.read(raw_len)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(bad_payload)))
+            self.end_headers()
+            self.wfile.write(bad_payload)
+
+    srv_r8 = ThreadingHTTPServer(("127.0.0.1", 0), _Round8BillingUpstream)
+    threading.Thread(target=srv_r8.serve_forever, daemon=True).start()
+    up_r8_url = f"http://127.0.0.1:{srv_r8.server_port}"
+    try:
+        ledger = bench_v50.GlobalRmbLedger(tmp_path / "ledger_r8.json", global_cap_rmb=10.0, phase_name="r8_test")
+        with bench_v50.BailianRmbMeteringProxy(
+            api_key="test-placeholder-key",
+            model="qwen3.8-max",
+            cell_id="r8_cache_read_cell",
+            log_dir=tmp_path / "log_r8_cache_read",
+            global_ledger=ledger,
+            cell_cap_rmb=5.0,
+            max_requests=4,
+            openai_upstream=up_r8_url,
+            anthropic_upstream=up_r8_url,
+        ) as proxy:
+            req = urllib.request.Request(
+                proxy.openai_base_url + "/chat/completions",
+                data=json.dumps({"model": "qwen3.8-max", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 1000}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "Authorization": "Bearer test"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=10) as r:
+                assert r.status == 200
+                _ = r.read()
+        sm = proxy.summary()
+        assert sm["unresolved_usage_retained_count"] == 1
+        assert sm["cell_rmb"] >= 0.036
+        assert abs(round(sm["cell_rmb"], 6) - round(ledger.total_rmb(), 6)) < 1e-5
+    finally:
+        srv_r8.shutdown()
+        srv_r8.server_close()
+
+    # Build sealed canonical 22-snapshot workspace for G3-06C A, B, C, D checks
+    def _seal_docs(rdir: Path) -> None:
+        specs_doc, pub_doc, tb_doc, c10 = _mk_canonical_22_holdout_docs()
+        sd = rdir / "sealed_manifests"
+        sd.mkdir(parents=True, exist_ok=True)
+        fp = rdir / "v50_code_freeze_seal.json"
+        sp = sd / "fresh_holdout_v5_specs.json"
+        pp = sd / "public_snapshots_manifest.json"
+        tp = sd / "track_b_v5_gt_manifest.json"
+        mp = sd / "fresh_holdout_v5_master_seal.json"
+        fp.write_text(json.dumps({"frozen_v50_commit_sha": "6" * 40, "sealed_at_epoch_s": 1_800_000_000.0}), encoding="utf-8")
+        sp.write_text(json.dumps(specs_doc), encoding="utf-8")
+        pp.write_text(json.dumps(pub_doc), encoding="utf-8")
+        tp.write_text(json.dumps(tb_doc), encoding="utf-8")
+        mp.write_text(
+            json.dumps({
+                "v50_code_freeze_seal_sha256": bench_v50._sha256_file(fp),
+                "sealed_at_epoch_s": 1_800_000_200.0,
+                "phase4_core10_snapshot_ids": c10,
+                "manifest_files_sha256": {
+                    "fresh_holdout_v5_specs.json": bench_v50._sha256_file(sp),
+                    "public_snapshots_manifest.json": bench_v50._sha256_file(pp),
+                    "track_b_v5_gt_manifest.json": bench_v50._sha256_file(tp),
+                },
+            }),
+            encoding="utf-8",
+        )
+
+    # 2. G3-06C-A: Real production GCC (`__static__gcc_fanalyzer`) & Clippy (`__static__cargo_clippy`) work end-to-end!
+    d_st = tmp_path / "r8_static_prod"
+    _seal_docs(d_st)
+    static_d = d_st / "static_zero_cost"
+    static_d.mkdir(parents=True)
+    static_doc_ok = {
+        "cells": {
+            "C3_c_alpha__static__gcc_fanalyzer": {
+                "cell_id": "C3_c_alpha__static__gcc_fanalyzer",
+                "snapshot_id": "C3_c_alpha",
+                "arm": "static_gcc_fanalyzer",
+                "status": "completed",
+                "findings": [
+                    {
+                        "file": "C3_c_alpha.c",
+                        "in_manifest": True,
+                        "start_line": 12,
+                        "end_line": 14,
+                        "title": "null deref",
+                        "description": "[-Wanalyzer-null-dereference] deref of NULL",
+                    }
+                ],
+            },
+            "C4_rust_alpha__static__cargo_clippy": {
+                "cell_id": "C4_rust_alpha__static__cargo_clippy",
+                "snapshot_id": "C4_rust_alpha",
+                "arm": "static_cargo_clippy",
+                "status": "completed",
+                "findings": [
+                    {
+                        "file": "C4_rust_alpha.rs",
+                        "in_manifest": True,
+                        "start_line": 22,
+                        "end_line": 24,
+                        "title": "clippy warn",
+                        "description": "suspicious arithmetic",
+                    }
+                ],
+            },
+        }
+    }
+    (static_d / "static_results_fresh_holdout_v5.json").write_text(json.dumps(static_doc_ok), encoding="utf-8")
+    pkt_st = bench_v50.build_blind_packet_v50(
+        d_st, tier="fresh_holdout_v5", phase_tag="phase3_confirmatory", include_static=True, verify_git_head=False
+    )
+    assert pkt_st["total_blind_items"] == 2
+    bdir_st = d_st / "blind_audit" / "phase3_confirmatory"
+    pkt_st_doc = json.loads((bdir_st / "blind_findings_packet.json").read_text(encoding="utf-8"))
+    vp_st = bdir_st / "verdicts.json"
+    vp_st.write_text(
+        json.dumps({"verdicts": [{"blind_id": it["blind_id"], "verdict": "TP"} for it in pkt_st_doc["items"]]}),
+        encoding="utf-8",
+    )
+    good_rev_st = bdir_st / "codex_review.txt"
+    good_rev_st.write_text("Blind review verified.\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n", encoding="utf-8")
+    scored_st = bench_v50.seal_and_unblind_verdicts_v50(
+        d_st,
+        tier="fresh_holdout_v5",
+        phase_tag="phase3_confirmatory",
+        verdicts_path=vp_st,
+        codex_review_path=good_rev_st,
+        verify_git_head=False,
+    )
+    assert scored_st["prespecified_schedule_cells"] == 148
+    assert scored_st["unscheduled_per_cell"]["C3_c_alpha__static__gcc_fanalyzer"]["tp"] == 1
+    assert scored_st["unscheduled_per_cell"]["C4_rust_alpha__static__cargo_clippy"]["tp"] == 1
+    assert (bdir_st / "adjudication_seal.json").exists()
+    assert (bdir_st / "unblinded_scores.json").exists()
+
+    # Cross-language static comparator (`static_gcc_fanalyzer` on Rust snapshot) MUST fail!
+    d_st_bad = tmp_path / "r8_static_bad_lang"
+    _seal_docs(d_st_bad)
+    (d_st_bad / "static_zero_cost").mkdir(parents=True)
+    (d_st_bad / "static_zero_cost" / "static_results_fresh_holdout_v5.json").write_text(
+        json.dumps({
+            "cells": {
+                "C4_rust_alpha__static__gcc_fanalyzer": {
+                    "cell_id": "C4_rust_alpha__static__gcc_fanalyzer",
+                    "snapshot_id": "C4_rust_alpha",
+                    "arm": "static_gcc_fanalyzer",
+                    "status": "completed",
+                    "findings": [{"file": "C4_rust_alpha.rs", "in_manifest": True, "start_line": 1, "end_line": 2, "title": "x", "description": "x"}],
+                }
+            }
+        }),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Malformed static comparator"):
+        bench_v50.build_blind_packet_v50(
+            d_st_bad, tier="fresh_holdout_v5", phase_tag="phase3_confirmatory", include_static=True, verify_git_head=False
+        )
+
+    # 3. G3-06C-B: Explicit `status == "not_started"` records MUST NEVER carry findings or receive verdicts!
+    d_ns = tmp_path / "r8_not_started"
+    _seal_docs(d_ns)
+    ns_cid = "A7_rust__qwen3.8-max__v50_full"
+    ns_dir = d_ns / "cells" / ns_cid
+    ns_dir.mkdir(parents=True)
+    ns_findings = [
+        {"file": "A7_rust.rs", "in_manifest": True, "start_line": 10, "end_line": 12, "title": "f1", "description": "d1"},
+        {"file": "A7_rust.rs", "in_manifest": True, "start_line": 20, "end_line": 22, "title": "f2", "description": "d2"},
+    ]
+    ns_doc = {
+        "cell_id": ns_cid,
+        "snapshot_id": "A7_rust",
+        "model": "qwen3.8-max",
+        "arm": "v50_full",
+        "status": "not_started",
+        "execution_wall_time_s": 0.0,
+        "findings": ns_findings,
+        "proxy": {"cell_rmb": 0.0, "forwarded_requests": 0},
+    }
+    (ns_dir / "cell_result.json").write_text(json.dumps(ns_doc), encoding="utf-8")
+    with pytest.raises(ValueError, match="not_started"):
+        bench_v50.build_blind_packet_v50(d_ns, tier="fresh_holdout_v5", phase_tag="phase4_core10", verify_git_head=False)
+
+    # Even if packet was built while `"completed"` and cell_result.json is later `"not_started"`, scoring MUST fail with ZERO seal!
+    ok_doc = dict(ns_doc, status="completed", execution_wall_time_s=4.0, proxy={"cell_rmb": 0.05, "forwarded_requests": 3})
+    (ns_dir / "cell_result.json").write_text(json.dumps(ok_doc), encoding="utf-8")
+    bench_v50.build_blind_packet_v50(d_ns, tier="fresh_holdout_v5", phase_tag="phase4_core10", verify_git_head=False)
+    bdir_ns = d_ns / "blind_audit" / "phase4_core10"
+    pkt_ns = json.loads((bdir_ns / "blind_findings_packet.json").read_text(encoding="utf-8"))
+    vp_ns = bdir_ns / "verdicts.json"
+    vp_ns.write_text(
+        json.dumps({"verdicts": [{"blind_id": it["blind_id"], "verdict": "FP"} for it in pkt_ns["items"]]}),
+        encoding="utf-8",
+    )
+    seal_ns = bdir_ns / "adjudication_seal.json"
+    (ns_dir / "cell_result.json").write_text(json.dumps(ns_doc), encoding="utf-8")
+    with pytest.raises(ValueError, match="not_started"):
+        bench_v50.seal_and_unblind_verdicts_v50(
+            d_ns, tier="fresh_holdout_v5", phase_tag="phase4_core10", verdicts_path=vp_ns, verify_git_head=False
+        )
+    assert not seal_ns.exists()
+
+    # 4. G3-06C-D: Failed `unblinded_scores.json` publication MUST neither create a new seal nor overwrite an existing seal!
+    (ns_dir / "cell_result.json").write_text(json.dumps(ok_doc), encoding="utf-8")
+    orig_write_json = bench_v50._write_json
+
+    def _fail_scores_write(path: Path, data: Any, *, mode: int | None = None) -> None:
+        if path.name == "unblinded_scores.json":
+            raise OSError("injected unblinded_scores write failure")
+        orig_write_json(path, data, mode=mode)
+
+    # 4a. No pre-existing seal -> exception raised AND zero seal created!
+    monkeypatch.setattr(bench_v50, "_write_json", _fail_scores_write)
+    with pytest.raises(OSError, match="injected unblinded_scores"):
+        bench_v50.seal_and_unblind_verdicts_v50(
+            d_ns, tier="fresh_holdout_v5", phase_tag="phase4_core10", verdicts_path=vp_ns, verify_git_head=False
+        )
+    assert not seal_ns.exists()
+
+    # 4b. Pre-existing seal -> exception raised AND previous seal bytes preserved 100% intact!
+    sentinel_seal = '{"sentinel": "prior_seal_must_stay_intact"}\n'
+    seal_ns.write_text(sentinel_seal, encoding="utf-8")
+    with pytest.raises(OSError, match="injected unblinded_scores"):
+        bench_v50.seal_and_unblind_verdicts_v50(
+            d_ns, tier="fresh_holdout_v5", phase_tag="phase4_core10", verdicts_path=vp_ns, verify_git_head=False
+        )
+    assert seal_ns.read_text(encoding="utf-8") == sentinel_seal
+
+    # 4c. Injected seal-write failure rolls back `unblinded_scores.json`!
+    seal_ns.unlink()
+    scores_ns = bdir_ns / "unblinded_scores.json"
+    if scores_ns.exists():
+        scores_ns.unlink()
+
+    def _fail_seal_write(path: Path, data: Any, *, mode: int | None = None) -> None:
+        if path.name == "adjudication_seal.json":
+            raise OSError("injected adjudication_seal write failure")
+        orig_write_json(path, data, mode=mode)
+
+    monkeypatch.setattr(bench_v50, "_write_json", _fail_seal_write)
+    with pytest.raises(OSError, match="injected adjudication_seal"):
+        bench_v50.seal_and_unblind_verdicts_v50(
+            d_ns, tier="fresh_holdout_v5", phase_tag="phase4_core10", verdicts_path=vp_ns, verify_git_head=False
+        )
+    assert not seal_ns.exists()
+    assert not scores_ns.exists()
+
+    # Restore `_write_json` and verify normal success publishes BOTH files cleanly!
+    monkeypatch.setattr(bench_v50, "_write_json", orig_write_json)
+    scored_ns = bench_v50.seal_and_unblind_verdicts_v50(
+        d_ns, tier="fresh_holdout_v5", phase_tag="phase4_core10", verdicts_path=vp_ns, verify_git_head=False
+    )
+    assert scored_ns["per_cell"][ns_cid]["fp"] == 2
+    assert scores_ns.exists()
+    assert seal_ns.exists()

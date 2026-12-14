@@ -197,14 +197,22 @@ DEV20_CALIBRATION_5_SNAPSHOTS: tuple[str, ...] = (
 
 def _write_json(path: Path, data: Any, *, mode: int | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
     tmp = path.with_suffix(f"{path.suffix}.{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    tmp.replace(path)
-    if mode is not None:
+    try:
+        tmp.write_text(payload, encoding="utf-8")
+        if mode is not None:
+            try:
+                tmp.chmod(mode)
+            except OSError:
+                pass
+        tmp.replace(path)
+    except Exception:
         try:
-            path.chmod(mode)
+            tmp.unlink(missing_ok=True)
         except OSError:
             pass
+        raise
 
 
 def _sha256_bytes(raw: bytes) -> str:
@@ -495,6 +503,20 @@ class GlobalRmbLedger:
             )
 
 
+_OPENAI_CACHE_HIT_KEYS: tuple[str, ...] = (
+    "prompt_cache_hit_tokens",
+    "cached_tokens",
+    "cache_read_tokens",
+    "cache_read_input_tokens",
+)
+_OPENAI_CACHE_CREATION_KEYS: tuple[str, ...] = (
+    "cache_creation_tokens",
+    "cache_creation_input_tokens",
+)
+_OPENAI_CACHE_MISS_KEYS: tuple[str, ...] = ("prompt_cache_miss_tokens",)
+_OPENAI_UNCACHED_KEYS: tuple[str, ...] = ("uncached_tokens",)
+
+
 def _validate_openai_usage_dict(u: Any) -> dict[str, int] | None:
     """Strictly validate an OpenAI `usage` dictionary (no null/impossible counts, exact totals & cache bounds, G3-02)."""
     if not isinstance(u, dict):
@@ -509,7 +531,6 @@ def _validate_openai_usage_dict(u: Any) -> dict[str, int] | None:
         if tot_tok is None or tot_tok != total_expected:
             return None
 
-    details_dict: dict[str, Any] | None = None
     present_cache_vals: list[int] = []
     present_cc_vals: list[int] = []
     present_pcm_vals: list[int] = []
@@ -519,7 +540,6 @@ def _validate_openai_usage_dict(u: Any) -> dict[str, int] | None:
         details = u["prompt_tokens_details"]
         if not isinstance(details, dict):
             return None
-        details_dict = details
         for dk, dv in details.items():
             dv_i = _strict_nonneg_int(dv)
             if dv_i is None or dv_i > prompt_tok:
@@ -529,47 +549,46 @@ def _validate_openai_usage_dict(u: Any) -> dict[str, int] | None:
         )
         if prompt_mod_sum > prompt_tok:
             return None
-        prompt_cache_sum = sum(
-            int(details[k]) for k in ("cached_tokens", "uncached_tokens", "cache_creation_tokens") if k in details
-        )
-        if prompt_cache_sum > prompt_tok:
-            return None
-        for ck in ("cached_tokens", "cache_read_tokens", "prompt_cache_hit_tokens"):
+        for ck in _OPENAI_CACHE_HIT_KEYS:
             if ck in details:
                 present_cache_vals.append(int(details[ck]))
-        for cck in ("cache_creation_tokens", "cache_creation_input_tokens"):
+        for cck in _OPENAI_CACHE_CREATION_KEYS:
             if cck in details:
                 present_cc_vals.append(int(details[cck]))
-        if "prompt_cache_miss_tokens" in details:
-            present_pcm_vals.append(int(details["prompt_cache_miss_tokens"]))
-        if "uncached_tokens" in details:
-            present_uncached_vals.append(int(details["uncached_tokens"]))
+        for mk in _OPENAI_CACHE_MISS_KEYS:
+            if mk in details:
+                present_pcm_vals.append(int(details[mk]))
+        for uk in _OPENAI_UNCACHED_KEYS:
+            if uk in details:
+                present_uncached_vals.append(int(details[uk]))
 
-    for ck in ("prompt_cache_hit_tokens", "cached_tokens", "cache_read_tokens", "cache_read_input_tokens"):
+    for ck in _OPENAI_CACHE_HIT_KEYS:
         if ck in u:
             v_c = _strict_nonneg_int(u[ck])
             if v_c is None or v_c > prompt_tok:
                 return None
             present_cache_vals.append(v_c)
 
-    for cck in ("cache_creation_tokens", "cache_creation_input_tokens"):
+    for cck in _OPENAI_CACHE_CREATION_KEYS:
         if cck in u:
             v_cc = _strict_nonneg_int(u[cck])
             if v_cc is None or v_cc > prompt_tok:
                 return None
             present_cc_vals.append(v_cc)
 
-    if "prompt_cache_miss_tokens" in u:
-        pcm_top = _strict_nonneg_int(u["prompt_cache_miss_tokens"])
-        if pcm_top is None or pcm_top > prompt_tok:
-            return None
-        present_pcm_vals.append(pcm_top)
+    for mk in _OPENAI_CACHE_MISS_KEYS:
+        if mk in u:
+            pcm_top = _strict_nonneg_int(u[mk])
+            if pcm_top is None or pcm_top > prompt_tok:
+                return None
+            present_pcm_vals.append(pcm_top)
 
-    if "uncached_tokens" in u:
-        unc_top = _strict_nonneg_int(u["uncached_tokens"])
-        if unc_top is None or unc_top > prompt_tok:
-            return None
-        present_uncached_vals.append(unc_top)
+    for uk in _OPENAI_UNCACHED_KEYS:
+        if uk in u:
+            unc_top = _strict_nonneg_int(u[uk])
+            if unc_top is None or unc_top > prompt_tok:
+                return None
+            present_uncached_vals.append(unc_top)
 
     if len(set(present_cache_vals)) > 1 or len(set(present_cc_vals)) > 1:
         return None
@@ -588,9 +607,6 @@ def _validate_openai_usage_dict(u: Any) -> dict[str, int] | None:
     if present_uncached_vals:
         unc_v = present_uncached_vals[0]
         if cached_tok + cc_tok + unc_v != prompt_tok:
-            return None
-    if details_dict is not None:
-        if cached_tok + int(details_dict.get("uncached_tokens", 0)) + int(details_dict.get("cache_creation_tokens", 0)) > prompt_tok:
             return None
 
     if "completion_tokens_details" in u:
@@ -4004,6 +4020,29 @@ def exact_mcnemar_test(b_only_a: int, c_only_b: int) -> dict[str, Any]:
     }
 
 
+STATIC_COMPARATOR_ARMS: dict[str, tuple[str, frozenset[str]]] = {
+    "static_gcc_fanalyzer": ("gcc_fanalyzer", frozenset({"c"})),
+    "static_cargo_clippy": ("cargo_clippy", frozenset({"rust"})),
+    "static_baselines": ("static_baselines", frozenset({"c", "rust"})),
+}
+
+
+def _expected_static_cell_id(snapshot_id: str, arm: str, language: str | None = None) -> str | None:
+    """Return canonical static comparator `cell_id` for `(snapshot_id, arm, language)`, or None if invalid (G3-06C)."""
+    entry = STATIC_COMPARATOR_ARMS.get(arm)
+    if entry is None:
+        return None
+    suffix, allowed_langs = entry
+    if language is not None and language.strip().lower() not in allowed_langs:
+        return None
+    return f"{snapshot_id}__static__{suffix}"
+
+
+def _is_unstarted_cell_status(status: Any) -> bool:
+    """Return True for empty or explicit `not_started` cell records that MUST NEVER carry findings (G3-06C)."""
+    return str(status or "").strip().lower() in ("", "not_started")
+
+
 def build_blind_packet_v50(
     out_root: Path,
     *,
@@ -4077,11 +4116,20 @@ def build_blind_packet_v50(
                 continue
             if allowed_arms_by_sid is not None and arm_s not in allowed_arms_by_sid[sid]:
                 continue
+            cell_status_s = str(d.get("status") or "").strip()
+            cell_findings = list(d.get("findings") or [])
+            if _is_unstarted_cell_status(cell_status_s):
+                if cell_findings:
+                    raise ValueError(
+                        f"Cell {d.get('cell_id')!r} has explicit status={cell_status_s!r} with non-empty "
+                        f"findings ({len(cell_findings)}); not_started cells cannot emit findings!"
+                    )
+                continue
             spec = specs[sid]
-            for idx, f in enumerate(d.get("findings") or [], start=1):
+            for idx, f in enumerate(cell_findings, start=1):
                 raw_records.append({
                     "cell_id": d["cell_id"],
-                    "cell_status": d.get("status", "unknown"),
+                    "cell_status": cell_status_s,
                     "snapshot_id": sid,
                     "sandbox_name": spec["sandbox_name"],
                     "track_code": spec["track_code"],
@@ -4105,20 +4153,42 @@ def build_blind_packet_v50(
             sd_doc = json.loads(sp.read_text(encoding="utf-8"))
             sd = sd_doc.get("cells") if isinstance(sd_doc.get("cells"), dict) else sd_doc
             for cid, d in sorted(sd.items()):
-                sid = str(d["snapshot_id"])
+                if not isinstance(d, dict):
+                    continue
+                sid = str(d.get("snapshot_id") or "")
                 if sid not in specs or (resolved_sids is not None and sid not in resolved_sids):
                     continue
                 spec = specs[sid]
-                for idx, f in enumerate(d.get("findings") or [], start=1):
+                st_arm = str(d.get("arm") or "")
+                exp_st_cid = _expected_static_cell_id(sid, st_arm, spec["language"])
+                if (
+                    exp_st_cid is None
+                    or str(cid) != exp_st_cid
+                    or (d.get("cell_id") is not None and str(d.get("cell_id")) != exp_st_cid)
+                ):
+                    raise ValueError(
+                        f"Malformed static comparator record {cid!r} for snapshot {sid!r} "
+                        f"(arm={st_arm!r}, lang={spec['language']!r}); expected cell_id={exp_st_cid!r}"
+                    )
+                st_status = str(d.get("status") or "").strip()
+                st_findings = list(d.get("findings") or [])
+                if _is_unstarted_cell_status(st_status):
+                    if st_findings:
+                        raise ValueError(
+                            f"Static cell {cid!r} has explicit status={st_status!r} with non-empty "
+                            f"findings ({len(st_findings)}); not_started cells cannot emit findings!"
+                        )
+                    continue
+                for idx, f in enumerate(st_findings, start=1):
                     raw_records.append({
-                        "cell_id": cid,
-                        "cell_status": d.get("status", "unknown"),
+                        "cell_id": str(cid),
+                        "cell_status": st_status,
                         "snapshot_id": sid,
                         "sandbox_name": spec["sandbox_name"],
                         "track_code": spec["track_code"],
                         "language": spec["language"],
                         "model": "static",
-                        "arm": d["arm"],
+                        "arm": st_arm,
                         "orig_index": idx,
                         "finding": {
                             "file": str(f.get("file") or ""),
@@ -4308,7 +4378,7 @@ def build_prespecified_cell_schedule(
 
 
 def verify_codex_blind_review_signoff(txt: str, review_path: Path) -> None:
-    """Require an unambiguous terminal `VERDICT: BLIND_VERDICTS_VERIFIED` sign-off (G3-06C)."""
+    """Require an unambiguous, unquoted, unfenced standalone terminal `VERDICT: BLIND_VERDICTS_VERIFIED` sign-off (G3-06C)."""
     if not txt or not txt.strip():
         raise RuntimeError(f"Refusing to unblind: Codex 6.3 review at {review_path} is empty!")
     verdict_tokens = re.findall(r"\bVERDICT\s*:\s*([A-Za-z0-9_-]+)", txt)
@@ -4316,19 +4386,43 @@ def verify_codex_blind_review_signoff(txt: str, review_path: Path) -> None:
         raise RuntimeError(
             f"Refusing to unblind: Codex 6.3 review at {review_path} has non-unanimous or missing verdict tokens: {verdict_tokens}"
         )
-    # Require the final non-empty, non-code-fence line (and unquoted — not starting with `>`) to be the exact affirmative verdict!
-    non_empty_lines = [
-        ln.strip() for ln in txt.splitlines() if ln.strip() and not ln.strip().startswith("```")
-    ]
+    # Track CommonMark fenced code blocks (```+ and ~~~+) line-by-line; NEVER accept fenced, indented, or quoted verdicts!
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    annotated_lines: list[tuple[str, bool]] = []
+    for raw_ln in txt.splitlines():
+        if not in_fence:
+            m_open = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", raw_ln)
+            if m_open and not (m_open.group(1)[0] == "`" and "`" in m_open.group(2)):
+                in_fence = True
+                fence_char = m_open.group(1)[0]
+                fence_len = len(m_open.group(1))
+                annotated_lines.append((raw_ln, True))
+                continue
+            annotated_lines.append((raw_ln, False))
+        else:
+            annotated_lines.append((raw_ln, True))
+            if re.match(rf"^ {{0,3}}{re.escape(fence_char)}{{{fence_len},}}[ \t]*$", raw_ln):
+                in_fence = False
+                fence_char = ""
+                fence_len = 0
+    if in_fence:
+        raise RuntimeError(
+            f"Refusing to unblind: Codex 6.3 review at {review_path} contains an unclosed fenced code block!"
+        )
+    non_empty_lines = [(raw_ln, is_fenced) for raw_ln, is_fenced in annotated_lines if raw_ln.strip()]
     if not non_empty_lines:
         raise RuntimeError(f"Refusing to unblind: Codex 6.3 review at {review_path} has no terminal verdict line!")
-    final_ln = non_empty_lines[-1]
-    if final_ln.startswith(">") or not re.fullmatch(
-        r"(?:\*\*|`)?VERDICT:\s*BLIND_VERDICTS_VERIFIED(?:\*\*|`)?", final_ln
+    final_raw_ln, final_is_fenced = non_empty_lines[-1]
+    if (
+        final_is_fenced
+        or final_raw_ln.startswith((" ", "\t"))
+        or not re.fullmatch(r"VERDICT:[ ]+BLIND_VERDICTS_VERIFIED", final_raw_ln.rstrip())
     ):
         raise RuntimeError(
-            f"Refusing to unblind: Codex 6.3 review at {review_path} does not terminate with a standalone "
-            f"`VERDICT: BLIND_VERDICTS_VERIFIED` line (final line={final_ln!r})!"
+            f"Refusing to unblind: Codex 6.3 review at {review_path} does not terminate with an unquoted, "
+            f"unfenced standalone `VERDICT: BLIND_VERDICTS_VERIFIED` line (final line={final_raw_ln!r})!"
         )
 
 
@@ -4490,6 +4584,11 @@ def seal_and_unblind_verdicts_v50(
             cid = str(d.get("cell_id") or "")
             model_s = str(d.get("model") or "")
             arm_s = str(d.get("arm") or "")
+            raw_status = str(d.get("status") or "").strip()
+            cell_findings = list(d.get("findings") or [])
+            exec_t = float(d.get("execution_wall_time_s") or d.get("wall_time_s") or 0.0)
+            cell_rmb = float((d.get("proxy") or {}).get("cell_rmb") or 0.0)
+            fwd_reqs = int((d.get("proxy") or {}).get("forwarded_requests") or 0)
             if cid in scheduled_cell_ids:
                 c_rec = per_cell[cid]
                 if (
@@ -4502,35 +4601,67 @@ def seal_and_unblind_verdicts_v50(
                         f"Observed cell_result identity mismatch for {cid} (dir={res_path.parent.name}): "
                         f"got ({sid}, {model_s}, {arm_s}) != expected ({c_rec['snapshot_id']}, {c_rec['model']}, {c_rec['arm']})"
                     )
+            if _is_unstarted_cell_status(raw_status):
+                if cell_findings or fwd_reqs != 0 or cell_rmb != 0.0:
+                    raise ValueError(
+                        f"Observed cell_result for {cid!r} has explicit status={raw_status!r} with findings/activity "
+                        f"(findings={len(cell_findings)}, reqs={fwd_reqs}, rmb={cell_rmb}); "
+                        "explicit not_started cells cannot carry findings or receive verdicts!"
+                    )
+                continue
+            if cid in scheduled_cell_ids:
+                c_rec = per_cell[cid]
                 c_rec["observed_result_file"] = True
-                c_rec["status"] = str(d.get("status") or "unknown")
-                c_rec["execution_wall_time_s"] = float(d.get("execution_wall_time_s") or d.get("wall_time_s") or 0.0)
-                c_rec["cell_rmb"] = float((d.get("proxy") or {}).get("cell_rmb") or 0.0)
-                c_rec["forwarded_requests"] = int((d.get("proxy") or {}).get("forwarded_requests") or 0)
+                c_rec["status"] = raw_status
+                c_rec["execution_wall_time_s"] = exec_t
+                c_rec["cell_rmb"] = cell_rmb
+                c_rec["forwarded_requests"] = fwd_reqs
             else:
                 tc_s = str(specs[sid]["track_code"]) if sid in specs else str(d.get("track_code") or "")
                 u_rec = _make_unscheduled_rec(
-                    cid, sid, model_s, arm_s, track_code=tc_s, status=str(d.get("status") or "unknown")
+                    cid, sid, model_s, arm_s, track_code=tc_s, status=raw_status
                 )
-                u_rec["execution_wall_time_s"] = float(d.get("execution_wall_time_s") or d.get("wall_time_s") or 0.0)
-                u_rec["cell_rmb"] = float((d.get("proxy") or {}).get("cell_rmb") or 0.0)
-                u_rec["forwarded_requests"] = int((d.get("proxy") or {}).get("forwarded_requests") or 0)
+                u_rec["execution_wall_time_s"] = exec_t
+                u_rec["cell_rmb"] = cell_rmb
+                u_rec["forwarded_requests"] = fwd_reqs
                 unscheduled_extra_cells[cid] = u_rec
-            observed_dyn_findings[cid] = list(d.get("findings") or [])
+            observed_dyn_findings[cid] = cell_findings
 
-    observed_static_findings: dict[str, tuple[str, str, list[dict[str, Any]]]] = {}
+    observed_static_findings: dict[str, tuple[str, str, str, list[dict[str, Any]]]] = {}
     static_p = out_root / "static_zero_cost" / f"static_results_{tier}.json"
     if static_p.exists():
         sd_doc = json.loads(static_p.read_text(encoding="utf-8"))
         sd_cells = sd_doc.get("cells") if isinstance(sd_doc.get("cells"), dict) else sd_doc
         if isinstance(sd_cells, dict):
             for s_cid, s_d in sd_cells.items():
-                if isinstance(s_d, dict):
-                    observed_static_findings[str(s_cid)] = (
-                        str(s_d.get("snapshot_id") or ""),
-                        str(s_d.get("arm") or ""),
-                        list(s_d.get("findings") or []),
-                    )
+                if not isinstance(s_d, dict):
+                    continue
+                s_cid_str = str(s_cid)
+                s_sid = str(s_d.get("snapshot_id") or "")
+                s_arm = str(s_d.get("arm") or "")
+                s_status = str(s_d.get("status") or "").strip()
+                s_findings = list(s_d.get("findings") or [])
+                in_scope_static = packet.get("include_static") is True and s_sid in scheduled_sids
+                if in_scope_static:
+                    sp_st = specs.get(s_sid)
+                    exp_st_cid = _expected_static_cell_id(s_sid, s_arm, sp_st["language"]) if sp_st else None
+                    if (
+                        exp_st_cid is None
+                        or s_cid_str != exp_st_cid
+                        or (s_d.get("cell_id") is not None and str(s_d.get("cell_id")) != exp_st_cid)
+                    ):
+                        raise ValueError(
+                            f"Observed static cell {s_cid_str!r} disagrees with canonical comparator identity "
+                            f"(snapshot={s_sid!r}, arm={s_arm!r}, expected={exp_st_cid!r})!"
+                        )
+                if _is_unstarted_cell_status(s_status):
+                    if s_findings and (in_scope_static or packet.get("include_static") is True):
+                        raise ValueError(
+                            f"Observed static cell {s_cid_str!r} has explicit status={s_status!r} with non-empty "
+                            f"findings ({len(s_findings)}); explicit not_started cells cannot receive verdicts!"
+                        )
+                    continue
+                observed_static_findings[s_cid_str] = (s_sid, s_arm, s_status, s_findings)
 
     seen_cell_finding_indices: dict[str, set[int]] = {}
     for bid, pkt_item in packet_by_bid.items():
@@ -4543,6 +4674,10 @@ def seal_and_unblind_verdicts_v50(
         model_m = str(meta.get("model") or "")
         arm_m = str(meta.get("arm") or "")
         tc_m = str(meta.get("track_code") or "").strip().upper()
+        if _is_unstarted_cell_status(meta.get("cell_status")):
+            raise ValueError(
+                f"unblind_key[{bid!r}] attributes finding to cell {cid!r} with explicit unstarted cell_status={meta.get('cell_status')!r}!"
+            )
         if sid not in specs:
             raise ValueError(f"unblind_key[{bid!r}] references unknown snapshot_id={sid!r}")
         sp_sid = specs[sid]
@@ -4553,10 +4688,28 @@ def seal_and_unblind_verdicts_v50(
                 f"unblind_key[{bid!r}] metadata disagrees with snapshot spec {sid}: "
                 f"got ({meta.get('sandbox_name')!r}, {tc_m!r}) != expected ({sp_sid['sandbox_name']!r}, {exp_tc!r})"
             )
-        if cid != f"{sid}__{model_m}__{arm_m}":
-            raise ValueError(
-                f"unblind_key[{bid!r}] cell_id {cid!r} disagrees with ({sid!r}, {model_m!r}, {arm_m!r})"
-            )
+
+        is_static_rec = model_m == "static" and arm_m in STATIC_COMPARATOR_ARMS
+        if is_static_rec:
+            if packet.get("include_static") is not True:
+                raise ValueError(
+                    f"unblind_key[{bid!r}] references static comparator {cid!r} while packet.include_static={packet.get('include_static')!r}!"
+                )
+            exp_static_cid = _expected_static_cell_id(sid, arm_m, exp_lang)
+            if exp_static_cid is None or cid != exp_static_cid:
+                raise ValueError(
+                    f"unblind_key[{bid!r}] static cell_id {cid!r} disagrees with ({sid!r}, {arm_m!r}, lang={exp_lang!r}); "
+                    f"expected {exp_static_cid!r}"
+                )
+        else:
+            if model_m == "static" or arm_m in STATIC_COMPARATOR_ARMS or arm_m.startswith("static_"):
+                raise ValueError(
+                    f"unblind_key[{bid!r}] has malformed static/dynamic model-arm pair ({model_m!r}, {arm_m!r})"
+                )
+            if cid != f"{sid}__{model_m}__{arm_m}":
+                raise ValueError(
+                    f"unblind_key[{bid!r}] cell_id {cid!r} disagrees with ({sid!r}, {model_m!r}, {arm_m!r})"
+                )
         if (
             str(pkt_item.get("snapshot_name") or "") != sp_sid["sandbox_name"]
             or str(pkt_item.get("track_code") or "").strip().upper() != exp_tc
@@ -4569,10 +4722,9 @@ def seal_and_unblind_verdicts_v50(
                 f"Packet item {bid!r} disagrees with unblind_key[{bid!r}] identity/location fields!"
             )
 
-        is_static_rec = model_m == "static" and arm_m == "static_baselines"
         if is_confirmatory_phase(phase_tag):
             if cid not in scheduled_cell_ids:
-                if not (is_static_rec and sid in scheduled_sids and packet.get("include_static") is not False):
+                if not (is_static_rec and sid in scheduled_sids and packet.get("include_static") is True):
                     raise ValueError(
                         f"Confirmatory unblind_key[{bid!r}] references unauthorized/unscheduled cell {cid!r}!"
                     )
@@ -4587,9 +4739,9 @@ def seal_and_unblind_verdicts_v50(
 
         if is_static_rec:
             if cid not in observed_static_findings:
-                raise ValueError(f"unblind_key[{bid!r}] references missing static cell {cid!r}!")
-            st_sid, st_arm, st_findings = observed_static_findings[cid]
-            if st_sid != sid or st_arm != arm_m or orig_idx > len(st_findings):
+                raise ValueError(f"unblind_key[{bid!r}] references missing or not_started static cell {cid!r}!")
+            st_sid, st_arm, st_status, st_findings = observed_static_findings[cid]
+            if _is_unstarted_cell_status(st_status) or st_sid != sid or st_arm != arm_m or orig_idx > len(st_findings):
                 raise ValueError(
                     f"unblind_key[{bid!r}] static finding index/identity mismatch for {cid!r} (orig_index={orig_idx})!"
                 )
@@ -4664,7 +4816,7 @@ def seal_and_unblind_verdicts_v50(
                     f"adjudicated indices={sorted(got_idx_set)} != observed indices={sorted(exp_idx_set)}"
                 )
     if packet.get("include_static") is True:
-        for s_cid, (s_sid, _s_arm, s_findings) in sorted(observed_static_findings.items()):
+        for s_cid, (s_sid, _s_arm, _s_status, s_findings) in sorted(observed_static_findings.items()):
             if s_sid in scheduled_sids:
                 exp_idx_set = set(range(1, len(s_findings) + 1))
                 got_idx_set = seen_cell_finding_indices.get(s_cid, set())
@@ -4805,9 +4957,23 @@ def seal_and_unblind_verdicts_v50(
         "unscheduled_observations_count": len(out_unscheduled),
         "unscheduled_per_cell": out_unscheduled,
     }
-    # Publish seal & scored output ONLY AFTER 100% of validation, attribution, and reconciliation passed (G3-06C)!
-    _write_json(blind_dir / "adjudication_seal.json", seal)
-    _write_json(blind_dir / "unblinded_scores.json", scored)
+    # Publish `unblinded_scores.json` FIRST and `adjudication_seal.json` SECOND with rollback on seal failure (G3-06C)!
+    scores_path = blind_dir / "unblinded_scores.json"
+    seal_path = blind_dir / "adjudication_seal.json"
+    prev_scores_bytes = scores_path.read_bytes() if scores_path.is_file() else None
+    _write_json(scores_path, scored)
+    try:
+        _write_json(seal_path, seal)
+    except Exception:
+        try:
+            if prev_scores_bytes is None:
+                if scores_path.is_file():
+                    scores_path.unlink()
+            else:
+                scores_path.write_bytes(prev_scores_bytes)
+        except OSError:
+            pass
+        raise
     return scored
 
 
@@ -5535,6 +5701,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "seal_and_unblind":
         if args.verdicts is None:
             raise ValueError("--verdicts is required for seal_and_unblind")
+        if is_confirmatory_phase(args.phase) and args.codex_review is None:
+            raise ValueError(
+                f"--codex-review is mandatory when unblinding confirmatory phase {args.phase!r} via CLI!"
+            )
         scored = seal_and_unblind_verdicts_v50(
             args.out_root,
             tier=args.tier,
