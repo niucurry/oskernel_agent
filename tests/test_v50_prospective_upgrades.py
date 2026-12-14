@@ -2483,3 +2483,182 @@ def test_codex_round2_g3_04_g3_05_g3_06_nan_provenance_resume_retry_and_authorit
     assert sc2["arm_model_aggregates"]["v50_full__deepseek-v4.1-flash"]["scheduled_cells_total"] == 2
     assert sc2["unscheduled_observations_count"] == 1
     assert set(sc2["unscheduled_per_cell"].keys()) == {"S_CLEAN__qwen3.8-max__v50_full"}
+
+
+# ---------------------------------------------------------------------------
+# Codex 6.3 Round-3 Code-Freeze Regression Tests (G2-01, G3-02, G3-06)
+# ---------------------------------------------------------------------------
+
+
+def test_codex_round3_g2_01_g3_02_g3_06_sameline_mod_c_int_eq_null_usage_multi_msg_and_phase4_core10(
+    tmp_path: Path,
+) -> None:
+    # 1. G2-01A: Same-line `#[cfg(test)] mod tests;` (both WITHOUT `lib.rs` and WITH `lib.rs`),
+    #    same-line `#[cfg(test)] #[path = "..."] mod tests;`, and `mod active; #[cfg(test)] mod tests;`!
+    r_nolib = tmp_path / "rs_sameline_nolib"
+    r_nolib.mkdir()
+    (r_nolib / "boot.rs").write_text(
+        "pub fn helper_op() {}\n"
+        "#[cfg(test)] mod tests;\n",
+        encoding="utf-8",
+    )
+    (r_nolib / "tests.rs").write_text("pub fn kernel_main() {}\n", encoding="utf-8")
+    idx_nolib = FrozenRepoIndex(r_nolib)
+    assert "tests.rs" in idx_nolib.disabled_rust_module_files
+    assert idx_nolib.has_monolithic_entry_roots is False
+    assert not any(n[1] == "kernel_main" for n in idx_nolib.entry_root_fns)
+
+    r_withlib = tmp_path / "rs_sameline_withlib"
+    (r_withlib / "src").mkdir(parents=True)
+    (r_withlib / "src" / "lib.rs").write_text(
+        "pub mod active_mod; #[cfg(test)] #[path = \"custom_harness.rs\"] mod tests;\n",
+        encoding="utf-8",
+    )
+    (r_withlib / "src" / "active_mod.rs").write_text("pub fn api_op(v: u32) -> u32 { v + 1 }\n", encoding="utf-8")
+    (r_withlib / "src" / "custom_harness.rs").write_text("pub fn kernel_main() {}\n", encoding="utf-8")
+    idx_withlib = FrozenRepoIndex(r_withlib)
+    assert "src/custom_harness.rs" in idx_withlib.disabled_rust_module_files
+    assert "src/active_mod.rs" not in idx_withlib.disabled_rust_module_files
+    assert idx_withlib.has_monolithic_entry_roots is False
+    assert not any(n[1] == "kernel_main" for n in idx_withlib.entry_root_fns)
+
+    # 2. G2-01B: C preprocessor preserves integer operands through `==`/`!=` (2==3 disabled, 2!=3 & 2==2 active!)
+    for expr, expected_mono in (("2 == 3", False), ("2 != 3", True), ("2 == 2", True), ("1 + 1 == 3", False)):
+        c_dir = tmp_path / f"c_cmp_{expr.replace(' ', '_').replace('!', 'n').replace('=', 'e').replace('+', 'p')}"
+        (c_dir / "src").mkdir(parents=True)
+        (c_dir / "src" / "init.c").write_text(
+            "int lib_helper(int x) { return x; }\n"
+            f"#if {expr}\n"
+            "int main(void) { return lib_helper(0); }\n"
+            "#endif\n",
+            encoding="utf-8",
+        )
+        c_idx = FrozenRepoIndex(c_dir)
+        assert c_idx.has_monolithic_entry_roots is expected_mono, f"#if {expr} gave {c_idx.has_monolithic_entry_roots}"
+
+    # 3. G3-02: Explicit null optional fields, OpenAI total_tokens inconsistency, and post-stop second Anthropic message
+    #    MUST all return None and retain 100% of worst_case_rmb!
+    assert bench_v50._parse_openai_usage_strict_v5(
+        json.dumps({"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 5, "prompt_tokens_details": {"cached_tokens": None}}}).encode(),
+        is_sse=False,
+    ) is None
+    assert bench_v50._parse_openai_usage_strict_v5(
+        json.dumps({"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 5, "prompt_tokens_details": None}}).encode(),
+        is_sse=False,
+    ) is None
+    assert bench_v50._parse_openai_usage_strict_v5(
+        json.dumps({"choices": [], "usage": {"prompt_tokens": 6, "completion_tokens": 2, "total_tokens": 800}}).encode(),
+        is_sse=False,
+    ) is None
+    assert bench_v50._parse_openai_usage_strict_v5(
+        json.dumps({"choices": [], "usage": {"prompt_tokens": 6, "completion_tokens": 2, "total_tokens": 8}}).encode(),
+        is_sse=False,
+    ) == {"uncached_in": 6, "cached_in": 0, "out": 2}
+
+    assert bench_v50._parse_anthropic_usage_strict_v5(
+        json.dumps({"type": "message", "usage": {"input_tokens": 10, "output_tokens": 5, "cache_creation_input_tokens": None}}).encode(),
+        is_sse=False,
+    ) is None
+    assert bench_v50._parse_anthropic_usage_strict_v5(
+        json.dumps({"type": "message", "usage": {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": None}}).encode(),
+        is_sse=False,
+    ) is None
+
+    # Completed Anthropic SSE followed by a second incomplete `message_start` MUST be rejected!
+    double_msg_sse = (
+        b"event: message_start\n"
+        b'data: {"type":"message_start","message":{"usage":{"input_tokens":50,"output_tokens":0}}}\n\n'
+        b"event: message_delta\n"
+        b'data: {"type":"message_delta","usage":{"output_tokens":12}}\n\n'
+        b"event: message_stop\n"
+        b'data: {"type":"message_stop"}\n\n'
+        b"event: message_start\n"
+        b'data: {"type":"message_start","message":{"usage":{"input_tokens":30,"output_tokens":0}}}\n\n'
+    )
+    assert bench_v50._parse_anthropic_usage_strict_v5(double_msg_sse, is_sse=True) is None
+
+    # Contradictory Anthropic `message_delta` input_tokens vs `message_start` MUST be rejected!
+    contradictory_delta_sse = (
+        b"event: message_start\n"
+        b'data: {"type":"message_start","message":{"usage":{"input_tokens":50,"output_tokens":0}}}\n\n'
+        b"event: message_delta\n"
+        b'data: {"type":"message_delta","usage":{"input_tokens":5,"output_tokens":12}}\n\n'
+        b"event: message_stop\n"
+        b'data: {"type":"message_stop"}\n\n'
+    )
+    assert bench_v50._parse_anthropic_usage_strict_v5(contradictory_delta_sse, is_sse=True) is None
+
+    # OpenAI SSE completed `[DONE]` followed by trailing incomplete chunk MUST be rejected!
+    double_oai_sse = (
+        b'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":null}\n\n'
+        b'data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}\n\n'
+        b"data: [DONE]\n\n"
+        b'data: {"choices":[{"index":0,"delta":{"content":"more"},"finish_reason":null}]}\n\n'
+    )
+    assert bench_v50._parse_openai_usage_strict_v5(double_oai_sse, is_sse=True) is None
+
+    # 4. G3-06: Phase 4 core10 schedule validation — balanced 10-snapshot selection gives 60/model (180 total),
+    #    while omitted or unbalanced `in_phase4_core10` MUST raise ValueError (NEVER fall back to 132/model = 396)!
+    def _mk_22_specs(*, mark_core10: bool, unbalance_core10: bool = False) -> dict[str, dict[str, Any]]:
+        sp: dict[str, dict[str, Any]] = {}
+        for sid, lang, role in (
+            ("C3_c_alpha", "c", "clean_control"),
+            ("C3_c_beta", "c", "seeded"),
+            ("C4_rust_alpha", "rust", "seeded"),
+            ("C4_rust_beta", "rust", "clean_control"),
+        ):
+            rec: dict[str, Any] = {
+                "sandbox_name": sid.lower(), "track": "Track C", "track_code": "C",
+                "language": lang, "source_kernel": "synth", "domain_note": "d",
+                "manifest": [f"{sid}.c" if lang == "c" else f"{sid}.rs"], "pair_role": role,
+            }
+            if mark_core10:
+                rec["in_phase4_core10"] = True
+            sp[sid] = rec
+        for idx_b in range(5, 11):
+            pid = f"B{idx_b}_pair"
+            for suf, role in (("alpha", "pre_fix"), ("beta", "post_fix")):
+                sid = f"B{idx_b}_{suf}"
+                rec = {
+                    "sandbox_name": sid.lower(), "track": "Track B", "track_code": "B",
+                    "language": "c", "source_kernel": "synth", "domain_note": "d",
+                    "manifest": [f"{sid}.c"], "pair_role": role, "pair_id": pid,
+                }
+                if mark_core10:
+                    rec["in_phase4_core10"] = (idx_b in (5, 6))
+                sp[sid] = rec
+        for idx_a, lang in ((7, "rust"), (8, "rust"), (9, "rust"), (10, "c"), (11, "c"), (12, "c")):
+            sid = f"A{idx_a}_{lang}"
+            rec = {
+                "sandbox_name": sid.lower(), "track": "Track A", "track_code": "A",
+                "language": lang, "source_kernel": "synth", "domain_note": "d",
+                "manifest": [f"{sid}.c" if lang == "c" else f"{sid}.rs"], "pair_role": "open_ended",
+            }
+            if mark_core10:
+                if unbalance_core10:
+                    rec["in_phase4_core10"] = (idx_a in (7, 8))  # 2 Rust, 0 C -> unbalanced!
+                else:
+                    rec["in_phase4_core10"] = (idx_a in (7, 10))  # 1 Rust + 1 C -> balanced!
+            sp[sid] = rec
+        return sp
+
+    bal_specs = _mk_22_specs(mark_core10=True)
+    sched_p3 = bench_v50.build_prespecified_cell_schedule("phase3_confirmatory", bal_specs, ["deepseek-v4.1-flash"])
+    assert len(sched_p3) == 148
+    sched_p4_single = bench_v50.build_prespecified_cell_schedule("phase4_core10_qwen38_max", bal_specs, ["qwen3.8-max"])
+    assert len(sched_p4_single) == 60
+    sched_p4_all = bench_v50.build_prespecified_cell_schedule(
+        "phase4_core10", bal_specs, bench_v50.prespecified_models_for_phase("phase4_core10")
+    )
+    assert len(sched_p4_all) == 180
+
+    omitted_specs = _mk_22_specs(mark_core10=False)
+    assert len(bench_v50.build_prespecified_cell_schedule("phase3_confirmatory", omitted_specs, ["deepseek-v4.1-flash"])) == 148
+    with pytest.raises(ValueError, match="exactly 10"):
+        bench_v50.default_snapshots_for_phase("phase4_core10", omitted_specs)
+    with pytest.raises(ValueError, match="exactly 10"):
+        bench_v50.build_prespecified_cell_schedule("phase4_core10", omitted_specs, ["qwen3.8-max"])
+
+    unbal_specs = _mk_22_specs(mark_core10=True, unbalance_core10=True)
+    with pytest.raises(ValueError, match="Track A"):
+        bench_v50.default_snapshots_for_phase("phase4_core10", unbal_specs)

@@ -436,6 +436,7 @@ class FrozenRepoIndex:
         self.transitively_reachable_fns: set[tuple[str, str, int]] = set()
         self.disabled_or_test_lines: dict[str, set[int]] = {}
         self.disabled_rust_module_files: set[str] = set()
+        self._rust_disabled_char_spans: dict[str, list[tuple[int, int]]] = {}
         self.tree_sha256: str = ""
         self._build()
 
@@ -482,11 +483,12 @@ class FrozenRepoIndex:
         # Pass 1a: Compute disabled/test conditional-compilation line sets & token DF
         for rel, lines in self.files.items():
             is_rust = rel.endswith(".rs")
-            self.disabled_or_test_lines[rel] = (
-                self._compute_cfg_test_lines_rust(lines)
-                if is_rust
-                else self._compute_disabled_or_test_lines_c(lines)
-            )
+            if is_rust:
+                dis_lns, dis_spans = self._compute_cfg_test_spans_and_lines_rust(lines)
+                self.disabled_or_test_lines[rel] = dis_lns
+                self._rust_disabled_char_spans[rel] = dis_spans
+            else:
+                self.disabled_or_test_lines[rel] = self._compute_disabled_or_test_lines_c(lines)
             toks = set(_extract_identifiers("\n".join(lines)))
             self.file_tokens[rel] = toks
             for t in toks:
@@ -726,12 +728,11 @@ class FrozenRepoIndex:
 
     @staticmethod
     def _eval_c_preproc_cond_3val(expr: str, test_macros: frozenset[str]) -> bool | None:
-        """Evaluate recognized C preprocessor constant/test-macro boolean expressions under 3-valued Kleene logic (G2-01).
+        """Evaluate recognized C preprocessor constant/test-macro expressions preserving integer semantics (G2-01).
 
-        Returns:
-            True  -> branch is definitely selected in non-test production builds
-            False -> branch is definitely disabled in non-test production builds
-            None  -> depends on unknown compile-time configuration macros
+        Evaluates over `int | None` (C integer semantics: 0 is false, non-zero is true, None is unknown)
+        so comparisons like `#if 2 == 3` and `#if 2 != 3` preserve exact numeric operands before
+        converting to `bool | None` at the root.
         """
         cleaned = re.sub(r"/\*.*?\*/", " ", expr)
         cleaned = re.sub(r"//.*$", "", cleaned).strip()
@@ -749,8 +750,21 @@ class FrozenRepoIndex:
         )
 
         tok_re = re.compile(
-            r"\s*(\|\||&&|==|!=|[!()]|0[xX][0-9A-Fa-f]+[uUlL]*|[0-9]+[uUlL]*|[A-Za-z_][A-Za-z0-9_]*|.)"
+            r"\s*("
+            r"\|\||&&|==|!=|<=|>=|<<|>>|"
+            r"[!~+\-*/%&^|<>?:()]|"
+            r"0[xX][0-9A-Fa-f]+[uUlL]*|"
+            r"0[bB][01]+[uUlL]*|"
+            r"[0-9]+[uUlL]*|"
+            r"'(?:\\.|[^'\\])'|"
+            r"[A-Za-z_][A-Za-z0-9_]*|"
+            r"."
+            r")"
         )
+        ops = frozenset({
+            "||", "&&", "==", "!=", "<=", ">=", "<<", ">>",
+            "!", "~", "+", "-", "*", "/", "%", "&", "^", "|", "<", ">", "?", ":", "(", ")",
+        })
         tokens: list[tuple[str, Any]] = []
         pos = 0
         n_c = len(cleaned)
@@ -762,23 +776,36 @@ class FrozenRepoIndex:
             raw_tok = m.group(1)
             if not raw_tok or raw_tok.isspace():
                 continue
-            if raw_tok in ("||", "&&", "==", "!=", "!", "(", ")"):
+            if raw_tok in ops:
                 tokens.append((raw_tok, raw_tok))
             elif re.fullmatch(r"0[xX][0-9A-Fa-f]+[uUlL]*", raw_tok):
-                iv = int(raw_tok.rstrip("uUlL"), 16)
-                tokens.append(("VAL", iv != 0))
+                tokens.append(("INT", int(raw_tok.rstrip("uUlL"), 16)))
+            elif re.fullmatch(r"0[bB][01]+[uUlL]*", raw_tok):
+                tokens.append(("INT", int(raw_tok.rstrip("uUlL"), 2)))
             elif re.fullmatch(r"[0-9]+[uUlL]*", raw_tok):
-                iv = int(raw_tok.rstrip("uUlL"), 10)
-                tokens.append(("VAL", iv != 0))
+                num_s = raw_tok.rstrip("uUlL")
+                if len(num_s) > 1 and num_s.startswith("0") and all(ch in "01234567" for ch in num_s):
+                    tokens.append(("INT", int(num_s, 8)))
+                else:
+                    tokens.append(("INT", int(num_s, 10)))
+            elif len(raw_tok) >= 3 and raw_tok[0] == "'" and raw_tok[-1] == "'":
+                inner_ch = raw_tok[1:-1]
+                esc_map = {"\\0": 0, "\\n": 10, "\\r": 13, "\\t": 9, "\\\\": 92, "\\'": 39}
+                if inner_ch in esc_map:
+                    tokens.append(("INT", esc_map[inner_ch]))
+                elif len(inner_ch) == 1:
+                    tokens.append(("INT", ord(inner_ch)))
+                else:
+                    return None
             elif raw_tok.upper() == "FALSE":
-                tokens.append(("VAL", False))
+                tokens.append(("INT", 0))
             elif raw_tok.upper() == "TRUE":
-                tokens.append(("VAL", True))
+                tokens.append(("INT", 1))
             elif re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", raw_tok):
                 if raw_tok.upper() in test_macros:
-                    tokens.append(("VAL", False))
+                    tokens.append(("INT", 0))
                 else:
-                    tokens.append(("VAL", None))
+                    tokens.append(("INT", None))
             else:
                 return None
 
@@ -789,24 +816,39 @@ class FrozenRepoIndex:
         def _peek() -> tuple[str, Any] | None:
             return tokens[idx_box[0]] if idx_box[0] < len(tokens) else None
 
-        def _k_not(v: bool | None) -> bool | None:
-            return None if v is None else (not v)
-
-        def _k_and(a: bool | None, b: bool | None) -> bool | None:
-            if a is False or b is False:
-                return False
-            if a is True and b is True:
-                return True
+        def _k_or(a: int | None, b: int | None) -> int | None:
+            if (a is not None and a != 0) or (b is not None and b != 0):
+                return 1
+            if a == 0 and b == 0:
+                return 0
             return None
 
-        def _k_or(a: bool | None, b: bool | None) -> bool | None:
-            if a is True or b is True:
-                return True
-            if a is False and b is False:
-                return False
+        def _k_and(a: int | None, b: int | None) -> int | None:
+            if a == 0 or b == 0:
+                return 0
+            if a is not None and a != 0 and b is not None and b != 0:
+                return 1
             return None
 
-        def _parse_or() -> tuple[bool, bool | None]:
+        def _parse_ternary() -> tuple[bool, int | None]:
+            ok, cond = _parse_or()
+            if not ok:
+                return False, None
+            if _peek() and _peek()[0] == "?":
+                idx_box[0] += 1
+                ok_t, tv = _parse_ternary()
+                if not ok_t or _peek() is None or _peek()[0] != ":":
+                    return False, None
+                idx_box[0] += 1
+                ok_f, fv = _parse_ternary()
+                if not ok_f:
+                    return False, None
+                if cond is not None:
+                    return True, (tv if cond != 0 else fv)
+                return True, (tv if (tv is not None and tv == fv) else None)
+            return True, cond
+
+        def _parse_or() -> tuple[bool, int | None]:
             ok, lhs = _parse_and()
             if not ok:
                 return False, None
@@ -818,58 +860,196 @@ class FrozenRepoIndex:
                 lhs = _k_or(lhs, rhs)
             return True, lhs
 
-        def _parse_and() -> tuple[bool, bool | None]:
-            ok, lhs = _parse_eq()
+        def _parse_and() -> tuple[bool, int | None]:
+            ok, lhs = _parse_bitor()
             if not ok:
                 return False, None
             while _peek() and _peek()[0] == "&&":
                 idx_box[0] += 1
-                ok_r, rhs = _parse_eq()
+                ok_r, rhs = _parse_bitor()
                 if not ok_r:
                     return False, None
                 lhs = _k_and(lhs, rhs)
             return True, lhs
 
-        def _parse_eq() -> tuple[bool, bool | None]:
-            ok, lhs = _parse_unary()
+        def _parse_bitor() -> tuple[bool, int | None]:
+            ok, lhs = _parse_bitxor()
+            if not ok:
+                return False, None
+            while _peek() and _peek()[0] == "|":
+                idx_box[0] += 1
+                ok_r, rhs = _parse_bitxor()
+                if not ok_r:
+                    return False, None
+                lhs = (lhs | rhs) if (lhs is not None and rhs is not None) else None
+            return True, lhs
+
+        def _parse_bitxor() -> tuple[bool, int | None]:
+            ok, lhs = _parse_bitand()
+            if not ok:
+                return False, None
+            while _peek() and _peek()[0] == "^":
+                idx_box[0] += 1
+                ok_r, rhs = _parse_bitand()
+                if not ok_r:
+                    return False, None
+                lhs = (lhs ^ rhs) if (lhs is not None and rhs is not None) else None
+            return True, lhs
+
+        def _parse_bitand() -> tuple[bool, int | None]:
+            ok, lhs = _parse_eq()
+            if not ok:
+                return False, None
+            while _peek() and _peek()[0] == "&":
+                idx_box[0] += 1
+                ok_r, rhs = _parse_eq()
+                if not ok_r:
+                    return False, None
+                if lhs == 0 or rhs == 0:
+                    lhs = 0
+                elif lhs is not None and rhs is not None:
+                    lhs = lhs & rhs
+                else:
+                    lhs = None
+            return True, lhs
+
+        def _parse_eq() -> tuple[bool, int | None]:
+            ok, lhs = _parse_rel()
             if not ok:
                 return False, None
             while _peek() and _peek()[0] in ("==", "!="):
                 op = _peek()[0]
                 idx_box[0] += 1
-                ok_r, rhs = _parse_unary()
+                ok_r, rhs = _parse_rel()
                 if not ok_r:
                     return False, None
                 if lhs is None or rhs is None:
                     lhs = None
                 else:
-                    lhs = (lhs == rhs) if op == "==" else (lhs != rhs)
+                    lhs = (1 if lhs == rhs else 0) if op == "==" else (1 if lhs != rhs else 0)
             return True, lhs
 
-        def _parse_unary() -> tuple[bool, bool | None]:
+        def _parse_rel() -> tuple[bool, int | None]:
+            ok, lhs = _parse_shift()
+            if not ok:
+                return False, None
+            while _peek() and _peek()[0] in ("<", "<=", ">", ">="):
+                op = _peek()[0]
+                idx_box[0] += 1
+                ok_r, rhs = _parse_shift()
+                if not ok_r:
+                    return False, None
+                if lhs is None or rhs is None:
+                    lhs = None
+                elif op == "<":
+                    lhs = 1 if lhs < rhs else 0
+                elif op == "<=":
+                    lhs = 1 if lhs <= rhs else 0
+                elif op == ">":
+                    lhs = 1 if lhs > rhs else 0
+                else:
+                    lhs = 1 if lhs >= rhs else 0
+            return True, lhs
+
+        def _parse_shift() -> tuple[bool, int | None]:
+            ok, lhs = _parse_add()
+            if not ok:
+                return False, None
+            while _peek() and _peek()[0] in ("<<", ">>"):
+                op = _peek()[0]
+                idx_box[0] += 1
+                ok_r, rhs = _parse_add()
+                if not ok_r:
+                    return False, None
+                if lhs is None or rhs is None or rhs < 0 or rhs > 64:
+                    lhs = None
+                else:
+                    lhs = (lhs << rhs) if op == "<<" else (lhs >> rhs)
+            return True, lhs
+
+        def _parse_add() -> tuple[bool, int | None]:
+            ok, lhs = _parse_mul()
+            if not ok:
+                return False, None
+            while _peek() and _peek()[0] in ("+", "-"):
+                op = _peek()[0]
+                idx_box[0] += 1
+                ok_r, rhs = _parse_mul()
+                if not ok_r:
+                    return False, None
+                if lhs is None or rhs is None:
+                    lhs = None
+                else:
+                    lhs = (lhs + rhs) if op == "+" else (lhs - rhs)
+            return True, lhs
+
+        def _parse_mul() -> tuple[bool, int | None]:
+            ok, lhs = _parse_unary()
+            if not ok:
+                return False, None
+            while _peek() and _peek()[0] in ("*", "/", "%"):
+                op = _peek()[0]
+                idx_box[0] += 1
+                ok_r, rhs = _parse_unary()
+                if not ok_r:
+                    return False, None
+                if op == "*":
+                    if lhs == 0 or rhs == 0:
+                        lhs = 0
+                    elif lhs is not None and rhs is not None:
+                        lhs = lhs * rhs
+                    else:
+                        lhs = None
+                elif lhs is None or rhs is None or rhs == 0:
+                    lhs = None
+                elif op == "/":
+                    lhs = int(lhs / rhs)
+                else:
+                    q = int(lhs / rhs)
+                    lhs = lhs - q * rhs
+            return True, lhs
+
+        def _parse_unary() -> tuple[bool, int | None]:
             tk = _peek()
             if tk is None:
                 return False, None
             if tk[0] == "!":
                 idx_box[0] += 1
                 ok, val = _parse_unary()
-                return (ok, _k_not(val)) if ok else (False, None)
+                if not ok:
+                    return False, None
+                return True, (None if val is None else (1 if val == 0 else 0))
+            if tk[0] == "~":
+                idx_box[0] += 1
+                ok, val = _parse_unary()
+                if not ok:
+                    return False, None
+                return True, (None if val is None else ~val)
+            if tk[0] == "+":
+                idx_box[0] += 1
+                return _parse_unary()
+            if tk[0] == "-":
+                idx_box[0] += 1
+                ok, val = _parse_unary()
+                if not ok:
+                    return False, None
+                return True, (None if val is None else -val)
             if tk[0] == "(":
                 idx_box[0] += 1
-                ok, val = _parse_or()
+                ok, val = _parse_ternary()
                 if not ok or _peek() is None or _peek()[0] != ")":
                     return False, None
                 idx_box[0] += 1
                 return True, val
-            if tk[0] == "VAL":
+            if tk[0] == "INT":
                 idx_box[0] += 1
                 return True, tk[1]
             return False, None
 
-        ok_all, result = _parse_or()
+        ok_all, result = _parse_ternary()
         if not ok_all or idx_box[0] != len(tokens):
             return None
-        return result
+        return None if result is None else (result != 0)
 
     @classmethod
     def _compute_disabled_or_test_lines_c(cls, lines: list[str]) -> set[int]:
@@ -1064,17 +1244,174 @@ class FrozenRepoIndex:
                 return cls._eval_rust_cfg_expr_3val(m.group(1)) is False
         return False
 
+    @staticmethod
+    def _rust_skip_string(full_text: str, pos: int) -> int:
+        total_len = len(full_text)
+        ch = full_text[pos]
+        if ch == '"':
+            pos += 1
+            while pos < total_len:
+                if full_text[pos] == "\\":
+                    pos += 2
+                elif full_text[pos] == '"':
+                    return pos + 1
+                else:
+                    pos += 1
+            return total_len
+        if ch in ("r", "b"):
+            p = pos + 1 if ch == "r" else (pos + 2 if pos + 1 < total_len and full_text[pos + 1] == "r" else -1)
+            if p != -1:
+                hashes = 0
+                while p < total_len and full_text[p] == "#":
+                    hashes += 1
+                    p += 1
+                if p < total_len and full_text[p] == '"':
+                    p += 1
+                    closing = '"' + ("#" * hashes)
+                    end_i = full_text.find(closing, p)
+                    return (end_i + len(closing)) if end_i >= 0 else total_len
+        return pos + 1
+
+    @staticmethod
+    def _rust_skip_trivia(full_text: str, pos: int) -> int:
+        total_len = len(full_text)
+        while pos < total_len:
+            ch = full_text[pos]
+            if ch in " \t\r\n":
+                pos += 1
+                continue
+            if full_text.startswith("//", pos):
+                nl = full_text.find("\n", pos)
+                pos = total_len if nl < 0 else (nl + 1)
+                continue
+            if full_text.startswith("/*", pos):
+                depth = 1
+                pos += 2
+                while pos < total_len and depth > 0:
+                    if full_text.startswith("/*", pos):
+                        depth += 1
+                        pos += 2
+                    elif full_text.startswith("*/", pos):
+                        depth -= 1
+                        pos += 2
+                    else:
+                        pos += 1
+                continue
+            break
+        return pos
+
     @classmethod
-    def _compute_cfg_test_lines_rust(cls, lines: list[str]) -> set[int]:
-        """Track Rust `#![cfg(test)]`, `#[cfg(test)]`, and `#[test]` items across block comments & stacked attrs (G2-01)."""
+    def _rust_read_balanced_attr(cls, full_text: str, pos: int) -> tuple[bool, str, int] | None:
+        total_len = len(full_text)
+        if not full_text.startswith("#", pos):
+            return None
+        p = pos + 1
+        is_inner = False
+        if p < total_len and full_text[p] == "!":
+            is_inner = True
+            p += 1
+        while p < total_len and full_text[p] in " \t\r\n":
+            p += 1
+        if p >= total_len or full_text[p] != "[":
+            return None
+        body_start = p + 1
+        p += 1
+        depth = 1
+        while p < total_len and depth > 0:
+            if full_text.startswith("//", p):
+                nl = full_text.find("\n", p)
+                p = total_len if nl < 0 else (nl + 1)
+            elif full_text.startswith("/*", p):
+                c_d = 1
+                p += 2
+                while p < total_len and c_d > 0:
+                    if full_text.startswith("/*", p):
+                        c_d += 1
+                        p += 2
+                    elif full_text.startswith("*/", p):
+                        c_d -= 1
+                        p += 2
+                    else:
+                        p += 1
+            elif full_text[p] == '"':
+                p = cls._rust_skip_string(full_text, p)
+            elif full_text[p] == "[":
+                depth += 1
+                p += 1
+            elif full_text[p] == "]":
+                depth -= 1
+                if depth == 0:
+                    return is_inner, full_text[body_start:p], p + 1
+                p += 1
+            else:
+                p += 1
+        return None
+
+    @classmethod
+    def _rust_find_matching_brace_pos(cls, full_text: str, open_brace_pos: int) -> int:
+        total_len = len(full_text)
+        pos = open_brace_pos
+        if pos >= total_len or full_text[pos] != "{":
+            return open_brace_pos
+        brace_d = 0
+        while pos < total_len:
+            if full_text.startswith("//", pos):
+                nl = full_text.find("\n", pos)
+                pos = total_len if nl < 0 else (nl + 1)
+                continue
+            if full_text.startswith("/*", pos):
+                c_d = 1
+                pos += 2
+                while pos < total_len and c_d > 0:
+                    if full_text.startswith("/*", pos):
+                        c_d += 1
+                        pos += 2
+                    elif full_text.startswith("*/", pos):
+                        c_d -= 1
+                        pos += 2
+                    else:
+                        pos += 1
+                continue
+            ch = full_text[pos]
+            if ch == '"' or (
+                ch in ("r", "b")
+                and (
+                    full_text.startswith('r"', pos)
+                    or full_text.startswith('r#', pos)
+                    or full_text.startswith('br"', pos)
+                    or full_text.startswith('br#', pos)
+                )
+            ):
+                pos = cls._rust_skip_string(full_text, pos)
+                continue
+            if ch == "'":
+                if pos + 2 < total_len and full_text[pos + 1] == "\\":
+                    end_ch = full_text.find("'", pos + 3)
+                    if end_ch != -1 and end_ch - pos <= 8:
+                        pos = end_ch + 1
+                        continue
+                elif pos + 2 < total_len and full_text[pos + 2] == "'":
+                    pos += 3
+                    continue
+            if ch == "{":
+                brace_d += 1
+            elif ch == "}":
+                brace_d -= 1
+                if brace_d == 0:
+                    return pos + 1
+            pos += 1
+        return total_len
+
+    @classmethod
+    def _compute_cfg_test_spans_and_lines_rust(cls, lines: list[str]) -> tuple[set[int], list[tuple[int, int]]]:
+        """Track exact character spans and full-line disabled sets for Rust `#![cfg(test)]` / `#[cfg(test)]` / `#[test]` (G2-01)."""
         n = len(lines)
         if n == 0:
-            return set()
+            return set(), []
         full_text = "\n".join(lines)
         total_len = len(full_text)
-        # Map character offset -> 1-based line number
         line_starts: list[int] = [0]
-        for idx_l, raw_l in enumerate(lines[:-1]):
+        for raw_l in lines[:-1]:
             line_starts.append(line_starts[-1] + len(raw_l) + 1)
 
         import bisect
@@ -1086,113 +1423,11 @@ class FrozenRepoIndex:
                 return n
             return bisect.bisect_right(line_starts, pos)
 
-        def _skip_rust_string(pos: int) -> int:
-            ch = full_text[pos]
-            if ch == '"':
-                pos += 1
-                while pos < total_len:
-                    if full_text[pos] == "\\":
-                        pos += 2
-                    elif full_text[pos] == '"':
-                        return pos + 1
-                    else:
-                        pos += 1
-                return total_len
-            # Raw string r#"..."# or br#"..."#
-            if ch in ("r", "b"):
-                p = pos + 1 if ch == "r" else (pos + 2 if pos + 1 < total_len and full_text[pos + 1] == "r" else -1)
-                if p != -1:
-                    hashes = 0
-                    while p < total_len and full_text[p] == "#":
-                        hashes += 1
-                        p += 1
-                    if p < total_len and full_text[p] == '"':
-                        p += 1
-                        closing = '"' + ("#" * hashes)
-                        end_i = full_text.find(closing, p)
-                        return (end_i + len(closing)) if end_i >= 0 else total_len
-            return pos + 1
-
-        def _skip_trivia(pos: int) -> int:
-            while pos < total_len:
-                ch = full_text[pos]
-                if ch in " \t\r\n":
-                    pos += 1
-                    continue
-                if full_text.startswith("//", pos):
-                    nl = full_text.find("\n", pos)
-                    pos = total_len if nl < 0 else (nl + 1)
-                    continue
-                if full_text.startswith("/*", pos):
-                    depth = 1
-                    pos += 2
-                    while pos < total_len and depth > 0:
-                        if full_text.startswith("/*", pos):
-                            depth += 1
-                            pos += 2
-                        elif full_text.startswith("*/", pos):
-                            depth -= 1
-                            pos += 2
-                        else:
-                            pos += 1
-                    continue
-                break
-            return pos
-
-        def _read_balanced_attr(pos: int) -> tuple[bool, str, int] | None:
-            # Expects `#[` or `#![` at `pos`
-            if not full_text.startswith("#", pos):
-                return None
-            p = pos + 1
-            is_inner = False
-            if p < total_len and full_text[p] == "!":
-                is_inner = True
-                p += 1
-            while p < total_len and full_text[p] in " \t\r\n":
-                p += 1
-            if p >= total_len or full_text[p] != "[":
-                return None
-            body_start = p + 1
-            p += 1
-            depth = 1
-            while p < total_len and depth > 0:
-                if full_text.startswith("//", p):
-                    nl = full_text.find("\n", p)
-                    p = total_len if nl < 0 else (nl + 1)
-                elif full_text.startswith("/*", p):
-                    c_d = 1
-                    p += 2
-                    while p < total_len and c_d > 0:
-                        if full_text.startswith("/*", p):
-                            c_d += 1
-                            p += 2
-                        elif full_text.startswith("*/", p):
-                            c_d -= 1
-                            p += 2
-                        else:
-                            p += 1
-                elif full_text[p] == '"':
-                    p = _skip_rust_string(p)
-                elif full_text[p] == "[":
-                    depth += 1
-                    p += 1
-                elif full_text[p] == "]":
-                    depth -= 1
-                    if depth == 0:
-                        return is_inner, full_text[body_start:p], p + 1
-                    p += 1
-                else:
-                    p += 1
-            return None
-
         def _scan_guarded_item_end(pos: int) -> int:
-            # Advance past any stacked outer attributes and trivia (including nested block comments!)
             while pos < total_len:
-                pos = _skip_trivia(pos)
-                if full_text.startswith("#[", pos) or (
-                    full_text.startswith("#", pos) and not full_text.startswith("#!", pos)
-                ):
-                    parsed = _read_balanced_attr(pos)
+                pos = cls._rust_skip_trivia(full_text, pos)
+                if full_text.startswith("#", pos) and not full_text.startswith("#!", pos):
+                    parsed = cls._rust_read_balanced_attr(full_text, pos)
                     if parsed is not None and not parsed[0]:
                         pos = parsed[2]
                         continue
@@ -1222,19 +1457,18 @@ class FrozenRepoIndex:
                             pos += 1
                     continue
                 ch = full_text[pos]
-                if ch == '"':
-                    pos = _skip_rust_string(pos)
-                    continue
-                if ch in ("r", "b") and (
-                    full_text.startswith('r"', pos)
-                    or full_text.startswith('r#', pos)
-                    or full_text.startswith('br"', pos)
-                    or full_text.startswith('br#', pos)
+                if ch == '"' or (
+                    ch in ("r", "b")
+                    and (
+                        full_text.startswith('r"', pos)
+                        or full_text.startswith('r#', pos)
+                        or full_text.startswith('br"', pos)
+                        or full_text.startswith('br#', pos)
+                    )
                 ):
-                    pos = _skip_rust_string(pos)
+                    pos = cls._rust_skip_string(full_text, pos)
                     continue
                 if ch == "'":
-                    # Distinguish char literal `'a'` / `'\n'` from lifetime `'static`
                     if pos + 2 < total_len and full_text[pos + 1] == "\\":
                         end_ch = full_text.find("'", pos + 3)
                         if end_ch != -1 and end_ch - pos <= 8:
@@ -1264,38 +1498,35 @@ class FrozenRepoIndex:
                 pos += 1
             return total_len
 
-        disabled: set[int] = set()
+        spans: list[tuple[int, int]] = []
         pos = 0
         brace_depth_top = 0
         while pos < total_len:
-            pos = _skip_trivia(pos)
+            pos = cls._rust_skip_trivia(full_text, pos)
             if pos >= total_len:
                 break
             ch = full_text[pos]
-            if ch == '"':
-                pos = _skip_rust_string(pos)
-                continue
-            if ch in ("r", "b") and (
-                full_text.startswith('r"', pos)
-                or full_text.startswith('r#', pos)
-                or full_text.startswith('br"', pos)
-                or full_text.startswith('br#', pos)
+            if ch == '"' or (
+                ch in ("r", "b")
+                and (
+                    full_text.startswith('r"', pos)
+                    or full_text.startswith('r#', pos)
+                    or full_text.startswith('br"', pos)
+                    or full_text.startswith('br#', pos)
+                )
             ):
-                pos = _skip_rust_string(pos)
+                pos = cls._rust_skip_string(full_text, pos)
                 continue
             if ch == "#":
-                parsed = _read_balanced_attr(pos)
+                parsed = cls._rust_read_balanced_attr(full_text, pos)
                 if parsed is not None:
                     is_inner, attr_body, after_attr = parsed
                     if cls._is_rust_test_attribute_body(attr_body):
                         if is_inner and brace_depth_top == 0:
-                            return set(range(1, n + 1))
+                            return set(range(1, n + 1)), [(0, total_len + 1)]
                         if not is_inner:
-                            start_ln = _pos_to_line(pos)
                             item_end_pos = _scan_guarded_item_end(after_attr)
-                            end_ln = _pos_to_line(max(pos, item_end_pos - 1))
-                            for ln_i in range(start_ln, min(n, end_ln) + 1):
-                                disabled.add(ln_i)
+                            spans.append((pos, item_end_pos))
                             pos = max(after_attr, item_end_pos)
                             continue
                     pos = after_attr
@@ -1305,153 +1536,208 @@ class FrozenRepoIndex:
             elif ch == "}":
                 brace_depth_top = max(0, brace_depth_top - 1)
             pos += 1
-        return disabled
+
+        # Build line-level disabled set: include a line when it overlaps a disabled span AND has no active code outside spans.
+        disabled: set[int] = set()
+        for ds, de in spans:
+            s_ln = _pos_to_line(ds)
+            e_ln = _pos_to_line(max(ds, de - 1))
+            for ln_i in range(s_ln, min(n, e_ln) + 1):
+                l_lo = line_starts[ln_i - 1]
+                l_hi = l_lo + len(lines[ln_i - 1])
+                # Collect uncovered sub-segments of this line outside all disabled spans
+                uncovered: list[tuple[int, int]] = [(l_lo, l_hi)]
+                for sp_lo, sp_hi in spans:
+                    if sp_hi <= l_lo or sp_lo >= l_hi:
+                        continue
+                    nxt_uncov: list[tuple[int, int]] = []
+                    for u_lo, u_hi in uncovered:
+                        if sp_hi <= u_lo or sp_lo >= u_hi:
+                            nxt_uncov.append((u_lo, u_hi))
+                        else:
+                            if u_lo < sp_lo:
+                                nxt_uncov.append((u_lo, sp_lo))
+                            if sp_hi < u_hi:
+                                nxt_uncov.append((sp_hi, u_hi))
+                    uncovered = nxt_uncov
+                has_active_code = False
+                for u_lo, u_hi in uncovered:
+                    seg = re.sub(r"/\*.*?\*/", "", full_text[u_lo:u_hi])
+                    seg = re.sub(r"//.*$", "", seg).strip()
+                    if seg:
+                        has_active_code = True
+                        break
+                if not has_active_code:
+                    disabled.add(ln_i)
+        return disabled, spans
+
+    @classmethod
+    def _compute_cfg_test_lines_rust(cls, lines: list[str]) -> set[int]:
+        """Track Rust `#![cfg(test)]`, `#[cfg(test)]`, and `#[test]` items across block comments & stacked attrs (G2-01)."""
+        return cls._compute_cfg_test_spans_and_lines_rust(lines)[0]
 
     def _propagate_rust_cfg_test_modules(self) -> None:
-        """Propagate external `#[cfg(test)] mod <name>;` declarations to whole-file disabled Rust module files (G2-01)."""
+        """Propagate external `#[cfg(test)] mod <name>;` (both multi-line and same-line!) across Rust files (G2-01)."""
         import posixpath
 
-        ext_mod_re = re.compile(
-            r"^\s*(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;"
+        mod_decl_prefix_re = re.compile(
+            r"(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\b"
         )
-        # Collect external `mod <name>;` declarations across all Rust files with enclosing inline mods & `#[path]` attrs
-        decls: list[tuple[str, int, list[str]]] = []
-        for rel, lines in self.files.items():
-            if not rel.endswith(".rs"):
-                continue
-            active_mods: list[tuple[str, int]] = []
-            block_cmt_depth = 0
-            for idx0, raw_line in enumerate(lines):
-                ln = idx0 + 1
-                active_mods = [m for m in active_mods if m[1] >= ln]
-                # Strip nested block comments and line comments on this line cleanly
-                stripped_chars: list[str] = []
-                k = 0
-                l_len = len(raw_line)
-                in_str = False
-                while k < l_len:
-                    if block_cmt_depth > 0:
-                        if raw_line.startswith("/*", k):
-                            block_cmt_depth += 1
-                            k += 2
-                        elif raw_line.startswith("*/", k):
-                            block_cmt_depth -= 1
-                            k += 2
-                        else:
-                            k += 1
-                        continue
-                    if in_str:
-                        stripped_chars.append(raw_line[k])
-                        if raw_line[k] == "\\" and k + 1 < l_len:
-                            stripped_chars.append(raw_line[k + 1])
-                            k += 2
-                        elif raw_line[k] == '"':
-                            in_str = False
-                            k += 1
-                        else:
-                            k += 1
-                        continue
-                    if raw_line.startswith("//", k):
-                        break
-                    if raw_line.startswith("/*", k):
-                        block_cmt_depth += 1
-                        k += 2
-                        continue
-                    if raw_line[k] == '"':
-                        in_str = True
-                    stripped_chars.append(raw_line[k])
-                    k += 1
-                code_line = "".join(stripped_chars)
-                if not code_line.strip():
-                    continue
-                imod = _RUST_INLINE_MOD_RE.match(code_line)
-                if imod:
-                    end_ln_m = _find_brace_block_end(lines, idx0, max_span=2400)
-                    active_mods.append((imod.group(1), end_ln_m))
-                    continue
-                em = ext_mod_re.match(code_line)
-                if not em:
-                    continue
-                mod_name = em.group(1)
-                # Look back across immediate stacked attributes/comments for `#[path = "..."]`
-                path_attr = ""
-                for back_i in range(idx0 - 1, max(-1, idx0 - 12), -1):
-                    bt = lines[back_i].strip()
-                    if not bt or bt.startswith(("//", "/*", "*", "*/")):
-                        continue
-                    if bt.startswith("#["):
-                        pm = _PATH_ATTR_RE.search(bt)
-                        if pm:
-                            path_attr = pm.group(1)
-                            break
-                        continue
-                    break
-
-                parent_dir = Path(rel).parent.as_posix()
-                if parent_dir == ".":
-                    parent_dir = ""
-                parent_name = Path(rel).name
-                is_dir_root = parent_name in ("lib.rs", "main.rs", "mod.rs")
-                inline_chain = [m[0] for m in active_mods]
-
-                def _norm_join(*parts: str) -> str:
-                    joined = posixpath.normpath("/".join(p for p in parts if p))
-                    if joined.startswith("../") or joined == "..":
-                        return ""
-                    return "" if joined == "." else joined
-
-                targets: list[str] = []
-                if path_attr:
-                    cand_bases: list[str] = []
-                    if inline_chain:
-                        if is_dir_root:
-                            cand_bases.append(_norm_join(parent_dir, *inline_chain))
-                        else:
-                            cand_bases.append(_norm_join(parent_dir, Path(rel).stem, *inline_chain))
-                            cand_bases.append(_norm_join(parent_dir, *inline_chain))
-                    if not is_dir_root:
-                        cand_bases.append(_norm_join(parent_dir, Path(rel).stem))
-                    cand_bases.append(parent_dir)
-                    for base in cand_bases:
-                        cand = _norm_join(base, path_attr)
-                        if cand and cand in self.files:
-                            targets.append(cand)
-                            break
-                else:
-                    primary_base = (
-                        _norm_join(parent_dir, *inline_chain)
-                        if is_dir_root
-                        else _norm_join(parent_dir, Path(rel).stem, *inline_chain)
-                    )
-                    for cand in (
-                        _norm_join(primary_base, f"{mod_name}.rs"),
-                        _norm_join(primary_base, mod_name, "mod.rs"),
-                    ):
-                        if cand and cand in self.files:
-                            targets.append(cand)
-                    # Fallback for custom/standalone binary crate roots (e.g. `src/boot.rs` or `boot.rs` -> sibling `tests.rs`)
-                    if not targets and not is_dir_root:
-                        fallback_base = _norm_join(parent_dir, *inline_chain)
-                        for cand in (
-                            _norm_join(fallback_base, f"{mod_name}.rs"),
-                            _norm_join(fallback_base, mod_name, "mod.rs"),
-                        ):
-                            if cand and cand in self.files:
-                                targets.append(cand)
-                if targets:
-                    decls.append((rel, ln, targets))
-
         whole_disabled: set[str] = {
             rel
             for rel, fls in self.files.items()
             if rel.endswith(".rs") and fls and len(self.disabled_or_test_lines.get(rel, set())) >= len(fls)
         }
         self.disabled_rust_module_files.update(whole_disabled)
+
+        # Collect `(rel, is_item_test_disabled, target_files)` using exact character-offset scanning (same-line safe!)
+        decls: list[tuple[str, bool, list[str]]] = []
+        for rel, lines in self.files.items():
+            if not rel.endswith(".rs"):
+                continue
+            full_text = "\n".join(lines)
+            total_len = len(full_text)
+            char_spans = self._rust_disabled_char_spans.get(rel, [])
+            parent_dir = Path(rel).parent.as_posix()
+            if parent_dir == ".":
+                parent_dir = ""
+            parent_name = Path(rel).name
+            is_dir_root = parent_name in ("lib.rs", "main.rs", "mod.rs")
+
+            def _norm_join(*parts: str) -> str:
+                joined = posixpath.normpath("/".join(p for p in parts if p))
+                if joined.startswith("../") or joined == "..":
+                    return ""
+                return "" if joined == "." else joined
+
+            inline_mod_stack: list[tuple[str, int]] = []  # (mod_name, close_brace_pos)
+            pending_attrs: list[str] = []
+            pos = 0
+            at_item_boundary = True
+            while pos < total_len:
+                pos = self._rust_skip_trivia(full_text, pos)
+                if pos >= total_len:
+                    break
+                inline_mod_stack = [m for m in inline_mod_stack if m[1] > pos]
+                ch = full_text[pos]
+                if ch == '"' or (
+                    ch in ("r", "b")
+                    and (
+                        full_text.startswith('r"', pos)
+                        or full_text.startswith('r#', pos)
+                        or full_text.startswith('br"', pos)
+                        or full_text.startswith('br#', pos)
+                    )
+                ):
+                    pos = self._rust_skip_string(full_text, pos)
+                    at_item_boundary = False
+                    continue
+                if ch == "'":
+                    if pos + 2 < total_len and full_text[pos + 1] == "\\":
+                        end_ch = full_text.find("'", pos + 3)
+                        if end_ch != -1 and end_ch - pos <= 8:
+                            pos = end_ch + 1
+                            at_item_boundary = False
+                            continue
+                    elif pos + 2 < total_len and full_text[pos + 2] == "'":
+                        pos += 3
+                        at_item_boundary = False
+                        continue
+                if ch == "#":
+                    parsed = self._rust_read_balanced_attr(full_text, pos)
+                    if parsed is not None:
+                        is_inner, attr_body, after_attr = parsed
+                        if not is_inner:
+                            pending_attrs.append(attr_body)
+                            at_item_boundary = True
+                        pos = after_attr
+                        continue
+                if at_item_boundary:
+                    mm = mod_decl_prefix_re.match(full_text, pos)
+                    if mm is not None:
+                        mod_name = mm.group(1)
+                        after_name = self._rust_skip_trivia(full_text, mm.end())
+                        if after_name < total_len and full_text[after_name] in (";", "{"):
+                            delim = full_text[after_name]
+                            path_attr = ""
+                            for ab in reversed(pending_attrs):
+                                pm = _PATH_ATTR_RE.search(f"#[{ab}]")
+                                if pm:
+                                    path_attr = pm.group(1)
+                                    break
+                            if delim == "{":
+                                close_pos = self._rust_find_matching_brace_pos(full_text, after_name)
+                                inline_mod_stack.append((mod_name, close_pos))
+                                pending_attrs.clear()
+                                pos = after_name + 1
+                                at_item_boundary = True
+                                continue
+                            # External module declaration `mod <name>;`
+                            is_item_dis = (rel in whole_disabled) or any(
+                                ds <= pos < de for ds, de in char_spans
+                            )
+                            inline_chain = [m[0] for m in inline_mod_stack]
+                            targets: list[str] = []
+                            if path_attr:
+                                cand_bases: list[str] = []
+                                if inline_chain:
+                                    if is_dir_root:
+                                        cand_bases.append(_norm_join(parent_dir, *inline_chain))
+                                    else:
+                                        cand_bases.append(_norm_join(parent_dir, Path(rel).stem, *inline_chain))
+                                        cand_bases.append(_norm_join(parent_dir, *inline_chain))
+                                if not is_dir_root:
+                                    cand_bases.append(_norm_join(parent_dir, Path(rel).stem))
+                                cand_bases.append(parent_dir)
+                                for base in cand_bases:
+                                    cand = _norm_join(base, path_attr)
+                                    if cand and cand in self.files:
+                                        targets.append(cand)
+                                        break
+                            else:
+                                primary_base = (
+                                    _norm_join(parent_dir, *inline_chain)
+                                    if is_dir_root
+                                    else _norm_join(parent_dir, Path(rel).stem, *inline_chain)
+                                )
+                                for cand in (
+                                    _norm_join(primary_base, f"{mod_name}.rs"),
+                                    _norm_join(primary_base, mod_name, "mod.rs"),
+                                ):
+                                    if cand and cand in self.files:
+                                        targets.append(cand)
+                                if not targets and not is_dir_root:
+                                    fallback_base = _norm_join(parent_dir, *inline_chain)
+                                    for cand in (
+                                        _norm_join(fallback_base, f"{mod_name}.rs"),
+                                        _norm_join(fallback_base, mod_name, "mod.rs"),
+                                    ):
+                                        if cand and cand in self.files:
+                                            targets.append(cand)
+                            if targets:
+                                decls.append((rel, is_item_dis, targets))
+                            pending_attrs.clear()
+                            pos = after_name + 1
+                            at_item_boundary = True
+                            continue
+                if ch in (";", "{", "}"):
+                    pending_attrs.clear()
+                    at_item_boundary = True
+                    pos += 1
+                    continue
+                if ch.isalnum() or ch == "_":
+                    while pos < total_len and (full_text[pos].isalnum() or full_text[pos] == "_"):
+                        pos += 1
+                    at_item_boundary = False
+                    continue
+                at_item_boundary = False
+                pos += 1
+
         while True:
             active_targets: set[str] = set()
             disabled_targets: set[str] = set()
-            for rel, ln, targets in decls:
-                is_dis = (rel in whole_disabled) or (ln in self.disabled_or_test_lines.get(rel, set()))
+            for rel, is_item_dis, targets in decls:
+                is_dis = (rel in whole_disabled) or is_item_dis
                 if is_dis:
                     disabled_targets.update(targets)
                 else:
@@ -1462,7 +1748,9 @@ class FrozenRepoIndex:
             for t_rel in newly_disabled:
                 whole_disabled.add(t_rel)
                 self.disabled_rust_module_files.add(t_rel)
-                self.disabled_or_test_lines[t_rel] = set(range(1, len(self.files[t_rel]) + 1))
+                t_lines = self.files[t_rel]
+                self.disabled_or_test_lines[t_rel] = set(range(1, len(t_lines) + 1))
+                self._rust_disabled_char_spans[t_rel] = [(0, len("\n".join(t_lines)) + 1)]
 
     @staticmethod
     def _compute_c_prototype_lines(
@@ -1671,6 +1959,25 @@ class FrozenRepoIndex:
         n = len(lines)
         mod_stem = self._rust_module_stem(rel)
         disabled_lns = self.disabled_or_test_lines.get(rel, set())
+        char_spans = self._rust_disabled_char_spans.get(rel, [])
+        line_starts: list[int] = [0]
+        for raw_l in lines[:-1]:
+            line_starts.append(line_starts[-1] + len(raw_l) + 1)
+
+        def _strip_leading_inline_outer_attrs(raw_ln: str) -> tuple[str, int]:
+            p = 0
+            l_n = len(raw_ln)
+            while p < l_n:
+                while p < l_n and raw_ln[p] in " \t":
+                    p += 1
+                if p < l_n and raw_ln.startswith("#[", p):
+                    parsed = self._rust_read_balanced_attr(raw_ln, p)
+                    if parsed is not None and not parsed[0]:
+                        p = parsed[2]
+                        continue
+                break
+            return raw_ln[p:], p
+
         active_impls: list[tuple[str, str, int]] = []  # (type_name, trait_name, end_line)
         active_structs: list[tuple[str, int]] = []  # (struct_name, end_line)
         active_mods: list[tuple[str, int]] = []  # (mod_name, end_line)
@@ -1679,10 +1986,11 @@ class FrozenRepoIndex:
             active_impls = [x for x in active_impls if x[2] >= ln]
             active_structs = [x for x in active_structs if x[1] >= ln]
             active_mods = [x for x in active_mods if x[1] >= ln]
-            s = line.strip()
+            eff_line, eff_off = _strip_leading_inline_outer_attrs(line)
+            s = eff_line.strip()
 
             # Track inline `mod <name> { ... }` blocks for full nested qualified paths (`a::b::c`, G2-03).
-            imod = _RUST_INLINE_MOD_RE.match(line)
+            imod = _RUST_INLINE_MOD_RE.match(eff_line)
             if imod:
                 end_ln_m = _find_brace_block_end(lines, i, max_span=2400)
                 active_mods.append((imod.group(1), end_ln_m))
@@ -1713,15 +2021,15 @@ class FrozenRepoIndex:
                             self._pending_rust_use_aliases.append((rel, pref, orig_nm, alias_nm))
 
             # Track Rust struct declarations & member field types (`field: axfs::File`)
-            sm = _RUST_STRUCT_RE.match(line)
+            sm = _RUST_STRUCT_RE.match(eff_line)
             if sm:
                 sname = sm.group(1)
-                if "{" in line or (i + 1 < n and "{" in lines[i + 1]):
+                if "{" in eff_line or (i + 1 < n and "{" in lines[i + 1]):
                     end_ln = _find_brace_block_end(lines, i, max_span=120)
                     active_structs.append((sname, end_ln))
                 continue
             if active_structs and not s.startswith(("//", "/*", "*", "#[", "}")):
-                fm_ty = _RUST_FIELD_DECL_RE.match(line)
+                fm_ty = _RUST_FIELD_DECL_RE.match(eff_line)
                 if fm_ty:
                     fld_name = fm_ty.group(1)
                     base_ty = _extract_rust_base_type(fm_ty.group(2))
@@ -1734,7 +2042,7 @@ class FrozenRepoIndex:
                             self.field_name_to_types[fld_name].add(short_ty)
 
             # Track #[cfg] / #[path] + mod <stem>;
-            mm = _CFG_MOD_RE.match(line)
+            mm = _CFG_MOD_RE.match(eff_line)
             if mm:
                 mod_name = mm.group(1)
                 lo = max(1, ln - 4)
@@ -1760,10 +2068,10 @@ class FrozenRepoIndex:
                         })
 
             # Track trait definitions & `#[extern_trait(AliasName)]` proxy aliases
-            tm = _RUST_TRAIT_RE.match(line)
+            tm = _RUST_TRAIT_RE.match(eff_line)
             if tm:
                 tname = tm.group(1)
-                for attr_ln in lines[max(0, i - 4) : i]:
+                for attr_ln in lines[max(0, i - 4) : i + 1]:
                     am = _EXTERN_TRAIT_ALIAS_RE.search(attr_ln)
                     if am:
                         self.extern_trait_aliases[am.group(1)] = tname
@@ -1774,21 +2082,27 @@ class FrozenRepoIndex:
                 continue
 
             # Track impl blocks
-            im = _RUST_IMPL_RE.match(line)
-            if im and "{" in line or (im and i + 1 < n and "{" in lines[i + 1]):
+            im = _RUST_IMPL_RE.match(eff_line)
+            if im and "{" in eff_line or (im and i + 1 < n and "{" in lines[i + 1]):
                 trait_n = (im.group(1) or "").split("::")[-1]
                 type_n = (im.group(2) or "").split("::")[-1]
                 end_ln = _find_brace_block_end(lines, i, max_span=2400)
                 active_impls.append((type_n, trait_n, end_ln))
 
-            # Track fn definitions
-            fm = _RUST_FN_RE.match(line)
+            # Track fn definitions (including single-line outer-attribute prefixed items)
+            fm = _RUST_FN_RE.match(eff_line)
             if fm:
                 fname = fm.group(1)
                 end_ln, brace_closed = _find_brace_block_end_with_status(lines, i, max_span=1200)
                 impl_type = active_impls[-1][0] if active_impls else ""
                 impl_trait = active_impls[-1][1] if active_impls else ""
-                is_external_pub = bool(re.match(r"^\s*pub\s+(?!\()", line))
+                is_external_pub = bool(re.match(r"^\s*pub\s+(?!\()", eff_line))
+                fn_char_pos = line_starts[i] + eff_off
+                fn_in_dis = (
+                    (rel in self.disabled_rust_module_files)
+                    or (ln in disabled_lns)
+                    or any(ds <= fn_char_pos < de for ds, de in char_spans)
+                )
                 rec = {
                     "file": rel,
                     "name": fname,
@@ -1799,7 +2113,7 @@ class FrozenRepoIndex:
                     "end_line": end_ln,
                     "brace_closed": brace_closed,
                     "is_external_pub": is_external_pub,
-                    "in_disabled_or_test": (ln in disabled_lns),
+                    "in_disabled_or_test": fn_in_dis,
                 }
                 self.definitions[fname].append(rec)
                 self.file_functions[rel].append(rec)

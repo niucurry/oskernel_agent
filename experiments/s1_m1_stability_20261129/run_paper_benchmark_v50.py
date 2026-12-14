@@ -300,8 +300,8 @@ def _strict_nonneg_int(val: Any) -> int | None:
 
 
 def _strict_optional_nonneg_int(mapping: dict[str, Any], key: str) -> int | None:
-    """Validate an optional non-negative int field without coercing malformed booleans/strings via `or 0` (G3-02)."""
-    if key not in mapping or mapping[key] is None:
+    """Return 0 ONLY when `key` is omitted; reject explicit `null`/bool/float/str/negatives (G3-02)."""
+    if key not in mapping:
         return 0
     return _strict_nonneg_int(mapping[key])
 
@@ -494,24 +494,82 @@ class GlobalRmbLedger:
             )
 
 
+def _validate_openai_usage_dict(u: Any) -> dict[str, int] | None:
+    """Strictly validate an OpenAI `usage` dictionary (no null token counts, exact total_tokens consistency, G3-02)."""
+    if not isinstance(u, dict):
+        return None
+    prompt_tok = _strict_nonneg_int(u.get("prompt_tokens"))
+    comp_tok = _strict_nonneg_int(u.get("completion_tokens"))
+    if prompt_tok is None or comp_tok is None:
+        return None
+    if "total_tokens" in u:
+        tot_tok = _strict_nonneg_int(u["total_tokens"])
+        if tot_tok is None or tot_tok != prompt_tok + comp_tok:
+            return None
+    if "prompt_tokens_details" not in u:
+        cached_tok = 0
+    else:
+        details = u["prompt_tokens_details"]
+        if not isinstance(details, dict):
+            return None
+        cached_tok_opt = _strict_optional_nonneg_int(details, "cached_tokens")
+        if cached_tok_opt is None:
+            return None
+        cached_tok = cached_tok_opt
+    if "prompt_cache_hit_tokens" in u:
+        pch = _strict_nonneg_int(u["prompt_cache_hit_tokens"])
+        if pch is None:
+            return None
+        if "prompt_tokens_details" in u and "cached_tokens" in u["prompt_tokens_details"] and pch != cached_tok:
+            return None
+    if "completion_tokens_details" in u:
+        cdet = u["completion_tokens_details"]
+        if not isinstance(cdet, dict):
+            return None
+        for ck, cv in cdet.items():
+            if str(ck).endswith("_tokens"):
+                cv_i = _strict_nonneg_int(cv)
+                if cv_i is None or cv_i > comp_tok:
+                    return None
+    if cached_tok > prompt_tok:
+        return None
+    return {
+        "uncached_in": prompt_tok - cached_tok,
+        "cached_in": cached_tok,
+        "out": comp_tok,
+    }
+
+
 def _parse_openai_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[str, int] | None:
-    """Strictly validate complete OpenAI usage (prompt + completion non-negative ints; terminal marker on SSE, G3-02)."""
+    """Strictly validate complete OpenAI usage (no null fields, total consistency, strict SSE termination, G3-02)."""
     try:
         text = resp_bytes.decode("utf-8", errors="replace").strip()
         if not text:
             return None
         if is_sse:
-            saw_terminal = False
-            last_usage: dict[str, Any] | None = None
+            saw_finish = False
+            saw_done = False
+            finished_choices: set[int] = set()
+            parsed_u: dict[str, int] | None = None
             for raw_ln in text.splitlines():
                 ln = raw_ln.strip()
-                if not ln or ln.startswith(":") or ln.startswith("event:"):
+                if not ln or ln.startswith(":"):
+                    continue
+                if ln.startswith(("event:", "id:", "retry:")):
+                    if saw_done:
+                        return None
+                    if ln.startswith("event:") and ln[6:].strip() == "error":
+                        return None
                     continue
                 if not ln.startswith("data:"):
-                    continue
+                    return None
+                if saw_done:
+                    return None
                 payload_s = ln[5:].strip()
                 if payload_s == "[DONE]":
-                    saw_terminal = True
+                    if not (saw_finish or parsed_u is not None):
+                        return None
+                    saw_done = True
                     continue
                 try:
                     chunk = json.loads(payload_s)
@@ -519,52 +577,52 @@ def _parse_openai_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[str, 
                     return None
                 if not isinstance(chunk, dict) or chunk.get("error") is not None:
                     return None
-                for ch in (chunk.get("choices") or []):
-                    if isinstance(ch, dict) and ch.get("finish_reason") is not None:
-                        saw_terminal = True
-                if "usage" in chunk and chunk["usage"] is not None:
-                    if not isinstance(chunk["usage"], dict):
+                if "choices" in chunk:
+                    choices = chunk["choices"]
+                    if not isinstance(choices, list):
                         return None
-                    last_usage = chunk["usage"]
-            if not saw_terminal or last_usage is None:
+                    for ch in choices:
+                        if not isinstance(ch, dict):
+                            return None
+                        cidx = ch.get("index", 0)
+                        if isinstance(cidx, bool) or not isinstance(cidx, int):
+                            return None
+                        fr = ch.get("finish_reason")
+                        if cidx in finished_choices or parsed_u is not None:
+                            if fr is None:
+                                delta = ch.get("delta")
+                                if isinstance(delta, dict) and bool(delta):
+                                    return None
+                        if fr is not None:
+                            if not isinstance(fr, str) or not fr.strip():
+                                return None
+                            finished_choices.add(cidx)
+                            saw_finish = True
+                if "usage" in chunk:
+                    if chunk["usage"] is None:
+                        if parsed_u is not None:
+                            return None
+                    else:
+                        cand_u = _validate_openai_usage_dict(chunk["usage"])
+                        if cand_u is None:
+                            return None
+                        if parsed_u is not None and cand_u != parsed_u:
+                            return None
+                        parsed_u = cand_u
+            if not ((saw_finish or saw_done) and parsed_u is not None):
                 return None
-            u = last_usage
-        else:
-            obj = json.loads(text)
-            if not isinstance(obj, dict) or obj.get("error") is not None or not isinstance(obj.get("usage"), dict):
-                return None
-            u = obj["usage"]
+            return parsed_u
 
-        prompt_tok = _strict_nonneg_int(u.get("prompt_tokens"))
-        comp_tok = _strict_nonneg_int(u.get("completion_tokens"))
-        if prompt_tok is None or comp_tok is None:
+        obj = json.loads(text)
+        if not isinstance(obj, dict) or obj.get("error") is not None:
             return None
-        if "total_tokens" in u and u["total_tokens"] is not None:
-            if _strict_nonneg_int(u["total_tokens"]) is None:
-                return None
-        details = u.get("prompt_tokens_details")
-        if details is None:
-            cached_tok = 0
-        elif isinstance(details, dict):
-            cached_tok_opt = _strict_optional_nonneg_int(details, "cached_tokens")
-            if cached_tok_opt is None:
-                return None
-            cached_tok = cached_tok_opt
-        else:
-            return None
-        if cached_tok > prompt_tok:
-            return None
-        return {
-            "uncached_in": prompt_tok - cached_tok,
-            "cached_in": cached_tok,
-            "out": comp_tok,
-        }
+        return _validate_openai_usage_dict(obj.get("usage"))
     except Exception:
         return None
 
 
 def _parse_anthropic_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[str, int] | None:
-    """Strictly validate complete Anthropic usage (complete start+delta+stop SSE data records, strict ints, G3-02)."""
+    """Strictly validate single-message Anthropic usage (strict SSE lifecycle, no null token counts, G3-02)."""
     try:
         text = resp_bytes.decode("utf-8", errors="replace").strip()
         if not text:
@@ -573,6 +631,10 @@ def _parse_anthropic_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[st
             saw_start = False
             saw_delta_out = False
             saw_stop = False
+            start_base_in = 0
+            start_cc_in = 0
+            start_cr_in = 0
+            start_init_out = 0
             in_tok: int | None = None
             cached_tok = 0
             out_tok: int | None = None
@@ -580,11 +642,14 @@ def _parse_anthropic_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[st
             for raw_ln in text.splitlines():
                 ln = raw_ln.strip()
                 if not ln:
-                    # A blank line terminating an `event:` header with no `data:` payload indicates an incomplete frame!
                     if pending_event is not None:
                         return None
                     continue
                 if ln.startswith(":"):
+                    continue
+                if ln.startswith(("id:", "retry:")):
+                    if saw_stop:
+                        return None
                     continue
                 if ln.startswith("event:"):
                     if pending_event is not None:
@@ -592,9 +657,11 @@ def _parse_anthropic_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[st
                     pending_event = ln[6:].strip()
                     if not pending_event or pending_event == "error":
                         return None
+                    if saw_stop and pending_event != "ping":
+                        return None
                     continue
                 if not ln.startswith("data:"):
-                    continue
+                    return None
                 payload_s = ln[5:].strip()
                 try:
                     ev = json.loads(payload_s)
@@ -608,13 +675,20 @@ def _parse_anthropic_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[st
                 if pending_event is not None and pending_event != ev_type:
                     return None
                 pending_event = None
-                if ev_type == "message_stop":
-                    if not (saw_start and saw_delta_out):
+                if ev_type == "ping":
+                    continue
+                # Reject ANY non-ping event after `message_stop` (e.g., an incomplete/contradictory second message!)
+                if saw_stop:
+                    return None
+                if ev_type == "message_start":
+                    if saw_start or saw_delta_out:
                         return None
-                    saw_stop = True
-                elif ev_type == "message_start":
                     msg = ev.get("message")
-                    u = msg.get("usage") if isinstance(msg, dict) else None
+                    if not isinstance(msg, dict):
+                        return None
+                    if "type" in msg and msg["type"] != "message":
+                        return None
+                    u = msg.get("usage")
                     if not isinstance(u, dict):
                         return None
                     base_in = _strict_nonneg_int(u.get("input_tokens"))
@@ -623,24 +697,53 @@ def _parse_anthropic_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[st
                     init_out = _strict_optional_nonneg_int(u, "output_tokens")
                     if base_in is None or cc_in is None or cr_in is None or init_out is None:
                         return None
+                    start_base_in = base_in
+                    start_cc_in = cc_in
+                    start_cr_in = cr_in
+                    start_init_out = init_out
                     in_tok = base_in + cc_in
                     cached_tok = cr_in
                     saw_start = True
-                elif ev_type == "message_delta":
-                    if not saw_start:
+                elif ev_type in ("content_block_start", "content_block_delta", "content_block_stop"):
+                    if not saw_start or saw_delta_out:
                         return None
+                elif ev_type == "message_delta":
+                    if not saw_start or saw_delta_out:
+                        return None
+                    if "delta" in ev:
+                        delta_obj = ev["delta"]
+                        if not isinstance(delta_obj, dict):
+                            return None
+                        if "stop_reason" in delta_obj and (
+                            not isinstance(delta_obj["stop_reason"], str) or not delta_obj["stop_reason"].strip()
+                        ):
+                            return None
                     u = ev.get("usage")
                     if not isinstance(u, dict):
                         return None
                     ot = _strict_nonneg_int(u.get("output_tokens"))
-                    d_in = _strict_optional_nonneg_int(u, "input_tokens")
-                    d_cc = _strict_optional_nonneg_int(u, "cache_creation_input_tokens")
-                    d_cr = _strict_optional_nonneg_int(u, "cache_read_input_tokens")
-                    if ot is None or d_in is None or d_cc is None or d_cr is None:
+                    if ot is None or ot < start_init_out:
                         return None
+                    if "input_tokens" in u:
+                        d_in = _strict_nonneg_int(u["input_tokens"])
+                        if d_in is None or d_in != start_base_in:
+                            return None
+                    if "cache_creation_input_tokens" in u:
+                        d_cc = _strict_nonneg_int(u["cache_creation_input_tokens"])
+                        if d_cc is None or d_cc != start_cc_in:
+                            return None
+                    if "cache_read_input_tokens" in u:
+                        d_cr = _strict_nonneg_int(u["cache_read_input_tokens"])
+                        if d_cr is None or d_cr != start_cr_in:
+                            return None
                     out_tok = ot
                     saw_delta_out = True
-            # Reject dangling `event: message_stop` (or any event header) without its matching `data:` payload!
+                elif ev_type == "message_stop":
+                    if not (saw_start and saw_delta_out):
+                        return None
+                    saw_stop = True
+                else:
+                    return None
             if pending_event is not None:
                 return None
             if not (saw_start and saw_delta_out and saw_stop and in_tok is not None and out_tok is not None):
@@ -649,6 +752,10 @@ def _parse_anthropic_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[st
 
         obj = json.loads(text)
         if not isinstance(obj, dict) or obj.get("type") == "error" or obj.get("error") is not None:
+            return None
+        if "type" in obj and obj["type"] != "message":
+            return None
+        if "stop_reason" in obj and (not isinstance(obj["stop_reason"], str) or not obj["stop_reason"].strip()):
             return None
         u = obj.get("usage")
         if not isinstance(u, dict):
@@ -659,6 +766,10 @@ def _parse_anthropic_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[st
         cr_in = _strict_optional_nonneg_int(u, "cache_read_input_tokens")
         if base_in is None or out_tok is None or cc_in is None or cr_in is None:
             return None
+        if "total_tokens" in u:
+            tot_a = _strict_nonneg_int(u["total_tokens"])
+            if tot_a is None or tot_a != base_in + cc_in + cr_in + out_tok:
+                return None
         return {"uncached_in": base_in + cc_in, "cached_in": cr_in, "out": out_tok}
     except Exception:
         return None
@@ -1964,9 +2075,19 @@ def load_tier_registry(out_root: Path, tier: str, *, verify_git_head: bool = Tru
 
             is_clean, norm_role = _resolve_control_role_from_spec(sid, sp, sealed_pair_roles=sealed_pair_roles)
             sp_copy = dict(sp)
+            if "in_phase4_core10" in sp_copy and not isinstance(sp_copy["in_phase4_core10"], bool):
+                raise RuntimeError(
+                    f"Snapshot {sid} has non-boolean `in_phase4_core10`: {sp_copy['in_phase4_core10']!r}"
+                )
             sp_copy["is_clean_control"] = is_clean
             sp_copy["pair_role"] = norm_role
             validated_specs[sid] = sp_copy
+
+        if any(sp.get("in_phase4_core10") is True for sp in validated_specs.values()):
+            try:
+                validate_phase4_core10_selection(validated_specs)
+            except ValueError as exc:
+                raise RuntimeError(f"Invalid Phase 4 core10 membership in fresh_holdout_v5_specs.json: {exc}") from exc
 
         return {
             "tier": "fresh_holdout_v5",
@@ -4020,6 +4141,60 @@ def seal_and_unblind_verdicts_v50(
 # ---------------------------------------------------------------------------
 
 
+def validate_phase4_core10_selection(specs: dict[str, Any]) -> list[str]:
+    """Enforce exact balanced 10-snapshot Phase 4 core membership (4 Track C + 4 Track B [2 pairs] + 2 Track A [1 C + 1 Rust], G3-06)."""
+    for sid, sp in specs.items():
+        if "in_phase4_core10" in sp and sp["in_phase4_core10"] is not None and not isinstance(sp["in_phase4_core10"], bool):
+            raise ValueError(f"Snapshot {sid} has non-boolean `in_phase4_core10`: {sp['in_phase4_core10']!r}")
+
+    core = [sid for sid, sp in specs.items() if sp.get("in_phase4_core10") is True]
+    if len(core) != 10:
+        raise ValueError(
+            f"Phase 4 core10 confirmatory schedule requires exactly 10 balanced `in_phase4_core10=True` snapshots, "
+            f"got {len(core)} (refusing silent fallback to all {len(specs)} snapshots)!"
+        )
+
+    c_sids = [sid for sid in core if str(specs[sid].get("track_code") or "").upper() == "C"]
+    b_sids = [sid for sid in core if str(specs[sid].get("track_code") or "").upper() == "B"]
+    a_sids = [sid for sid in core if str(specs[sid].get("track_code") or "").upper() == "A"]
+    if len(c_sids) != 4 or len(b_sids) != 4 or len(a_sids) != 2:
+        raise ValueError(
+            f"Phase 4 core10 track composition imbalance: expected (C=4, B=4, A=2), "
+            f"got (C={len(c_sids)}, B={len(b_sids)}, A={len(a_sids)})."
+        )
+
+    # Track C: 2 C (1 clean + 1 seeded) + 2 Rust (1 clean + 1 seeded)
+    for lang in ("c", "rust"):
+        lang_c = [sid for sid in c_sids if str(specs[sid].get("language") or "").lower() == lang]
+        if len(lang_c) != 2:
+            raise ValueError(f"Phase 4 core10 Track C requires 2 {lang} snapshots, got {len(lang_c)}: {lang_c}")
+        c_roles = [_is_clean_control_snapshot(sid, specs[sid]) for sid in lang_c]
+        if sorted(c_roles) != [False, True]:
+            raise ValueError(f"Phase 4 core10 Track C {lang} must have 1 seeded + 1 clean_control, got {dict(zip(lang_c, c_roles))}")
+
+    # Track B: 2 pre-fix + 2 post-fix (matching 2 complete pairs when `pair_id` is recorded)
+    b_pre = [sid for sid in b_sids if not _is_clean_control_snapshot(sid, specs[sid])]
+    b_post = [sid for sid in b_sids if _is_clean_control_snapshot(sid, specs[sid])]
+    if len(b_pre) != 2 or len(b_post) != 2:
+        raise ValueError(
+            f"Phase 4 core10 Track B requires 2 pre-fix + 2 post-fix snapshots, got pre={b_pre}, post={b_post}"
+        )
+    if all(specs[sid].get("pair_id") for sid in b_sids):
+        pre_pids = {str(specs[sid]["pair_id"]) for sid in b_pre}
+        post_pids = {str(specs[sid]["pair_id"]) for sid in b_post}
+        if len(pre_pids) != 2 or pre_pids != post_pids:
+            raise ValueError(
+                f"Phase 4 core10 Track B must select 2 complete matched pairs, got pre_pairs={pre_pids}, post_pairs={post_pids}"
+            )
+
+    # Track A: 1 C + 1 Rust
+    a_langs = sorted(str(specs[sid].get("language") or "").lower() for sid in a_sids)
+    if a_langs != ["c", "rust"]:
+        raise ValueError(f"Phase 4 core10 Track A requires 1 C + 1 Rust snapshot, got {a_langs}: {a_sids}")
+
+    return core
+
+
 def default_arms_for_snapshot(phase: str, spec: dict[str, Any], requested_arms: list[str] | None) -> list[str]:
     if requested_arms:
         return list(requested_arms)
@@ -4032,21 +4207,26 @@ def default_arms_for_snapshot(phase: str, spec: dict[str, Any], requested_arms: 
         return list(PRIMARY_6_DYNAMIC_ARMS)
     if phase.startswith("phase4_core10"):
         return list(PRIMARY_6_DYNAMIC_ARMS)
-    return list(PRIMARY_6_DYNAMIC_ARMS)
+    raise ValueError(f"Unrecognized phase {phase!r} for default arm schedule; pass --arms explicitly.")
 
 
 def default_snapshots_for_phase(phase: str, specs: dict[str, Any]) -> list[str]:
     if phase == "dev_calibration":
+        missing = [sid for sid in DEV20_CALIBRATION_5_SNAPSHOTS if sid not in specs]
+        if missing:
+            raise ValueError(f"dev_calibration snapshots missing from tier registry: {missing}")
         return list(DEV20_CALIBRATION_5_SNAPSHOTS)
     if phase == "phase4_dev20_longitudinal":
+        if len(specs) != 20:
+            raise ValueError(f"phase4_dev20_longitudinal expects 20 Dev-20 snapshots, got {len(specs)}")
         return list(specs.keys())
     if phase == "phase3_confirmatory":
+        if not specs:
+            raise ValueError("phase3_confirmatory tier registry has no snapshots")
         return list(specs.keys())
     if phase.startswith("phase4_core10"):
-        core = [sid for sid, sp in specs.items() if sp.get("in_phase4_core10")]
-        if len(core) == 10:
-            return core
-    return list(specs.keys())
+        return validate_phase4_core10_selection(specs)
+    raise ValueError(f"Unrecognized phase {phase!r} for default snapshot schedule; pass --snapshots explicitly.")
 
 
 def validate_resumed_cell_record(
