@@ -4535,6 +4535,9 @@ class _CommonMarkReviewInspector(html.parser.HTMLParser):
         t = tag.lower()
         if t in _HTML_BLOCK_BREAK_TAGS:
             self.text_chunks.append("\n")
+        for ak, av in attrs:
+            if av is not None:
+                self.extra_chunks.append(f"{ak}={av}")
         if not self.open_tags:
             self.top_blocks.append({"tag": t, "has_child_tags": False, "text": []})
         else:
@@ -4546,6 +4549,9 @@ class _CommonMarkReviewInspector(html.parser.HTMLParser):
         t = tag.lower()
         if t in _HTML_BLOCK_BREAK_TAGS:
             self.text_chunks.append("\n")
+        for ak, av in attrs:
+            if av is not None:
+                self.extra_chunks.append(f"{ak}={av}")
         if not self.open_tags:
             self.top_blocks.append({"tag": t, "has_child_tags": False, "text": []})
         else:
@@ -4580,6 +4586,10 @@ class _CommonMarkReviewInspector(html.parser.HTMLParser):
     def handle_pi(self, data: str) -> None:
         self.extra_chunks.append(data)
         self.top_blocks.append({"tag": "#pi", "has_child_tags": False, "text": [data]})
+
+    def handle_decl(self, decl: str) -> None:
+        self.extra_chunks.append(decl)
+        self.top_blocks.append({"tag": "#doctype", "has_child_tags": False, "text": [decl]})
 
     def unknown_decl(self, data: str) -> None:
         self.extra_chunks.append(data)
@@ -4617,13 +4627,13 @@ def verify_codex_blind_review_signoff(txt: str, review_path: Path) -> None:
     inspector.close()
 
     # 2. Verify unanimous affirmative verdict directives across BOTH MD4C-rendered plain text (resolves `__VERDICT__`,
-    #    `<strong>Verdict</strong>`, `<span>VER</span><span>DICT</span>`, HTML entities, etc.) AND raw/comment/PI text!
-    #    Match ONLY directive heads (case-insensitive) and slice each segment strictly up to the next directive head or EOL
-    #    so multiple directives on one line are validated independently, while preserving internal underscores in tokens.
+    #    `<strong>Verdict</strong>`, `<span>VER</span><span>DICT</span>`, HTML entities, etc.) AND raw/comment/PI/decl/attr text!
+    #    Match directive heads with ZERO leading consumption and simple attribute-free trailing tags ONLY so one
+    #    directive head can NEVER swallow an earlier angle-bracketed directive, attribute, or DOCTYPE declaration.
     rendered_text = "".join(inspector.text_chunks)
     extra_text = "\n".join(inspector.extra_chunks)
     directive_head_re = re.compile(
-        r"(?i)(?<![A-Za-z0-9_])(?:[_*`\"'(\[{]|<[^>]+>)*(verdict)(?:[_*`\"')\]}]|<[^>]+>)*\s*:"
+        r"(?i)(?<![A-Za-z0-9])(verdict)(?:[_*`\"')\]}]|</?[A-Za-z][A-Za-z0-9-]*[ \t]*>)*[ \t]*:"
     )
     negation_re = re.compile(
         r"(?i)(?<![A-Za-z0-9_])("

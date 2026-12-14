@@ -4203,6 +4203,11 @@ def test_codex_round8_pure_5880_cache_pairs_and_unquoted_unfenced_terminal_verdi
         "VERDICT: BLIND_VERDICTS_VERIFIED | VERDICT: DENIED\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
         "VERDICT: BLIND_VERDICTS_VERIFIED | Verdict: REVISIONS_REQUIRED\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
         "VERDICT: BLIND_VERDICTS_VERIFIED | __REVISIONS_REQUIRED__\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        # Round-12 counterexamples: angle-bracketed directive, adjacent HTML attribute, DOCTYPE declaration, nested directive!
+        "<Verdict: REVISIONS_REQUIRED>Verdict: TP\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        '<span title="Verdict: REVISIONS_REQUIRED">Verdict: TP</span>\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n',
+        '<!DOCTYPE html PUBLIC "Verdict: REVISIONS_REQUIRED">Verdict: TP\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n',
+        "Verdict<Verdict: REVISIONS_REQUIRED>: TP\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
     ]
     for bad_txt in rejected_reviews:
         with pytest.raises(RuntimeError):
@@ -4685,6 +4690,9 @@ def test_codex_round8_proxy_nested_cache_read_static_identities_not_started_and_
         ("mixed_case.txt", "Verdict: REVISIONS_REQUIRED\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n"),
         ("comment_mixed.txt", "<!-- Verdict: REVISIONS_REQUIRED -->\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n"),
         ("multi_line.txt", "VERDICT: BLIND_VERDICTS_VERIFIED | VERDICT: DENIED\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n"),
+        ("angle_bracket.txt", "<Verdict: REVISIONS_REQUIRED>Verdict: TP\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n"),
+        ("html_attr.txt", '<span title="Verdict: REVISIONS_REQUIRED">Verdict: TP</span>\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n'),
+        ("doctype_decl.txt", '<!DOCTYPE html PUBLIC "Verdict: REVISIONS_REQUIRED">Verdict: TP\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n'),
     ):
         rp_bad = bdir_act / bad_nm
         rp_bad.write_text(bad_body, encoding="utf-8")
