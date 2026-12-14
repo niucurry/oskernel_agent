@@ -1865,3 +1865,621 @@ def test_codex_g4_01_pillar_c_ablation_disables_class_reclassification_and_isola
     assert by_id_sum_abl["cand-a"]["calibrated_class"] == ""
     assert by_id_sum_abl["cand-b"]["v4_taxonomy"] == "S1"
     assert by_id_sum_abl["cand-b"]["calibrated_class"] == ""
+
+
+# ---------------------------------------------------------------------------
+# Codex 6.3 Round-2 Code-Freeze Regression Tests (G2-01, G3-02..G3-06)
+# ---------------------------------------------------------------------------
+
+
+def test_codex_round2_g2_01_c_branch_selection_and_rust_cfg_test_block_comments_and_ext_mod(tmp_path: Path) -> None:
+    # 1. C library with structurally eligible boot filename `src/init.c`:
+    #    both `#if 0 -> #elif 1 -> #else main` AND `#ifndef TEST -> #else main` MUST be disabled!
+    c_repo = tmp_path / "c_boot_lib"
+    (c_repo / "include").mkdir(parents=True)
+    (c_repo / "src").mkdir(parents=True)
+    (c_repo / "include" / "api.h").write_text("int public_lib_op(int x);\n", encoding="utf-8")
+    (c_repo / "src" / "init.c").write_text(
+        '#include "../include/api.h"\n'
+        "int public_lib_op(int x) { return x + 1; }\n"
+        "#if 0\n"
+        "int dead_branch_a(void) { return 0; }\n"
+        "#elif 1\n"
+        "static int active_init_helper(void) { return 1; }\n"
+        "#else\n"
+        "int main(void) { return public_lib_op(0); }\n"
+        "#endif\n"
+        "#ifndef TEST\n"
+        "static int prod_mode_only(void) { return active_init_helper(); }\n"
+        "#else\n"
+        "int main(void) { return prod_mode_only(); }\n"
+        "#endif\n",
+        encoding="utf-8",
+    )
+    c_idx = FrozenRepoIndex(c_repo)
+    assert c_idx.has_monolithic_entry_roots is False
+    c_sh = build_coverage_shards(c_repo, scope_files=["src/init.c"])
+    sb_c = build_obligation_gap_slice(
+        c_repo,
+        {
+            "candidate_id": "r2-g2-01-c",
+            "taxonomy_class": "S1",
+            "location": "src/init.c:2-2",
+            "title": "public_lib_op overflow",
+            "description": "library public API check",
+        },
+        scope_graph=c_sh["graph"],
+        repo_index=c_idx,
+    )
+    assert sb_c["enclosing_reachability_census"]["status"] == "exported_public_api_no_intree_caller"
+
+    # 2. Rust crate with structurally eligible boot filename `src/boot.rs`:
+    #    - `#[cfg(test)]` followed by two block-comment lines before `fn main()` -> disabled!
+    #    - `#[cfg(not(test))] pub fn active_api()` -> stays active!
+    #    - `#[cfg(test)] mod tests;` with `pub fn kernel_main()` in `src/tests.rs` -> whole `src/tests.rs` disabled!
+    rs_repo = tmp_path / "rs_boot_lib"
+    (rs_repo / "src").mkdir(parents=True)
+    (rs_repo / "src" / "lib.rs").write_text(
+        "pub mod boot;\n",
+        encoding="utf-8",
+    )
+    (rs_repo / "src" / "boot.rs").write_text(
+        "#[cfg(not(test))]\n"
+        "pub fn active_api(x: i32) -> i32 { x + 2 }\n"
+        "#[cfg(test)]\n"
+        "/* block comment line 1\n"
+        "   /* nested inner */ block comment line 2 */\n"
+        "fn main() {\n"
+        "    let _ = active_api(1);\n"
+        "}\n"
+        "#[cfg(test)]\n"
+        "mod tests;\n",
+        encoding="utf-8",
+    )
+    (rs_repo / "src" / "tests.rs").write_text(
+        "pub fn kernel_main() {\n"
+        "    let _ = 42;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    rs_idx = FrozenRepoIndex(rs_repo)
+    assert rs_idx.has_monolithic_entry_roots is False
+    assert "src/tests.rs" in rs_idx.disabled_rust_module_files
+    rs_sh = build_coverage_shards(rs_repo, scope_files=["src/boot.rs"])
+    sb_rs = build_obligation_gap_slice(
+        rs_repo,
+        {
+            "candidate_id": "r2-g2-01-rs",
+            "taxonomy_class": "S1",
+            "location": "src/boot.rs:2-2",
+            "title": "active_api overflow",
+            "description": "active public library API",
+        },
+        scope_graph=rs_sh["graph"],
+        repo_index=rs_idx,
+    )
+    assert sb_rs["enclosing_reachability_census"]["status"] == "exported_public_api_no_intree_caller"
+
+    # 3. Standalone Rust crate WITHOUT `lib.rs` (only `boot.rs` + `#[cfg(test)] mod tests;` -> `tests.rs` with `kernel_main`):
+    rs_nolib = tmp_path / "rs_standalone_boot"
+    rs_nolib.mkdir()
+    (rs_nolib / "boot.rs").write_text(
+        "pub fn helper_op(v: u32) -> u32 { v }\n"
+        "#[cfg(test)]\n"
+        "/* comment 1 */\n"
+        "/* comment 2 */\n"
+        "fn main() {}\n"
+        "#[cfg(test)]\n"
+        "mod tests;\n",
+        encoding="utf-8",
+    )
+    (rs_nolib / "tests.rs").write_text("pub fn kernel_main() {}\n", encoding="utf-8")
+    rs_nolib_idx = FrozenRepoIndex(rs_nolib)
+    assert rs_nolib_idx.has_monolithic_entry_roots is False
+    assert "tests.rs" in rs_nolib_idx.disabled_rust_module_files
+
+
+def test_codex_round2_g3_02_g3_03_all_error_statuses_incomplete_stop_header_bool_cache_and_post_drain_admission(
+    tmp_path: Path,
+) -> None:
+    import socket
+
+    mode_box: dict[str, Any] = {"mode": "status", "code": 400}
+
+    class Round2Upstream(BaseHTTPRequestHandler):
+        def log_message(self, *args: Any) -> None:
+            pass
+
+        def do_POST(self) -> None:
+            raw_len = int(self.headers.get("Content-Length") or 0)
+            _ = self.rfile.read(raw_len)
+            m = mode_box["mode"]
+            if m == "status":
+                code = int(mode_box["code"])
+                body = json.dumps({"error": {"message": f"upstream_err_{code}"}}).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif m == "dangling_stop_sse":
+                sse = (
+                    "event: message_start\n"
+                    'data: {"type":"message_start","message":{"usage":{"input_tokens":50,"output_tokens":0}}}\n\n'
+                    "event: message_delta\n"
+                    'data: {"type":"message_delta","usage":{"output_tokens":12}}\n\n'
+                    "event: message_stop\n"
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(sse)))
+                self.end_headers()
+                self.wfile.write(sse)
+            elif m == "bool_cache_anthropic":
+                body = json.dumps({
+                    "type": "message",
+                    "usage": {
+                        "input_tokens": 50,
+                        "output_tokens": 12,
+                        "cache_read_input_tokens": False,
+                        "cache_creation_input_tokens": True,
+                    },
+                }).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif m == "bool_cache_openai":
+                body = json.dumps({
+                    "choices": [],
+                    "usage": {
+                        "prompt_tokens": 50,
+                        "completion_tokens": 12,
+                        "prompt_tokens_details": {"cached_tokens": False},
+                    },
+                }).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            else:
+                body = json.dumps({"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 5}}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Round2Upstream)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    up_url = f"http://127.0.0.1:{srv.server_port}"
+
+    def _post(url: str, body: dict[str, Any]) -> int:
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                _ = r.read()
+                return int(r.status)
+        except urllib.error.HTTPError as exc:
+            _ = exc.read()
+            return int(exc.code)
+
+    try:
+        # 1. Direct parser unit checks for G3-02
+        dangling_sse = (
+            b"event: message_start\n"
+            b'data: {"type":"message_start","message":{"usage":{"input_tokens":50,"output_tokens":0}}}\n\n'
+            b"event: message_delta\n"
+            b'data: {"type":"message_delta","usage":{"output_tokens":12}}\n\n'
+            b"event: message_stop\n"
+        )
+        assert bench_v50._parse_anthropic_usage_strict_v5(dangling_sse, is_sse=True) is None
+        complete_sse = dangling_sse + b'data: {"type":"message_stop"}\n\n'
+        assert bench_v50._parse_anthropic_usage_strict_v5(complete_sse, is_sse=True) == {
+            "uncached_in": 50,
+            "cached_in": 0,
+            "out": 12,
+        }
+        assert bench_v50._parse_anthropic_usage_strict_v5(
+            json.dumps({"type": "message", "usage": {"input_tokens": 50, "output_tokens": 10, "cache_read_input_tokens": False}}).encode(),
+            is_sse=False,
+        ) is None
+        assert bench_v50._parse_openai_usage_strict_v5(
+            json.dumps({"choices": [], "usage": {"prompt_tokens": 50, "completion_tokens": 10, "prompt_tokens_details": {"cached_tokens": False}}}).encode(),
+            is_sse=False,
+        ) is None
+
+        ledger = bench_v50.GlobalRmbLedger(tmp_path / "r2_ledger.json", global_cap_rmb=20.0, phase_name="r2_test")
+        # 2. EVERY upstream error status without usage (400/401/402/403/404/422/429/500) MUST retain 100% of worst_case_rmb!
+        mode_box["mode"] = "status"
+        for err_code in (400, 401, 402, 403, 404, 422, 429, 500):
+            mode_box["code"] = err_code
+            with bench_v50.BailianRmbMeteringProxy(
+                api_key="dummy-key",
+                model="qwen3.8-max",
+                cell_id=f"c_err_{err_code}",
+                log_dir=tmp_path / f"log_err_{err_code}",
+                global_ledger=ledger,
+                cell_cap_rmb=5.0,
+                max_requests=64,
+                openai_upstream=up_url,
+                anthropic_upstream=up_url,
+            ) as prx:
+                got_code = _post(prx.openai_base_url + "/chat/completions", {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 1000})
+            sm = prx.summary()
+            assert got_code == err_code
+            assert sm["unresolved_usage_retained_count"] == 1, f"HTTP {err_code} exempted unexpectedly: {sm}"
+            assert sm["cell_rmb"] >= 0.036, f"HTTP {err_code} released reservation: {sm}"
+            assert sm["inflight_reserved_rmb_at_summary"] == 0.0
+
+        # 3. Incomplete `event: message_stop` SSE & malformed boolean cache tokens retain 100% worst_case_rmb!
+        for mname, suffix, req_body in (
+            ("dangling_stop_sse", "/v1/messages", {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 1000, "stream": True}),
+            ("bool_cache_anthropic", "/v1/messages", {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 1000}),
+            ("bool_cache_openai", "/v1/chat/completions", {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 1000}),
+        ):
+            mode_box["mode"] = mname
+            with bench_v50.BailianRmbMeteringProxy(
+                api_key="dummy-key",
+                model="qwen3.8-max",
+                cell_id=f"c_{mname}",
+                log_dir=tmp_path / f"log_{mname}",
+                global_ledger=ledger,
+                cell_cap_rmb=5.0,
+                max_requests=64,
+                openai_upstream=up_url,
+                anthropic_upstream=up_url,
+            ) as prx:
+                _ = _post(prx.base_url + suffix, req_body)
+            sm = prx.summary()
+            assert sm["unresolved_usage_retained_count"] == 1, f"{mname} failed conservative retention: {sm}"
+            assert sm["cell_rmb"] >= 0.036
+
+        # 4. G3-03: Pre-admission handler paused reading request body across `close_and_drain()` MUST be rejected (HTTP 503)
+        #    with ZERO post-drain mutation to forwarded_requests, cell_rmb, or global_ledger!
+        mode_box["mode"] = "ok"
+        prx_race = bench_v50.BailianRmbMeteringProxy(
+            api_key="dummy-key",
+            model="qwen3.8-max",
+            cell_id="c_pre_admit_race",
+            log_dir=tmp_path / "log_pre_admit",
+            global_ledger=ledger,
+            cell_cap_rmb=5.0,
+            max_requests=64,
+            openai_upstream=up_url,
+            anthropic_upstream=up_url,
+        )
+        prx_race.__enter__()
+        port = prx_race._server.server_port  # type: ignore[union-attr]
+        payload_bytes = json.dumps({"messages": [{"role": "user", "content": "delayed"}], "max_tokens": 1000}).encode("utf-8")
+        raw_sock = socket.create_connection(("127.0.0.1", port), timeout=5.0)
+        hdrs = (
+            f"POST /v1/chat/completions HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{port}\r\n"
+            f"Content-Type: application/json\r\n"
+            f"Content-Length: {len(payload_bytes)}\r\n"
+            f"Connection: close\r\n\r\n"
+        ).encode("ascii")
+        # Send headers + first byte only, pausing handler inside `self.rfile.read(raw_len)` BEFORE admission!
+        raw_sock.sendall(hdrs + payload_bytes[:1])
+        # Wait until handler enters `do_POST` (`_active_handlers == 1`)
+        t_wait = time.monotonic() + 2.0
+        while time.monotonic() < t_wait:
+            with prx_race._lock:
+                if prx_race._active_handlers >= 1:
+                    break
+            time.sleep(0.02)
+        assert prx_race._active_handlers == 1
+
+        global_before_drain = ledger.total_rmb()
+        prx_race.close_and_drain(drain_timeout_s=0.1)
+        sm_drain = prx_race.summary()
+        assert sm_drain["forwarded_requests"] == 0
+        assert sm_drain["cell_rmb"] == 0.0
+
+        # Now release the paused handler by sending the rest of the body AFTER `close_and_drain()` returned!
+        raw_sock.sendall(payload_bytes[1:])
+        raw_resp = b""
+        while True:
+            chunk = raw_sock.recv(4096)
+            if not chunk:
+                break
+            raw_resp += chunk
+        raw_sock.close()
+        assert b"503" in raw_resp.splitlines()[0], f"Expected 503 proxy_closed, got: {raw_resp[:200]!r}"
+
+        # Wait briefly for handler `finally:` to decrement `_active_handlers` to 0
+        t_done = time.monotonic() + 2.0
+        while time.monotonic() < t_done:
+            with prx_race._lock:
+                if prx_race._active_handlers == 0:
+                    break
+            time.sleep(0.02)
+        sm_after = prx_race.summary()
+        assert sm_after["active_handlers_at_summary"] == 0
+        assert sm_after["forwarded_requests"] == 0
+        assert sm_after["refused_requests"] == 0
+        assert sm_after["cell_rmb"] == 0.0
+        assert ledger.total_rmb() == global_before_drain
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_codex_round2_g3_04_g3_05_g3_06_nan_provenance_resume_retry_and_authoritative_itt(tmp_path: Path) -> None:
+    # 1. G3-04: Reject "NaN" / NaN / Inf timestamps AND empty snapshot manifests!
+    out_root = tmp_path / "p9_r2"
+    sealed = out_root / "sealed_manifests"
+    sealed.mkdir(parents=True)
+    freeze_p = out_root / "v50_code_freeze_seal.json"
+    specs_p = sealed / "fresh_holdout_v5_specs.json"
+    pub_p = sealed / "public_snapshots_manifest.json"
+    master_p = sealed / "fresh_holdout_v5_master_seal.json"
+
+    valid_specs = {
+        "snapshots": {
+            "S_CLEAN": {"sandbox_name": "s_clean", "track": "Track C", "track_code": "C", "language": "c", "source_kernel": "synth", "domain_note": "d", "manifest": ["a.c"], "pair_role": "clean_control"},
+            "S_SEED": {"sandbox_name": "s_seed", "track": "Track C", "track_code": "C", "language": "c", "source_kernel": "synth", "domain_note": "d", "manifest": ["b.c"], "pair_role": "seeded"},
+        }
+    }
+    valid_pub = {
+        "snapshots": {
+            "S_CLEAN": {"manifest_sha256": {"a.c": "a" * 64}},
+            "S_SEED": {"manifest_sha256": {"b.c": "b" * 64}},
+        }
+    }
+
+    def _write_seals(freeze_obj: dict[str, Any], master_ts: Any, specs_obj: dict[str, Any], pub_obj: dict[str, Any]) -> None:
+        freeze_p.write_text(json.dumps(freeze_obj), encoding="utf-8")
+        specs_p.write_text(json.dumps(specs_obj), encoding="utf-8")
+        pub_p.write_text(json.dumps(pub_obj), encoding="utf-8")
+        master_p.write_text(
+            json.dumps({
+                "v50_code_freeze_seal_sha256": bench_v50._sha256_file(freeze_p),
+                "sealed_at_epoch_s": master_ts,
+                "manifest_files_sha256": {
+                    "fresh_holdout_v5_specs.json": bench_v50._sha256_file(specs_p),
+                    "public_snapshots_manifest.json": bench_v50._sha256_file(pub_p),
+                },
+            }),
+            encoding="utf-8",
+        )
+
+    for bad_ts in ("NaN", float("nan"), float("inf")):
+        _write_seals({"frozen_v50_commit_sha": "1" * 40, "sealed_at_epoch_s": bad_ts}, 1_800_000_100.0, valid_specs, valid_pub)
+        with pytest.raises(RuntimeError, match="timestamp"):
+            bench_v50.load_tier_registry(out_root, "fresh_holdout_v5", verify_git_head=False)
+        _write_seals({"frozen_v50_commit_sha": "1" * 40, "sealed_at_epoch_s": 1_800_000_000.0}, bad_ts, valid_specs, valid_pub)
+        with pytest.raises(RuntimeError, match="timestamp"):
+            bench_v50.load_tier_registry(out_root, "fresh_holdout_v5", verify_git_head=False)
+
+    empty_specs = {
+        "snapshots": {
+            "S_EMPTY": {"sandbox_name": "s_empty", "track": "Track A", "track_code": "A", "language": "c", "source_kernel": "synth", "domain_note": "d", "manifest": []}
+        }
+    }
+    empty_pub = {"snapshots": {"S_EMPTY": {"manifest_sha256": {}}}}
+    _write_seals({"frozen_v50_commit_sha": "1" * 40, "sealed_at_epoch_s": 1_800_000_000.0}, 1_800_000_100.0, empty_specs, empty_pub)
+    with pytest.raises(RuntimeError, match="empty"):
+        bench_v50.load_tier_registry(out_root, "fresh_holdout_v5", verify_git_head=False)
+
+    # Restore valid seals for G3-06 test below
+    _write_seals({"frozen_v50_commit_sha": "1" * 40, "sealed_at_epoch_s": 1_800_000_000.0}, 1_800_000_100.0, valid_specs, valid_pub)
+
+    # 2. G3-05: Reject non-finite caps (`nan`/`inf`), validate ALL resume fields, and cleanly retry in same `cell_dir`!
+    for bad_cap in (float("nan"), float("inf"), -1.0, 0.0):
+        with pytest.raises(ValueError, match="cell_cap_rmb"):
+            bench_v50.get_arm_config("v50_full", cell_cap_rmb=bad_cap, model="deepseek-v4.1-flash")
+        with pytest.raises(ValueError, match="global_cap_rmb"):
+            bench_v50.GlobalRmbLedger(tmp_path / "bad_ledger.json", global_cap_rmb=bad_cap)
+
+    arm_meta = bench_v50.get_arm_config("v50_full", model="deepseek-v4.1-flash")
+    good_prev: dict[str, Any] = {
+        "cell_id": "S_CLEAN__deepseek-v4.1-flash__v50_full",
+        "snapshot_id": "S_CLEAN",
+        "model": "deepseek-v4.1-flash",
+        "arm": "v50_full",
+        "status": "completed",
+        "arm_config_sha256": arm_meta["arm_config_sha256"],
+        "is_canonical_envelope": True,
+        "manifest_sha256": {"a.c": "a" * 64},
+        "effective_envelope": {
+            "max_requests": 64,
+            "timeout_s": 540,
+            "cell_cap_rmb": 5.0,
+            "max_output_tokens_cap": 6144,
+            "disable_thinking": True,
+        },
+        "proxy": {
+            "model": "deepseek-v4.1-flash",
+            "max_requests_cap": 64,
+            "cell_cap_rmb": 5.0,
+            "max_output_tokens_cap": 6144,
+            "disable_thinking": True,
+            "forwarded_requests": 10,
+            "refused_requests": 0,
+            "cell_rmb": 0.12,
+            "inflight_reserved_rmb_at_summary": 0.0,
+        },
+    }
+    kw_res = dict(
+        expected_cell_id="S_CLEAN__deepseek-v4.1-flash__v50_full",
+        expected_snapshot_id="S_CLEAN",
+        expected_model="deepseek-v4.1-flash",
+        expected_arm="v50_full",
+        expected_arm_meta=arm_meta,
+        expected_max_requests=64,
+        expected_timeout_s=540,
+        expected_cell_cap_rmb=5.0,
+        expected_manifest_sha={"a.c": "a" * 64},
+        confirmatory=True,
+    )
+    bench_v50.validate_resumed_cell_record(good_prev, **kw_res)
+
+    tampered_cases = [
+        {k: v for k, v in good_prev.items() if k != "effective_envelope"},
+        {**good_prev, "is_canonical_envelope": False},
+        {**good_prev, "effective_envelope": {**good_prev["effective_envelope"], "max_output_tokens_cap": 12}},
+        {**good_prev, "effective_envelope": {**good_prev["effective_envelope"], "disable_thinking": False}},
+        {**good_prev, "effective_envelope": {**good_prev["effective_envelope"], "max_requests": 32}},
+        {**good_prev, "proxy": {**good_prev["proxy"], "cell_cap_rmb": 1.0}},
+    ]
+    for bad_rec in tampered_cases:
+        with pytest.raises(RuntimeError):
+            bench_v50.validate_resumed_cell_record(bad_rec, **kw_res)
+
+    # Retry rehearsal in the SAME `cell_dir` for BOTH `v42_full` and `v50_full` (NO `RequestBudget` `FileExistsError`!)
+    sb = tmp_path / "retry_sb"
+    sb.mkdir()
+    (sb / "mod.c").write_text("int ok_fn(int v) { return v + 1; }\n", encoding="utf-8")
+    spec_r = {
+        "sandbox_name": "retry_synth",
+        "track": "Track C",
+        "track_code": "C",
+        "language": "c",
+        "source_kernel": "synth",
+        "domain_note": "retry rehearsal",
+        "manifest": ["mod.c"],
+    }
+
+    class RetryMockHandler(BaseHTTPRequestHandler):
+        def log_message(self, *args: Any) -> None:
+            pass
+
+        def do_POST(self) -> None:
+            raw_len = int(self.headers.get("Content-Length") or 0)
+            _ = self.rfile.read(raw_len)
+            resp = json.dumps({
+                "id": "mock-retry",
+                "object": "chat.completion",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": json.dumps({"candidates": []})}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 80, "completion_tokens": 10, "total_tokens": 90},
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+
+    srv_r = ThreadingHTTPServer(("127.0.0.1", 0), RetryMockHandler)
+    threading.Thread(target=srv_r.serve_forever, daemon=True).start()
+    mock_r_url = f"http://127.0.0.1:{srv_r.server_port}"
+    try:
+        r_ledger = bench_v50.GlobalRmbLedger(tmp_path / "retry_ledger.json", global_cap_rmb=10.0, phase_name="retry_test")
+        for retry_arm in ("v42_full", "v50_full"):
+            cdir_retry = tmp_path / f"same_cell_{retry_arm}"
+            r1 = bench_v50.run_arm_internal_pipeline(
+                snapshot_id="SYNTH_R",
+                spec=spec_r,
+                model="deepseek-v4.1-flash",
+                arm=retry_arm,
+                sandbox=sb,
+                cell_dir=cdir_retry,
+                api_key="dummy-key",
+                global_ledger=r_ledger,
+                cell_cap_rmb=5.0,
+                max_requests=64,
+                timeout_s=120,
+                openai_upstream=mock_r_url,
+                anthropic_upstream=mock_r_url,
+            )
+            assert r1["returncode"] == 0 and r1["status"] == "completed" and r1["prior_attempts_archived"] == 0
+            assert (cdir_retry / "stage1" / "budget.jsonl").exists()
+            # Second execution in the EXACT same `cell_dir` MUST archive Attempt 1 and succeed with ZERO `FileExistsError`!
+            r2 = bench_v50.run_arm_internal_pipeline(
+                snapshot_id="SYNTH_R",
+                spec=spec_r,
+                model="deepseek-v4.1-flash",
+                arm=retry_arm,
+                sandbox=sb,
+                cell_dir=cdir_retry,
+                api_key="dummy-key",
+                global_ledger=r_ledger,
+                cell_cap_rmb=5.0,
+                max_requests=64,
+                timeout_s=120,
+                openai_upstream=mock_r_url,
+                anthropic_upstream=mock_r_url,
+            )
+            assert r2["returncode"] == 0 and r2["status"] == "completed" and r2["prior_attempts_archived"] == 1
+            archived_dirs = list((cdir_retry / "prior_attempts").iterdir())
+            assert len(archived_dirs) == 1
+            assert (archived_dirs[0] / "stage1" / "budget.jsonl").exists()
+    finally:
+        srv_r.shutdown()
+        srv_r.server_close()
+
+    # 3. G3-06: Authoritative Dev-20 control roles match sealed historical Track B & Track C ground truth 100%!
+    dev20_reg = bench_v50.load_tier_registry(out_root, "dev20")
+    dev20_clean_ids = {sid for sid, sp in dev20_reg["specs"].items() if bench_v50._is_clean_control_snapshot(sid, sp)}
+    assert dev20_clean_ids == {"C1_c_alpha", "C2_rust_beta", "B0_beta", "B1_alpha", "B2_beta", "B3_alpha", "B4_beta"}
+
+    # 4. G3-06: Extra unscheduled observed cells (different model OR different snapshot) MUST NOT expand primary ITT denominator!
+    cells_dir = out_root / "cells"
+    for cid_w, sid_w, mod_w in (
+        ("S_CLEAN__deepseek-v4.1-flash__v50_full", "S_CLEAN", "deepseek-v4.1-flash"),
+        ("S_SEED__deepseek-v4.1-flash__v50_full", "S_SEED", "deepseek-v4.1-flash"),
+        ("S_CLEAN__qwen3.8-max__v50_full", "S_CLEAN", "qwen3.8-max"),
+    ):
+        cd = cells_dir / cid_w
+        cd.mkdir(parents=True, exist_ok=True)
+        (cd / "cell_result.json").write_text(
+            json.dumps({
+                "cell_id": cid_w,
+                "snapshot_id": sid_w,
+                "model": mod_w,
+                "arm": "v50_full",
+                "status": "completed",
+                "execution_wall_time_s": 5.0,
+                "findings": [],
+                "proxy": {"cell_rmb": 0.05, "forwarded_requests": 5},
+            }),
+            encoding="utf-8",
+        )
+    bench_v50.build_blind_packet_v50(out_root, tier="fresh_holdout_v5", phase_tag="phase3_confirmatory", verify_git_head=False)
+    vp = out_root / "blind_audit" / "phase3_confirmatory" / "verdicts.json"
+    vp.write_text(json.dumps({"verdicts": []}), encoding="utf-8")
+
+    # 4a. Prespecified 1-snapshot schedule (scheduled_models omitted -> uses prespecified `deepseek-v4.1-flash`, NOT observed `qwen3.8-max`!)
+    sc1 = bench_v50.seal_and_unblind_verdicts_v50(
+        out_root,
+        tier="fresh_holdout_v5",
+        phase_tag="phase3_confirmatory",
+        verdicts_path=vp,
+        scheduled_models=None,
+        requested_arms=["v50_full"],
+        requested_snapshots=["S_CLEAN"],
+        verify_git_head=False,
+    )
+    assert sc1["prespecified_schedule_cells"] == 1
+    assert set(sc1["arm_model_aggregates"].keys()) == {"v50_full__deepseek-v4.1-flash"}
+    assert sc1["arm_model_aggregates"]["v50_full__deepseek-v4.1-flash"]["scheduled_cells_total"] == 1
+    assert sc1["arm_model_aggregates"]["v50_full__deepseek-v4.1-flash"]["clean_zero_fp_completed_cells"] == 1
+    assert sc1["unscheduled_observations_count"] == 2
+    assert set(sc1["unscheduled_per_cell"].keys()) == {
+        "S_SEED__deepseek-v4.1-flash__v50_full",
+        "S_CLEAN__qwen3.8-max__v50_full",
+    }
+
+    # 4b. Prespecified 2-snapshot schedule still excludes unscheduled `qwen3.8-max`!
+    sc2 = bench_v50.seal_and_unblind_verdicts_v50(
+        out_root,
+        tier="fresh_holdout_v5",
+        phase_tag="phase3_confirmatory",
+        verdicts_path=vp,
+        scheduled_models=["deepseek-v4.1-flash"],
+        requested_arms=["v50_full"],
+        verify_git_head=False,
+    )
+    assert sc2["prespecified_schedule_cells"] == 2
+    assert set(sc2["arm_model_aggregates"].keys()) == {"v50_full__deepseek-v4.1-flash"}
+    assert sc2["arm_model_aggregates"]["v50_full__deepseek-v4.1-flash"]["scheduled_cells_total"] == 2
+    assert sc2["unscheduled_observations_count"] == 1
+    assert set(sc2["unscheduled_per_cell"].keys()) == {"S_CLEAN__qwen3.8-max__v50_full"}

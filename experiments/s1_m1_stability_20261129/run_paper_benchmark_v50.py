@@ -293,6 +293,56 @@ def _rmb_cost_for_tokens(model: str, uncached_in: int, cached_in: int, out_token
 # ---------------------------------------------------------------------------
 
 
+def _strict_nonneg_int(val: Any) -> int | None:
+    if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+        return None
+    return int(val)
+
+
+def _strict_optional_nonneg_int(mapping: dict[str, Any], key: str) -> int | None:
+    """Validate an optional non-negative int field without coercing malformed booleans/strings via `or 0` (G3-02)."""
+    if key not in mapping or mapping[key] is None:
+        return 0
+    return _strict_nonneg_int(mapping[key])
+
+
+def _validate_positive_finite_rmb(val: Any, name: str) -> float:
+    """Reject booleans, non-numeric values, NaN/Inf, and non-positive RMB caps (G3-05)."""
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise ValueError(f"{name} must be a positive finite number, got {val!r}")
+    fval = float(val)
+    if not math.isfinite(fval) or fval <= 0.0:
+        raise ValueError(f"{name} must be a positive finite number, got {val!r}")
+    return fval
+
+
+def _validate_positive_int(val: Any, name: str) -> int:
+    if isinstance(val, bool) or not isinstance(val, int) or val < 1:
+        raise ValueError(f"{name} must be a positive integer >= 1, got {val!r}")
+    return int(val)
+
+
+def _finite_floats_match(a: Any, b: Any, tol: float = 1e-6) -> bool:
+    if isinstance(a, bool) or isinstance(b, bool):
+        return False
+    if not isinstance(a, (int, float)) or not isinstance(b, (int, float)):
+        return False
+    fa, fb = float(a), float(b)
+    if not (math.isfinite(fa) and math.isfinite(fb)):
+        return False
+    return abs(fa - fb) <= tol
+
+
+def _strict_finite_epoch_s(val: Any, *, field_name: str) -> float:
+    """Require a finite numeric UNIX timestamp within valid temporal bounds (rejecting NaN/Inf/str/bool, G3-04)."""
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise RuntimeError(f"Invalid or missing numeric timestamp `{field_name}`: {val!r}")
+    fval = float(val)
+    if not math.isfinite(fval) or not (1_700_000_000.0 < fval < 4_102_444_800.0):
+        raise RuntimeError(f"Non-finite or out-of-range timestamp `{field_name}`: {val!r}")
+    return fval
+
+
 class GlobalRmbLedger:
     """Thread-safe persistent global and per-phase RMB spend & reservation tracker (single-process only)."""
 
@@ -306,9 +356,13 @@ class GlobalRmbLedger:
         billing_channel: str = "bailian_token_plan",
     ) -> None:
         self.path = path
-        self.global_cap_rmb = float(global_cap_rmb)
+        self.global_cap_rmb = _validate_positive_finite_rmb(global_cap_rmb, "global_cap_rmb")
         self.phase_name = str(phase_name)
-        self.phase_cap_rmb = float(phase_cap_rmb) if phase_cap_rmb is not None else None
+        self.phase_cap_rmb = (
+            _validate_positive_finite_rmb(phase_cap_rmb, "phase_cap_rmb")
+            if phase_cap_rmb is not None
+            else None
+        )
         self.billing_channel = str(billing_channel)
         self._lock = threading.Lock()
         self.inflight_reserved_rmb: float = 0.0
@@ -440,12 +494,6 @@ class GlobalRmbLedger:
             )
 
 
-def _strict_nonneg_int(val: Any) -> int | None:
-    if isinstance(val, bool) or not isinstance(val, int) or val < 0:
-        return None
-    return int(val)
-
-
 def _parse_openai_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[str, int] | None:
     """Strictly validate complete OpenAI usage (prompt + completion non-negative ints; terminal marker on SSE, G3-02)."""
     try:
@@ -457,6 +505,8 @@ def _parse_openai_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[str, 
             last_usage: dict[str, Any] | None = None
             for raw_ln in text.splitlines():
                 ln = raw_ln.strip()
+                if not ln or ln.startswith(":") or ln.startswith("event:"):
+                    continue
                 if not ln.startswith("data:"):
                     continue
                 payload_s = ln[5:].strip()
@@ -466,20 +516,22 @@ def _parse_openai_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[str, 
                 try:
                     chunk = json.loads(payload_s)
                 except ValueError:
-                    continue
-                if not isinstance(chunk, dict):
-                    continue
+                    return None
+                if not isinstance(chunk, dict) or chunk.get("error") is not None:
+                    return None
                 for ch in (chunk.get("choices") or []):
                     if isinstance(ch, dict) and ch.get("finish_reason") is not None:
                         saw_terminal = True
-                if isinstance(chunk.get("usage"), dict):
+                if "usage" in chunk and chunk["usage"] is not None:
+                    if not isinstance(chunk["usage"], dict):
+                        return None
                     last_usage = chunk["usage"]
             if not saw_terminal or last_usage is None:
                 return None
             u = last_usage
         else:
             obj = json.loads(text)
-            if not isinstance(obj, dict) or not isinstance(obj.get("usage"), dict):
+            if not isinstance(obj, dict) or obj.get("error") is not None or not isinstance(obj.get("usage"), dict):
                 return None
             u = obj["usage"]
 
@@ -487,12 +539,14 @@ def _parse_openai_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[str, 
         comp_tok = _strict_nonneg_int(u.get("completion_tokens"))
         if prompt_tok is None or comp_tok is None:
             return None
+        if "total_tokens" in u and u["total_tokens"] is not None:
+            if _strict_nonneg_int(u["total_tokens"]) is None:
+                return None
         details = u.get("prompt_tokens_details")
         if details is None:
             cached_tok = 0
         elif isinstance(details, dict):
-            raw_cached = details.get("cached_tokens", 0)
-            cached_tok_opt = _strict_nonneg_int(0 if raw_cached is None else raw_cached)
+            cached_tok_opt = _strict_optional_nonneg_int(details, "cached_tokens")
             if cached_tok_opt is None:
                 return None
             cached_tok = cached_tok_opt
@@ -510,7 +564,7 @@ def _parse_openai_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[str, 
 
 
 def _parse_anthropic_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[str, int] | None:
-    """Strictly validate complete Anthropic usage (start+delta+stop required on SSE, both in+out ints, G3-02)."""
+    """Strictly validate complete Anthropic usage (complete start+delta+stop SSE data records, strict ints, G3-02)."""
     try:
         text = resp_bytes.decode("utf-8", errors="replace").strip()
         if not text:
@@ -522,10 +576,22 @@ def _parse_anthropic_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[st
             in_tok: int | None = None
             cached_tok = 0
             out_tok: int | None = None
+            pending_event: str | None = None
             for raw_ln in text.splitlines():
                 ln = raw_ln.strip()
-                if ln == "event: message_stop":
-                    saw_stop = True
+                if not ln:
+                    # A blank line terminating an `event:` header with no `data:` payload indicates an incomplete frame!
+                    if pending_event is not None:
+                        return None
+                    continue
+                if ln.startswith(":"):
+                    continue
+                if ln.startswith("event:"):
+                    if pending_event is not None:
+                        return None
+                    pending_event = ln[6:].strip()
+                    if not pending_event or pending_event == "error":
+                        return None
                     continue
                 if not ln.startswith("data:"):
                     continue
@@ -533,11 +599,18 @@ def _parse_anthropic_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[st
                 try:
                     ev = json.loads(payload_s)
                 except ValueError:
-                    continue
+                    return None
                 if not isinstance(ev, dict):
-                    continue
-                ev_type = str(ev.get("type") or "")
+                    return None
+                ev_type = ev.get("type")
+                if not isinstance(ev_type, str) or not ev_type or ev_type == "error":
+                    return None
+                if pending_event is not None and pending_event != ev_type:
+                    return None
+                pending_event = None
                 if ev_type == "message_stop":
+                    if not (saw_start and saw_delta_out):
+                        return None
                     saw_stop = True
                 elif ev_type == "message_start":
                     msg = ev.get("message")
@@ -545,35 +618,45 @@ def _parse_anthropic_usage_strict_v5(resp_bytes: bytes, is_sse: bool) -> dict[st
                     if not isinstance(u, dict):
                         return None
                     base_in = _strict_nonneg_int(u.get("input_tokens"))
-                    cc_in = _strict_nonneg_int(u.get("cache_creation_input_tokens", 0) or 0)
-                    cr_in = _strict_nonneg_int(u.get("cache_read_input_tokens", 0) or 0)
-                    if base_in is None or cc_in is None or cr_in is None:
+                    cc_in = _strict_optional_nonneg_int(u, "cache_creation_input_tokens")
+                    cr_in = _strict_optional_nonneg_int(u, "cache_read_input_tokens")
+                    init_out = _strict_optional_nonneg_int(u, "output_tokens")
+                    if base_in is None or cc_in is None or cr_in is None or init_out is None:
                         return None
                     in_tok = base_in + cc_in
                     cached_tok = cr_in
                     saw_start = True
                 elif ev_type == "message_delta":
+                    if not saw_start:
+                        return None
                     u = ev.get("usage")
-                    if isinstance(u, dict):
-                        ot = _strict_nonneg_int(u.get("output_tokens"))
-                        if ot is None:
-                            return None
-                        out_tok = ot
-                        saw_delta_out = True
+                    if not isinstance(u, dict):
+                        return None
+                    ot = _strict_nonneg_int(u.get("output_tokens"))
+                    d_in = _strict_optional_nonneg_int(u, "input_tokens")
+                    d_cc = _strict_optional_nonneg_int(u, "cache_creation_input_tokens")
+                    d_cr = _strict_optional_nonneg_int(u, "cache_read_input_tokens")
+                    if ot is None or d_in is None or d_cc is None or d_cr is None:
+                        return None
+                    out_tok = ot
+                    saw_delta_out = True
+            # Reject dangling `event: message_stop` (or any event header) without its matching `data:` payload!
+            if pending_event is not None:
+                return None
             if not (saw_start and saw_delta_out and saw_stop and in_tok is not None and out_tok is not None):
                 return None
             return {"uncached_in": in_tok, "cached_in": cached_tok, "out": out_tok}
 
         obj = json.loads(text)
-        if not isinstance(obj, dict) or obj.get("type") == "error":
+        if not isinstance(obj, dict) or obj.get("type") == "error" or obj.get("error") is not None:
             return None
         u = obj.get("usage")
         if not isinstance(u, dict):
             return None
         base_in = _strict_nonneg_int(u.get("input_tokens"))
         out_tok = _strict_nonneg_int(u.get("output_tokens"))
-        cc_in = _strict_nonneg_int(u.get("cache_creation_input_tokens", 0) or 0)
-        cr_in = _strict_nonneg_int(u.get("cache_read_input_tokens", 0) or 0)
+        cc_in = _strict_optional_nonneg_int(u, "cache_creation_input_tokens")
+        cr_in = _strict_optional_nonneg_int(u, "cache_read_input_tokens")
         if base_in is None or out_tok is None or cc_in is None or cr_in is None:
             return None
         return {"uncached_in": base_in + cc_in, "cached_in": cr_in, "out": out_tok}
@@ -614,16 +697,20 @@ class BailianRmbMeteringProxy:
         self.cell_id = cell_id
         self.log_dir = log_dir
         self.global_ledger = global_ledger
-        self.cell_cap_rmb = float(cell_cap_rmb if cell_cap_rmb is not None else default_cell_cap_rmb_for_model(model))
-        self._max_requests = int(max_requests)
-        self.max_output_tokens_cap = int(max_output_tokens_cap)
-        self.timeout_s = int(timeout_s)
+        self.cell_cap_rmb = _validate_positive_finite_rmb(
+            cell_cap_rmb if cell_cap_rmb is not None else default_cell_cap_rmb_for_model(model),
+            "cell_cap_rmb",
+        )
+        self._max_requests = _validate_positive_int(max_requests, "max_requests")
+        self.max_output_tokens_cap = _validate_positive_int(max_output_tokens_cap, "max_output_tokens_cap")
+        self.timeout_s = _validate_positive_int(timeout_s, "timeout_s")
         self.disable_thinking = bool(disable_thinking)
         self.openai_upstream = eff_oai.rstrip("/")
         self.anthropic_upstream = eff_ant.rstrip("/")
 
         self.requests_log = log_dir / "proxy_requests.jsonl"
         self.responses_log = log_dir / "proxy_responses.jsonl"
+        self._drain_lock = threading.Lock()
         self._lock = threading.Lock()
         self._handler_cv = threading.Condition(self._lock)
         self._active_handlers = 0
@@ -647,6 +734,7 @@ class BailianRmbMeteringProxy:
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._closed = False
+        self._finalized = False
         self.base_url = ""
         self.openai_base_url = ""
 
@@ -681,6 +769,13 @@ class BailianRmbMeteringProxy:
                     pass
 
             def do_GET(self) -> None:
+                with proxy._lock:
+                    if proxy._closed:
+                        self._send_json(
+                            503,
+                            {"type": "error", "error": {"type": "local_proxy_closed", "code": "proxy_closed", "message": "local_metering_proxy_closed"}},
+                        )
+                        return
                 p = urllib.parse.urlsplit(self.path).path
                 if p.endswith("/models"):
                     self._send_json(200, {"object": "list", "data": [{"id": proxy.model, "object": "model"}]})
@@ -689,6 +784,19 @@ class BailianRmbMeteringProxy:
 
             def do_POST(self) -> None:
                 with proxy._lock:
+                    if proxy._closed:
+                        self._send_json(
+                            503,
+                            {
+                                "type": "error",
+                                "error": {
+                                    "type": "local_proxy_closed",
+                                    "code": "proxy_closed",
+                                    "message": "local_metering_proxy_closed",
+                                },
+                            },
+                        )
+                        return
                     proxy._active_handlers += 1
                 try:
                     self._handle_post_inner()
@@ -775,75 +883,94 @@ class BailianRmbMeteringProxy:
 
                 refusal_code: str | None = None
                 refusal_reason: str | None = None
-                # Fixed lock order: global_ledger._lock -> proxy._lock (atomic check + reservation, including Request #1!)
+                closed_rejected = False
+                seq = 0
+                # Fixed lock order: global_ledger._lock -> proxy._lock (atomic closed-gate + check + reservation, G3-03!)
                 with proxy.global_ledger._lock:
                     with proxy._lock:
-                        proxy._seq += 1
-                        seq = proxy._seq
-                        for tn in t_names:
-                            if tn not in proxy.observed_tool_names:
-                                proxy.observed_tool_names.append(tn)
+                        if proxy._closed:
+                            closed_rejected = True
+                        else:
+                            proxy._seq += 1
+                            seq = proxy._seq
+                            for tn in t_names:
+                                if tn not in proxy.observed_tool_names:
+                                    proxy.observed_tool_names.append(tn)
 
-                        if proxy.forwarded_requests >= proxy.max_requests:
-                            refusal_code = "capped_requests"
-                            refusal_reason = (
-                                f"local_request_budget_refused:local_proxy_budget_exceeded:"
-                                f"cell_max_requests_reached({proxy.forwarded_requests}/{proxy.max_requests})"
-                            )
-                        elif proxy.cell_spent_rmb + proxy.inflight_reserved_rmb + worst_case_rmb > proxy.cell_cap_rmb + 1e-9:
-                            refusal_code = "capped_rmb"
-                            refusal_reason = (
-                                f"local_request_budget_refused:local_proxy_budget_exceeded:"
-                                f"cell_rmb_cap_reached(spent={proxy.cell_spent_rmb:.6f},"
-                                f"inflight={proxy.inflight_reserved_rmb:.6f},"
-                                f"reserve={worst_case_rmb:.6f},cap={proxy.cell_cap_rmb:.2f})"
-                            )
-                        elif (
-                            proxy.global_ledger.phase_cap_rmb is not None
-                            and (
-                                proxy.global_ledger._phase_rmb_unlocked()
+                            if proxy.forwarded_requests >= proxy.max_requests:
+                                refusal_code = "capped_requests"
+                                refusal_reason = (
+                                    f"local_request_budget_refused:local_proxy_budget_exceeded:"
+                                    f"cell_max_requests_reached({proxy.forwarded_requests}/{proxy.max_requests})"
+                                )
+                            elif proxy.cell_spent_rmb + proxy.inflight_reserved_rmb + worst_case_rmb > proxy.cell_cap_rmb + 1e-9:
+                                refusal_code = "capped_rmb"
+                                refusal_reason = (
+                                    f"local_request_budget_refused:local_proxy_budget_exceeded:"
+                                    f"cell_rmb_cap_reached(spent={proxy.cell_spent_rmb:.6f},"
+                                    f"inflight={proxy.inflight_reserved_rmb:.6f},"
+                                    f"reserve={worst_case_rmb:.6f},cap={proxy.cell_cap_rmb:.2f})"
+                                )
+                            elif (
+                                proxy.global_ledger.phase_cap_rmb is not None
+                                and (
+                                    proxy.global_ledger._phase_rmb_unlocked()
+                                    + proxy.global_ledger.inflight_reserved_rmb
+                                    + worst_case_rmb
+                                    > proxy.global_ledger.phase_cap_rmb + 1e-9
+                                )
+                            ):
+                                refusal_code = "capped_rmb"
+                                refusal_reason = (
+                                    f"local_request_budget_refused:local_proxy_budget_exceeded:"
+                                    f"phase_rmb_cap_reached(phase={proxy.global_ledger.phase_name},"
+                                    f"spent={proxy.global_ledger._phase_rmb_unlocked():.6f},"
+                                    f"inflight={proxy.global_ledger.inflight_reserved_rmb:.6f},"
+                                    f"reserve={worst_case_rmb:.6f},cap={proxy.global_ledger.phase_cap_rmb:.2f})"
+                                )
+                            elif (
+                                proxy.global_ledger._total_rmb_unlocked()
                                 + proxy.global_ledger.inflight_reserved_rmb
                                 + worst_case_rmb
-                                > proxy.global_ledger.phase_cap_rmb + 1e-9
-                            )
-                        ):
-                            refusal_code = "capped_rmb"
-                            refusal_reason = (
-                                f"local_request_budget_refused:local_proxy_budget_exceeded:"
-                                f"phase_rmb_cap_reached(phase={proxy.global_ledger.phase_name},"
-                                f"spent={proxy.global_ledger._phase_rmb_unlocked():.6f},"
-                                f"inflight={proxy.global_ledger.inflight_reserved_rmb:.6f},"
-                                f"reserve={worst_case_rmb:.6f},cap={proxy.global_ledger.phase_cap_rmb:.2f})"
-                            )
-                        elif (
-                            proxy.global_ledger._total_rmb_unlocked()
-                            + proxy.global_ledger.inflight_reserved_rmb
-                            + worst_case_rmb
-                            > proxy.global_ledger.global_cap_rmb + 1e-9
-                        ):
-                            refusal_code = "capped_rmb"
-                            refusal_reason = (
-                                f"local_request_budget_refused:local_proxy_budget_exceeded:"
-                                f"global_rmb_cap_reached(global={proxy.global_ledger._total_rmb_unlocked():.6f},"
-                                f"inflight={proxy.global_ledger.inflight_reserved_rmb:.6f},"
-                                f"reserve={worst_case_rmb:.6f},cap={proxy.global_ledger.global_cap_rmb:.2f})"
-                            )
+                                > proxy.global_ledger.global_cap_rmb + 1e-9
+                            ):
+                                refusal_code = "capped_rmb"
+                                refusal_reason = (
+                                    f"local_request_budget_refused:local_proxy_budget_exceeded:"
+                                    f"global_rmb_cap_reached(global={proxy.global_ledger._total_rmb_unlocked():.6f},"
+                                    f"inflight={proxy.global_ledger.inflight_reserved_rmb:.6f},"
+                                    f"reserve={worst_case_rmb:.6f},cap={proxy.global_ledger.global_cap_rmb:.2f})"
+                                )
 
-                        if refusal_reason is not None and refusal_code is not None:
-                            proxy.refused_requests += 1
-                            proxy.refusal_reasons.append(refusal_reason)
-                            proxy.refusal_codes.append(refusal_code)
-                        else:
-                            proxy.forwarded_requests += 1
-                            proxy.inflight_reserved_rmb = round(proxy.inflight_reserved_rmb + worst_case_rmb, 6)
-                            proxy.global_ledger.inflight_reserved_rmb = round(
-                                proxy.global_ledger.inflight_reserved_rmb + worst_case_rmb, 6
-                            )
-                            proxy._inflight_map[seq] = {
-                                "worst_in": worst_case_in_tok,
-                                "max_out": eff_max_out,
-                                "worst_rmb": worst_case_rmb,
-                            }
+                            if refusal_reason is not None and refusal_code is not None:
+                                proxy.refused_requests += 1
+                                proxy.refusal_reasons.append(refusal_reason)
+                                proxy.refusal_codes.append(refusal_code)
+                            else:
+                                proxy.forwarded_requests += 1
+                                proxy.inflight_reserved_rmb = round(proxy.inflight_reserved_rmb + worst_case_rmb, 6)
+                                proxy.global_ledger.inflight_reserved_rmb = round(
+                                    proxy.global_ledger.inflight_reserved_rmb + worst_case_rmb, 6
+                                )
+                                proxy._inflight_map[seq] = {
+                                    "worst_in": worst_case_in_tok,
+                                    "max_out": eff_max_out,
+                                    "worst_rmb": worst_case_rmb,
+                                }
+
+                if closed_rejected:
+                    self._send_json(
+                        503,
+                        {
+                            "type": "error",
+                            "error": {
+                                "type": "local_proxy_closed",
+                                "code": "proxy_closed",
+                                "message": "local_metering_proxy_closed_before_admission",
+                            },
+                        },
+                    )
+                    return
 
                 _append_jsonl(
                     proxy.requests_log,
@@ -981,7 +1108,7 @@ class BailianRmbMeteringProxy:
                         matched_tools = []
 
                     try:
-                        if parsed_usage is not None:
+                        if 200 <= status < 300 and parsed_usage is not None:
                             settled_usage = parsed_usage
                             settled_rmb = _rmb_cost_for_tokens(
                                 proxy.model,
@@ -989,14 +1116,10 @@ class BailianRmbMeteringProxy:
                                 settled_usage["cached_in"],
                                 settled_usage["out"],
                             )
-                        elif status in (400, 401, 403, 404, 422):
-                            # Deterministic pre-execution client/auth/route rejection (HTTP 402 is NOT exempted, G3-02).
-                            settled_usage = {"uncached_in": 0, "cached_in": 0, "out": 0}
-                            settled_rmb = 0.0
                         else:
-                            # U7 / G3-02 Mandatory Conservative Accounting:
-                            # Any forwarded request lacking complete, valid provider usage (HTTP 200 partial/missing/malformed
-                            # usage, incomplete SSE stream, HTTP 402 without authoritative usage, 5xx/429, or timeout)
+                            # U7 / G3-02 Unconditional Conservative Accounting (ZERO undocumented exemptions!):
+                            # EVERY forwarded request lacking authoritative complete provider usage (including HTTP
+                            # 400/401/402/403/404/422/429/5xx, partial/malformed usage, incomplete SSE, or timeout)
                             # retains 100% of `worst_case_rmb`!
                             usage_unresolved_retained = True
                             settled_usage = {
@@ -1100,49 +1223,56 @@ class BailianRmbMeteringProxy:
         return self
 
     def close_and_drain(self, drain_timeout_s: float = 15.0) -> None:
-        if self._closed:
-            return
-        self._closed = True
-        if self._server is not None:
-            self._server.shutdown()
-            self._server.server_close()
-        if self._thread is not None:
-            self._thread.join(timeout=5.0)
-        deadline = time.monotonic() + max(0.05, float(drain_timeout_s))
-        with self._handler_cv:
-            while self._active_handlers > 0:
-                rem = deadline - time.monotonic()
-                if rem <= 0:
-                    break
-                self._handler_cv.wait(timeout=rem)
-        # G3-03: Conservatively force-settle any remaining undrained in-flight liabilities under fixed lock order
-        # (`global_ledger._lock -> proxy._lock`) so `summary()` NEVER observes unsettled reservations!
-        with self.global_ledger._lock:
-            with self._lock:
-                for seq_k in list(self._inflight_map.keys()):
-                    info = self._inflight_map.pop(seq_k)
-                    w_rmb = float(info["worst_rmb"])
-                    w_in = int(info["worst_in"])
-                    w_out = int(info["max_out"])
-                    self.inflight_reserved_rmb = max(0.0, round(self.inflight_reserved_rmb - w_rmb, 6))
-                    self.global_ledger.inflight_reserved_rmb = max(
-                        0.0, round(self.global_ledger.inflight_reserved_rmb - w_rmb, 6)
-                    )
-                    self.unresolved_usage_retained_count += 1
-                    self.force_settled_undrained_count += 1
-                    self.uncached_in_tokens += w_in
-                    self.out_tokens += w_out
-                    self.cell_spent_rmb = round(self.cell_spent_rmb + w_rmb, 6)
-                    self.global_ledger._record_spend_unlocked(
-                        self.cell_id,
-                        self.model,
-                        w_in,
-                        0,
-                        w_out,
-                        w_rmb,
-                        usage_unresolved=True,
-                        settlement_overrun_rmb=0.0,
-                    )
+        with self._drain_lock:
+            # G3-03: Atomically close admission under fixed lock order (`global_ledger._lock -> proxy._lock`)
+            # BEFORE server shutdown, drainage wait, and force-settlement so no paused pre-admission handler
+            # can ever create a reservation or forward upstream after the drainage boundary!
+            with self.global_ledger._lock:
+                with self._lock:
+                    if self._closed and self._finalized:
+                        return
+                    self._closed = True
+            if self._server is not None:
+                self._server.shutdown()
+                self._server.server_close()
+            if self._thread is not None:
+                self._thread.join(timeout=5.0)
+            deadline = time.monotonic() + max(0.05, float(drain_timeout_s))
+            with self._handler_cv:
+                while self._active_handlers > 0:
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        break
+                    self._handler_cv.wait(timeout=rem)
+            # Conservatively force-settle any remaining undrained in-flight liabilities under fixed lock order
+            # (`global_ledger._lock -> proxy._lock`) so `summary()` NEVER observes unsettled reservations!
+            with self.global_ledger._lock:
+                with self._lock:
+                    for seq_k in list(self._inflight_map.keys()):
+                        info = self._inflight_map.pop(seq_k)
+                        w_rmb = float(info["worst_rmb"])
+                        w_in = int(info["worst_in"])
+                        w_out = int(info["max_out"])
+                        self.inflight_reserved_rmb = max(0.0, round(self.inflight_reserved_rmb - w_rmb, 6))
+                        self.global_ledger.inflight_reserved_rmb = max(
+                            0.0, round(self.global_ledger.inflight_reserved_rmb - w_rmb, 6)
+                        )
+                        self.unresolved_usage_retained_count += 1
+                        self.force_settled_undrained_count += 1
+                        self.uncached_in_tokens += w_in
+                        self.out_tokens += w_out
+                        self.cell_spent_rmb = round(self.cell_spent_rmb + w_rmb, 6)
+                        self.global_ledger._record_spend_unlocked(
+                            self.cell_id,
+                            self.model,
+                            w_in,
+                            0,
+                            w_out,
+                            w_rmb,
+                            usage_unresolved=True,
+                            settlement_overrun_rmb=0.0,
+                        )
+                    self._finalized = True
 
     def __exit__(self, *args: Any) -> None:
         self.close_and_drain()
@@ -1159,6 +1289,7 @@ class BailianRmbMeteringProxy:
                     "max_requests_cap": self.max_requests,
                     "cell_cap_rmb": self.cell_cap_rmb,
                     "max_output_tokens_cap": self.max_output_tokens_cap,
+                    "disable_thinking": self.disable_thinking,
                     "forwarded_requests": self.forwarded_requests,
                     "refused_requests": self.refused_requests,
                     "refusal_codes": list(self.refusal_codes),
@@ -1333,19 +1464,22 @@ def get_arm_config(
 
     is_canonical = True
     if arm in ALL_DYNAMIC_ARMS:
+        val_max_req = _validate_positive_int(max_requests, "max_requests")
+        val_timeout = _validate_positive_int(timeout_s, "timeout_s")
+        val_cap = _validate_positive_finite_rmb(cell_cap_rmb, "cell_cap_rmb") if cell_cap_rmb is not None else None
         expected_cap = default_cell_cap_rmb_for_model(model) if model is not None else None
         has_cap_override = (
-            cell_cap_rmb is not None
+            val_cap is not None
             and expected_cap is not None
-            and abs(float(cell_cap_rmb) - float(expected_cap)) > 1e-6
+            and not _finite_floats_match(val_cap, expected_cap)
         )
-        if int(max_requests) != UNIFORM_MAX_REQUESTS or int(timeout_s) != UNIFORM_CELL_WALL_TIMEOUT_S or has_cap_override:
+        if val_max_req != UNIFORM_MAX_REQUESTS or val_timeout != UNIFORM_CELL_WALL_TIMEOUT_S or has_cap_override:
             is_canonical = False
             cfg["is_canonical_envelope"] = False
             cfg["effective_budget_override"] = {
-                "max_requests": int(max_requests),
-                "cell_wall_timeout_s": int(timeout_s),
-                "cell_cap_rmb": float(cell_cap_rmb) if cell_cap_rmb is not None else expected_cap,
+                "max_requests": val_max_req,
+                "cell_wall_timeout_s": val_timeout,
+                "cell_cap_rmb": val_cap if val_cap is not None else expected_cap,
             }
 
     sha = _canonical_json_sha256(cfg)
@@ -1537,19 +1671,150 @@ def _verify_frozen_git_revision(expected_commit_sha: str) -> None:
         )
 
 
+_DEV20_CONTROL_ROLES_CACHE: dict[str, dict[str, Any]] | None = None
+
+
+def _load_authoritative_dev20_control_roles() -> dict[str, dict[str, Any]]:
+    """Derive Dev-20 control eligibility strictly from authoritative sealed pair/seed records (G3-06)."""
+    global _DEV20_CONTROL_ROLES_CACHE
+    if _DEV20_CONTROL_ROLES_CACHE is not None:
+        return {sid: dict(info) for sid, info in _DEV20_CONTROL_ROLES_CACHE.items()}
+
+    legacy_v42 = _get_legacy_v42()
+    roles: dict[str, dict[str, Any]] = {}
+
+    # 1. Track B authoritative pre-fix / post-fix assignments from sealed historical pair metadata
+    for pair in legacy_v42.TRACK_B_PAIRS_META:
+        pid = str(pair["pair_id"])
+        pre_sid = str(pair["prefix_snapshot_id"])
+        post_sid = str(pair["postfix_snapshot_id"])
+        roles[pre_sid] = {"is_clean_control": False, "pair_role": "pre_fix", "pair_id": pid}
+        roles[post_sid] = {"is_clean_control": True, "pair_role": "post_fix", "pair_id": pid}
+
+    # 2. Track C authoritative seeded vs clean-control assignments from sealed seed metadata
+    seeded_c_sids = {str(s["snapshot_id"]) for s in legacy_v42.TRACK_C_SEEDS_META}
+    for sid, sp in legacy_v42.SNAPSHOT_SPECS.items():
+        tc = str(sp.get("track_code") or "")
+        if tc == "C":
+            if sid in seeded_c_sids:
+                roles[sid] = {"is_clean_control": False, "pair_role": "seeded"}
+            else:
+                if legacy_v42.SNAPSHOT_PATCHES.get(sid):
+                    raise RuntimeError(f"Contradictory Dev-20 Track C snapshot {sid}: patches present without seeds")
+                roles[sid] = {"is_clean_control": True, "pair_role": "clean_control"}
+        elif tc == "A":
+            roles[sid] = {"is_clean_control": False, "pair_role": "open_ended"}
+
+    # 3. Cross-verify against sealed historical JSON manifests on disk whenever available
+    tb_sealed = HISTORICAL_DEV20_ROOT / "sealed_manifests" / "track_b_gt_manifest.json"
+    if tb_sealed.exists():
+        tb_doc = json.loads(tb_sealed.read_text(encoding="utf-8"))
+        for pid, pinfo in (tb_doc.get("pairs") or {}).items():
+            pre_sid = str(pinfo["prefix_snapshot_id"])
+            post_sid = str(pinfo["postfix_snapshot_id"])
+            if roles.get(pre_sid, {}).get("is_clean_control") is not False:
+                raise RuntimeError(f"Sealed track_b_gt_manifest mismatch for pre-fix {pre_sid} ({pid})")
+            if roles.get(post_sid, {}).get("is_clean_control") is not True:
+                raise RuntimeError(f"Sealed track_b_gt_manifest mismatch for post-fix {post_sid} ({pid})")
+
+    tc_sealed = HISTORICAL_DEV20_ROOT / "sealed_manifests" / "track_c_seed_manifest.json"
+    if tc_sealed.exists():
+        tc_doc = json.loads(tc_sealed.read_text(encoding="utf-8"))
+        for sid, sinfo in (tc_doc.get("snapshot_roles") or {}).items():
+            r_str = str(sinfo.get("role") or "").strip().lower()
+            expected_clean = r_str in {"clean", "clean_control"}
+            if roles.get(sid, {}).get("is_clean_control") is not expected_clean:
+                raise RuntimeError(f"Sealed track_c_seed_manifest mismatch for {sid}: role={r_str!r}")
+
+    if set(roles.keys()) != set(legacy_v42.SNAPSHOT_SPECS.keys()):
+        missing = sorted(set(legacy_v42.SNAPSHOT_SPECS.keys()) - set(roles.keys()))
+        raise RuntimeError(f"Incomplete Dev-20 authoritative control roles: missing={missing}")
+
+    _DEV20_CONTROL_ROLES_CACHE = roles
+    return {sid: dict(info) for sid, info in roles.items()}
+
+
+def _resolve_control_role_from_spec(
+    snapshot_id: str,
+    spec: dict[str, Any],
+    *,
+    sealed_pair_roles: dict[str, tuple[bool, str]] | None = None,
+) -> tuple[bool, str]:
+    """Resolve authoritative `(is_clean_control, pair_role)` for a snapshot, forbidding undocumented fallbacks (G3-06)."""
+    tc = str(spec.get("track_code") or "").strip().upper()
+    role_raw = str(spec.get("pair_role") or spec.get("control_role") or "").strip().lower()
+    explicit_bool = spec.get("is_clean_control")
+    if explicit_bool is not None and not isinstance(explicit_bool, bool):
+        raise RuntimeError(f"Invalid non-boolean `is_clean_control` on snapshot {snapshot_id}: {explicit_bool!r}")
+
+    derived_from_role: bool | None = None
+    norm_role = ""
+    if role_raw in {"clean", "clean_control"}:
+        derived_from_role, norm_role = True, "clean_control"
+    elif role_raw in {"post_fix", "postfix"}:
+        derived_from_role, norm_role = True, "post_fix"
+    elif role_raw == "seeded":
+        derived_from_role, norm_role = False, "seeded"
+    elif role_raw in {"pre_fix", "prefix"}:
+        derived_from_role, norm_role = False, "pre_fix"
+    elif role_raw in {"open_ended", "natural"}:
+        derived_from_role, norm_role = False, "open_ended"
+    elif role_raw:
+        raise RuntimeError(f"Unrecognized control/pair_role on snapshot {snapshot_id}: {role_raw!r}")
+
+    if explicit_bool is not None and derived_from_role is not None and explicit_bool != derived_from_role:
+        raise RuntimeError(
+            f"Contradictory `is_clean_control`={explicit_bool} vs `pair_role`={role_raw!r} on snapshot {snapshot_id}"
+        )
+
+    sealed_val = sealed_pair_roles.get(snapshot_id) if sealed_pair_roles else None
+    if sealed_val is not None:
+        s_clean, s_role = sealed_val
+        if explicit_bool is not None and explicit_bool != s_clean:
+            raise RuntimeError(f"Sealed pair manifest contradicts `is_clean_control` on {snapshot_id}")
+        if derived_from_role is not None and derived_from_role != s_clean:
+            raise RuntimeError(f"Sealed pair manifest contradicts `pair_role` on {snapshot_id}")
+        return s_clean, (norm_role or s_role)
+
+    if tc == "A":
+        if explicit_bool is True or derived_from_role is True:
+            raise RuntimeError(f"Track A snapshot {snapshot_id} cannot be marked as clean control")
+        return False, (norm_role or "open_ended")
+
+    if explicit_bool is not None:
+        default_r = ("clean_control" if tc == "C" else "post_fix") if explicit_bool else ("seeded" if tc == "C" else "pre_fix")
+        return explicit_bool, (norm_role or default_r)
+    if derived_from_role is not None:
+        return derived_from_role, norm_role
+
+    raise RuntimeError(
+        f"Snapshot {snapshot_id} (track={tc or 'unknown'}) lacks authoritative `is_clean_control`/`pair_role` metadata!"
+    )
+
+
 def load_tier_registry(out_root: Path, tier: str, *, verify_git_head: bool = True) -> dict[str, Any]:
     """Load snapshot specs, patches, and duplicate-prune rules for `dev20` or `fresh_holdout_v5`."""
     if tier == "dev20":
         legacy_v42 = _get_legacy_v42()
+        dev20_roles = _load_authoritative_dev20_control_roles()
         pub_path = HISTORICAL_DEV20_ROOT / "sealed_manifests" / "public_snapshots_manifest.json"
         expected_hashes: dict[str, dict[str, str]] = {}
         if pub_path.exists():
             pub = json.loads(pub_path.read_text(encoding="utf-8"))
             for sid, info in (pub.get("snapshots") or {}).items():
                 expected_hashes[sid] = dict(info["manifest_sha256"])
+        enriched_specs: dict[str, dict[str, Any]] = {}
+        for sid, sp in legacy_v42.SNAPSHOT_SPECS.items():
+            sp_copy = dict(sp)
+            role_info = dev20_roles[sid]
+            sp_copy["is_clean_control"] = bool(role_info["is_clean_control"])
+            sp_copy["pair_role"] = str(role_info["pair_role"])
+            if "pair_id" in role_info and "pair_id" not in sp_copy:
+                sp_copy["pair_id"] = str(role_info["pair_id"])
+            enriched_specs[sid] = sp_copy
         return {
             "tier": "dev20",
-            "specs": dict(legacy_v42.SNAPSHOT_SPECS),
+            "specs": enriched_specs,
             "patches": {
                 sid: [list(h) for h in hunks] for sid, hunks in legacy_v42.SNAPSHOT_PATCHES.items()
             },
@@ -1589,11 +1854,7 @@ def load_tier_registry(out_root: Path, tier: str, *, verify_git_head: bool = Tru
         raw_freeze_epoch = freeze_doc.get("sealed_at_epoch_s")
         if raw_freeze_epoch is None:
             raw_freeze_epoch = freeze_doc.get("frozen_at_epoch")
-        if raw_freeze_epoch is None or float(raw_freeze_epoch) <= 1_700_000_000.0:
-            raise RuntimeError(
-                f"Invalid or missing freeze timestamp in {freeze_path}: {raw_freeze_epoch!r}"
-            )
-        freeze_epoch = float(raw_freeze_epoch)
+        freeze_epoch = _strict_finite_epoch_s(raw_freeze_epoch, field_name="v50_code_freeze_seal.sealed_at_epoch_s")
         if verify_git_head:
             _verify_frozen_git_revision(frozen_commit)
 
@@ -1605,7 +1866,8 @@ def load_tier_registry(out_root: Path, tier: str, *, verify_git_head: bool = Tru
         raw_master_epoch = master_doc.get("sealed_at_epoch_s")
         if raw_master_epoch is None:
             raw_master_epoch = master_doc.get("sealed_at_epoch")
-        if raw_master_epoch is None or float(raw_master_epoch) <= freeze_epoch:
+        master_epoch = _strict_finite_epoch_s(raw_master_epoch, field_name="fresh_holdout_v5_master_seal.sealed_at_epoch_s")
+        if not (master_epoch > freeze_epoch):
             raise RuntimeError(
                 "Temporal ordering violation: fresh_holdout_v5_master_seal.json timestamp must be strictly after v50_code_freeze_seal.json!"
             )
@@ -1631,24 +1893,86 @@ def load_tier_registry(out_root: Path, tier: str, *, verify_git_head: bool = Tru
 
         pub = json.loads(pub_path.read_text(encoding="utf-8"))
         pub_snaps = pub.get("snapshots") if isinstance(pub, dict) else None
-        if not isinstance(pub_snaps, dict):
-            raise RuntimeError("public_snapshots_manifest.json missing `snapshots` object!")
+        if not isinstance(pub_snaps, dict) or set(pub_snaps.keys()) != set(snaps_dict.keys()):
+            raise RuntimeError("public_snapshots_manifest.json `snapshots` keys do not exactly match fresh_holdout_v5_specs.json!")
+
+        # Cross-verify sealed Track B / Track C pair/role manifests when present in sealed_dir (G3-06)
+        sealed_pair_roles: dict[str, tuple[bool, str]] = {}
+        tb_v5 = sealed_dir / "track_b_v5_gt_manifest.json"
+        if tb_v5.exists():
+            tb_doc = json.loads(tb_v5.read_text(encoding="utf-8"))
+            pairs_obj = tb_doc.get("pairs") if isinstance(tb_doc, dict) else None
+            pairs_iter = pairs_obj.values() if isinstance(pairs_obj, dict) else (pairs_obj if isinstance(pairs_obj, list) else [])
+            for pinfo in pairs_iter:
+                if isinstance(pinfo, dict):
+                    pre_s = str(pinfo.get("prefix_snapshot_id") or "").strip()
+                    post_s = str(pinfo.get("postfix_snapshot_id") or "").strip()
+                    if pre_s:
+                        sealed_pair_roles[pre_s] = (False, "pre_fix")
+                    if post_s:
+                        sealed_pair_roles[post_s] = (True, "post_fix")
+        tc_v5 = sealed_dir / "track_c_v5_seed_manifest.json"
+        if tc_v5.exists():
+            tc_doc = json.loads(tc_v5.read_text(encoding="utf-8"))
+            sroles = tc_doc.get("snapshot_roles") if isinstance(tc_doc, dict) else None
+            if isinstance(sroles, dict):
+                for r_sid, r_info in sroles.items():
+                    r_val = str((r_info or {}).get("role") or "").strip().lower()
+                    if r_val in {"clean", "clean_control"}:
+                        sealed_pair_roles[str(r_sid)] = (True, "clean_control")
+                    elif r_val == "seeded":
+                        sealed_pair_roles[str(r_sid)] = (False, "seeded")
+
         expected_hashes: dict[str, dict[str, str]] = {}
+        validated_specs: dict[str, dict[str, Any]] = {}
         for sid, sp in snaps_dict.items():
+            if not isinstance(sp, dict):
+                raise RuntimeError(f"Malformed snapshot spec for {sid}: expected object")
+            for req_str_k in ("sandbox_name", "track", "track_code", "language", "source_kernel", "domain_note"):
+                v_s = sp.get(req_str_k)
+                if not isinstance(v_s, str) or not v_s.strip():
+                    raise RuntimeError(f"Snapshot {sid} missing mandatory non-empty string field `{req_str_k}`!")
+            if str(sp["track_code"]).strip().upper() not in ("A", "B", "C"):
+                raise RuntimeError(f"Snapshot {sid} has invalid track_code={sp['track_code']!r}")
+            if str(sp["language"]).strip().lower() not in ("c", "rust"):
+                raise RuntimeError(f"Snapshot {sid} has invalid language={sp['language']!r}")
+            raw_manifest = sp.get("manifest")
+            if not isinstance(raw_manifest, list) or len(raw_manifest) == 0:
+                raise RuntimeError(f"Snapshot {sid} has empty or missing mandatory `manifest` list!")
+            req_files_list: list[str] = []
+            for m_item in raw_manifest:
+                if not isinstance(m_item, str) or not m_item.strip() or m_item != m_item.strip():
+                    raise RuntimeError(f"Snapshot {sid} contains invalid manifest path entry: {m_item!r}")
+                mp = Path(m_item)
+                if mp.is_absolute() or ".." in mp.parts:
+                    raise RuntimeError(f"Snapshot {sid} contains illegal non-relative manifest path: {m_item!r}")
+                req_files_list.append(m_item)
+            if len(set(req_files_list)) != len(req_files_list):
+                raise RuntimeError(f"Snapshot {sid} contains duplicate entries in `manifest`!")
+
             pinfo = pub_snaps.get(sid)
-            if not isinstance(pinfo, dict) or not isinstance(pinfo.get("manifest_sha256"), dict):
-                raise RuntimeError(f"Missing sealed per-snapshot manifest_sha256 for {sid} in public_snapshots_manifest.json!")
-            m_map = {str(k): str(v).lower() for k, v in pinfo["manifest_sha256"].items()}
-            req_files = set(sp.get("manifest") or [])
-            if set(m_map.keys()) != req_files or not all(re.fullmatch(r"[0-9a-f]{64}", h) for h in m_map.values()):
-                raise RuntimeError(f"Incomplete or invalid per-file SHA-256 digests for snapshot {sid}!")
+            if not isinstance(pinfo, dict) or not isinstance(pinfo.get("manifest_sha256"), dict) or not pinfo["manifest_sha256"]:
+                raise RuntimeError(f"Missing or empty sealed per-snapshot manifest_sha256 for {sid} in public_snapshots_manifest.json!")
+            m_map: dict[str, str] = {}
+            for k_f, v_h in pinfo["manifest_sha256"].items():
+                if not isinstance(k_f, str) or not isinstance(v_h, str) or not re.fullmatch(r"[0-9a-f]{64}", v_h.lower()):
+                    raise RuntimeError(f"Invalid per-file SHA-256 entry for snapshot {sid}: {k_f!r} -> {v_h!r}")
+                m_map[k_f] = v_h.lower()
+            if set(m_map.keys()) != set(req_files_list):
+                raise RuntimeError(f"Incomplete or mismatched per-file SHA-256 digests for snapshot {sid}!")
             expected_hashes[sid] = m_map
+
+            is_clean, norm_role = _resolve_control_role_from_spec(sid, sp, sealed_pair_roles=sealed_pair_roles)
+            sp_copy = dict(sp)
+            sp_copy["is_clean_control"] = is_clean
+            sp_copy["pair_role"] = norm_role
+            validated_specs[sid] = sp_copy
 
         return {
             "tier": "fresh_holdout_v5",
             "frozen_v50_commit_sha": frozen_commit,
             "v50_code_freeze_seal_sha256": freeze_sha,
-            "specs": dict(snaps_dict),
+            "specs": validated_specs,
             "patches": dict(raw_specs.get("patches") or {}),
             "prune_paths": dict(raw_specs.get("prune_paths") or {}),
             "auto_prune_duplicate_basenames": True,
@@ -1731,6 +2055,8 @@ def isolated_snapshot_sandbox(
 ) -> Iterator[tuple[Path, dict[str, str], dict[str, Any]]]:
     """Materialize one anonymous snapshot in `/tmp/`, strip duplicate mirrors, verify SHA-256 pre/post, and wipe."""
     spec = registry["specs"][snapshot_id]
+    if not isinstance(spec.get("manifest"), list) or len(spec["manifest"]) == 0:
+        raise RuntimeError(f"Refusing to materialize snapshot {snapshot_id} with empty manifest!")
     src_kernel = KERNELS_ROOT / spec["source_kernel"]
     if not src_kernel.exists():
         raise FileNotFoundError(f"Frozen source kernel missing: {src_kernel}")
@@ -2351,6 +2677,31 @@ def _execute_internal_pipeline_worker(job_path: Path) -> int:
 # ---------------------------------------------------------------------------
 
 
+def _archive_prior_cell_attempt_if_present(cell_dir: Path) -> int:
+    """Preserve any prior incomplete attempt inside `cell_dir/prior_attempts/` before retrying (G3-05).
+
+    Prevents `RequestBudget.create()` `O_CREAT | O_EXCL` `FileExistsError` on `stage1/budget.jsonl` &
+    `stage2/budget.jsonl` across BOTH `v42_full` and `v50_*` without deleting prior audit evidence!
+    """
+    attempts_root = cell_dir / "prior_attempts"
+    if cell_dir.exists():
+        existing_entries = [p for p in sorted(cell_dir.iterdir()) if p.name != "prior_attempts"]
+        if existing_entries:
+            attempts_root.mkdir(parents=True, exist_ok=True)
+            next_idx = 1
+            while True:
+                cand = attempts_root / f"attempt_{next_idx:03d}_{int(time.time() * 1000)}"
+                if not cand.exists():
+                    break
+                next_idx += 1
+            cand.mkdir(parents=True, exist_ok=False)
+            for entry in existing_entries:
+                shutil.move(str(entry), str(cand / entry.name))
+    if attempts_root.is_dir():
+        return sum(1 for p in attempts_root.iterdir() if p.is_dir())
+    return 0
+
+
 def run_arm_internal_pipeline(
     *,
     snapshot_id: str,
@@ -2379,6 +2730,7 @@ def run_arm_internal_pipeline(
         model=model,
     )
     cell_id = f"{snapshot_id}__{model}__{arm}"
+    prior_attempts_archived = _archive_prior_cell_attempt_if_present(cell_dir)
     cell_dir.mkdir(parents=True, exist_ok=True)
 
     if arm == "v42_full":
@@ -2490,6 +2842,7 @@ def run_arm_internal_pipeline(
             "disable_thinking": True,
         },
         "manifest_sha256": dict(manifest_sha256) if manifest_sha256 is not None else None,
+        "prior_attempts_archived": prior_attempts_archived,
         "resolved_oskernel_agent_file": wp.get("resolved_oskernel_agent_file", ""),
         "status": status,
         "returncode": rc,
@@ -2601,6 +2954,7 @@ def run_arm_opencode(
         model=model,
     )
     cell_id = f"{snapshot_id}__{model}__{arm_name}"
+    prior_attempts_archived = _archive_prior_cell_attempt_if_present(cell_dir)
     manifest = list(spec["manifest"])
     sys_prompt, user_prompt = _build_external_prompts_for_spec(spec, sandbox, with_mcp_nav=with_mcp_nav)
 
@@ -2759,6 +3113,7 @@ def run_arm_opencode(
             "disable_thinking": True,
         },
         "manifest_sha256": dict(manifest_sha256) if manifest_sha256 is not None else None,
+        "prior_attempts_archived": prior_attempts_archived,
         "status": status,
         "returncode": rc,
         "timed_out": timed_out,
@@ -2806,6 +3161,7 @@ def run_arm_claudecode(
         model=model,
     )
     cell_id = f"{snapshot_id}__{model}__{arm_name}"
+    prior_attempts_archived = _archive_prior_cell_attempt_if_present(cell_dir)
     manifest = list(spec["manifest"])
     sys_prompt, user_prompt = _build_external_prompts_for_spec(spec, sandbox, with_mcp_nav=False)
 
@@ -2923,6 +3279,7 @@ def run_arm_claudecode(
             "disable_thinking": True,
         },
         "manifest_sha256": dict(manifest_sha256) if manifest_sha256 is not None else None,
+        "prior_attempts_archived": prior_attempts_archived,
         "status": status,
         "returncode": rc,
         "timed_out": timed_out,
@@ -3261,19 +3618,8 @@ def build_blind_packet_v50(
     }
 
 
-_DEV20_CLEAN_CONTROL_AND_POSTFIX_IDS: frozenset[str] = frozenset({
-    "C1_c_alpha",
-    "C2_rust_beta",
-    "B0_alpha",
-    "B1_beta",
-    "B2_beta",
-    "B3_alpha",
-    "B4_alpha",
-})
-
-
 def _is_clean_control_snapshot(snapshot_id: str, spec: dict[str, Any]) -> bool:
-    """Return True strictly for eligible clean-control (Track C clean) or post-fix (Track B post-fix) snapshots (G3-06)."""
+    """Return True strictly for authoritative clean-control (Track C clean) or post-fix (Track B post-fix) snapshots (G3-06)."""
     if spec.get("is_clean_control") is True:
         return True
     if spec.get("is_clean_control") is False:
@@ -3283,7 +3629,34 @@ def _is_clean_control_snapshot(snapshot_id: str, spec: dict[str, Any]) -> bool:
         return True
     if role in {"seeded", "pre_fix", "prefix", "open_ended", "natural"}:
         return False
-    return snapshot_id in _DEV20_CLEAN_CONTROL_AND_POSTFIX_IDS
+    if str(spec.get("track_code") or "").strip().upper() == "A":
+        return False
+    # Authoritative derivation from sealed Dev-20 pair/seed records (NEVER hardcoded guesses!)
+    dev20_roles = _load_authoritative_dev20_control_roles()
+    if snapshot_id in dev20_roles:
+        return bool(dev20_roles[snapshot_id]["is_clean_control"])
+    raise ValueError(
+        f"Cannot determine clean-control eligibility for snapshot {snapshot_id!r}: "
+        "missing authoritative `is_clean_control`/`pair_role` or sealed pair record."
+    )
+
+
+def prespecified_models_for_phase(phase_tag: str) -> list[str]:
+    """Return the prespecified model list for a registered phase tag, strictly independent of observed files (G3-06)."""
+    if phase_tag in ("dev_calibration", "phase3_confirmatory", "phase4_dev20_longitudinal"):
+        return ["deepseek-v4.1-flash"]
+    if phase_tag == "phase4_core10":
+        return ["qwen3.8-max", "deepseek-v4-pro", "qwen3.8-flash"]
+    if phase_tag == "phase4_core10_qwen38_max":
+        return ["qwen3.8-max"]
+    if phase_tag == "phase4_core10_deepseek_v4_pro":
+        return ["deepseek-v4-pro"]
+    if phase_tag == "phase4_core10_qwen38_flash":
+        return ["qwen3.8-flash"]
+    raise ValueError(
+        f"Unrecognized phase_tag {phase_tag!r} without explicit `scheduled_models`; "
+        "refusing to infer prespecified ITT models from observed files."
+    )
 
 
 def build_prespecified_cell_schedule(
@@ -3295,17 +3668,32 @@ def build_prespecified_cell_schedule(
     requested_snapshots: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Construct the exact prespecified Intention-to-Treat schedule independent of observed result files (G3-06)."""
-    sids = list(requested_snapshots) if requested_snapshots else default_snapshots_for_phase(phase_tag, specs)
+    if not models:
+        raise ValueError("Prespecified `models` list must be non-empty.")
+    if requested_snapshots is not None:
+        unknown_sids = [sid for sid in requested_snapshots if sid not in specs]
+        if unknown_sids:
+            raise ValueError(f"Unknown requested_snapshots not in tier specs: {unknown_sids}")
+        sids = list(dict.fromkeys(requested_snapshots))
+    else:
+        sids = default_snapshots_for_phase(phase_tag, specs)
+    if requested_arms is not None:
+        unknown_arms = [a for a in requested_arms if a not in ALL_ARMS]
+        if unknown_arms:
+            raise ValueError(f"Unknown requested_arms: {unknown_arms}")
     schedule: list[dict[str, Any]] = []
-    for model in models:
+    seen_cids: set[str] = set()
+    for model in dict.fromkeys(models):
         for sid in sids:
-            if sid not in specs:
-                continue
             sp = specs[sid]
             arms = default_arms_for_snapshot(phase_tag, sp, requested_arms)
-            for arm in arms:
+            for arm in dict.fromkeys(arms):
+                cid = f"{sid}__{model}__{arm}"
+                if cid in seen_cids:
+                    continue
+                seen_cids.add(cid)
                 schedule.append({
-                    "cell_id": f"{sid}__{model}__{arm}",
+                    "cell_id": cid,
                     "snapshot_id": sid,
                     "track_code": sp["track_code"],
                     "model": model,
@@ -3383,27 +3771,8 @@ def seal_and_unblind_verdicts_v50(
     }
     _write_json(blind_dir / "adjudication_seal.json", seal)
 
-    # First read observed result files to discover models if `scheduled_models` wasn't passed explicitly.
-    observed_files: dict[str, dict[str, Any]] = {}
-    observed_models: list[str] = []
-    cells_dir = out_root / cells_subdir
-    if cells_dir.exists():
-        for res_path in sorted(cells_dir.glob("*/cell_result.json")):
-            d = json.loads(res_path.read_text(encoding="utf-8"))
-            sid = str(d["snapshot_id"])
-            if sid not in specs:
-                continue
-            cid = str(d["cell_id"])
-            observed_files[cid] = d
-            m_name = str(d["model"])
-            if m_name and m_name not in observed_models:
-                observed_models.append(m_name)
-    for meta in unblind_key.values():
-        m_name = str(meta.get("model") or "")
-        if m_name and m_name != "static" and m_name not in observed_models:
-            observed_models.append(m_name)
-
-    eff_models = list(scheduled_models) if scheduled_models else (observed_models or ["deepseek-v4.1-flash"])
+    # G3-06: Construct the primary ITT schedule STRICTLY independently of observed files or unblind_key!
+    eff_models = list(scheduled_models) if scheduled_models else prespecified_models_for_phase(phase_tag)
     schedule = build_prespecified_cell_schedule(
         phase_tag,
         specs,
@@ -3412,7 +3781,6 @@ def seal_and_unblind_verdicts_v50(
         requested_snapshots=requested_snapshots,
     )
 
-    # Pre-populate ALL prespecified scheduled cells independently of observed result files (true ITT denominator, G3-06)!
     per_cell: dict[str, dict[str, Any]] = {}
     for row_s in schedule:
         cid = row_s["cell_id"]
@@ -3435,21 +3803,23 @@ def seal_and_unblind_verdicts_v50(
             "matched_track_b_targets": set(),
             "items": [],
         }
+    scheduled_cell_ids = set(per_cell.keys())
+    unscheduled_extra_cells: dict[str, dict[str, Any]] = {}
 
-    for cid, d in sorted(observed_files.items()):
-        sid = str(d["snapshot_id"])
-        per_cell[cid] = {
+    def _make_unscheduled_rec(cid: str, sid: str, model: str, arm: str, *, track_code: str, status: str) -> dict[str, Any]:
+        is_clean = _is_clean_control_snapshot(sid, specs[sid]) if sid in specs else False
+        return {
             "cell_id": cid,
             "snapshot_id": sid,
-            "track_code": specs[sid]["track_code"],
-            "model": str(d["model"]),
-            "arm": str(d["arm"]),
-            "is_clean_control": _is_clean_control_snapshot(sid, specs[sid]),
+            "track_code": track_code,
+            "model": model,
+            "arm": arm,
+            "is_clean_control": is_clean,
             "observed_result_file": True,
-            "status": str(d.get("status") or "unknown"),
-            "execution_wall_time_s": float(d.get("execution_wall_time_s") or d.get("wall_time_s") or 0.0),
-            "cell_rmb": float((d.get("proxy") or {}).get("cell_rmb") or 0.0),
-            "forwarded_requests": int((d.get("proxy") or {}).get("forwarded_requests") or 0),
+            "status": status,
+            "execution_wall_time_s": 0.0,
+            "cell_rmb": 0.0,
+            "forwarded_requests": 0,
             "tp": 0,
             "fp": 0,
             "unique_tp_root_causes": set(),
@@ -3458,32 +3828,56 @@ def seal_and_unblind_verdicts_v50(
             "items": [],
         }
 
+    # Reconcile observed `cell_result.json` files: ONLY matching scheduled `cell_id`s enter `per_cell`;
+    # any unscheduled extra observations are tracked strictly separately in `unscheduled_extra_cells`!
+    cells_dir = out_root / cells_subdir
+    if cells_dir.exists():
+        for res_path in sorted(cells_dir.glob("*/cell_result.json")):
+            d = json.loads(res_path.read_text(encoding="utf-8"))
+            sid = str(d.get("snapshot_id") or "")
+            cid = str(d.get("cell_id") or "")
+            model_s = str(d.get("model") or "")
+            arm_s = str(d.get("arm") or "")
+            if cid in scheduled_cell_ids:
+                c_rec = per_cell[cid]
+                if sid != c_rec["snapshot_id"] or model_s != c_rec["model"] or arm_s != c_rec["arm"]:
+                    raise RuntimeError(
+                        f"Observed cell_result identity mismatch for {cid}: "
+                        f"got ({sid}, {model_s}, {arm_s}) != expected ({c_rec['snapshot_id']}, {c_rec['model']}, {c_rec['arm']})"
+                    )
+                c_rec["observed_result_file"] = True
+                c_rec["status"] = str(d.get("status") or "unknown")
+                c_rec["execution_wall_time_s"] = float(d.get("execution_wall_time_s") or d.get("wall_time_s") or 0.0)
+                c_rec["cell_rmb"] = float((d.get("proxy") or {}).get("cell_rmb") or 0.0)
+                c_rec["forwarded_requests"] = int((d.get("proxy") or {}).get("forwarded_requests") or 0)
+            else:
+                tc_s = str(specs[sid]["track_code"]) if sid in specs else str(d.get("track_code") or "")
+                u_rec = _make_unscheduled_rec(
+                    cid, sid, model_s, arm_s, track_code=tc_s, status=str(d.get("status") or "unknown")
+                )
+                u_rec["execution_wall_time_s"] = float(d.get("execution_wall_time_s") or d.get("wall_time_s") or 0.0)
+                u_rec["cell_rmb"] = float((d.get("proxy") or {}).get("cell_rmb") or 0.0)
+                u_rec["forwarded_requests"] = int((d.get("proxy") or {}).get("forwarded_requests") or 0)
+                unscheduled_extra_cells[cid] = u_rec
+
     for bid, meta in unblind_key.items():
         v = by_bid[bid]
-        cid = meta["cell_id"]
-        sid = meta["snapshot_id"]
-        c = per_cell.setdefault(
-            cid,
-            {
-                "cell_id": cid,
-                "snapshot_id": sid,
-                "track_code": meta["track_code"],
-                "model": meta["model"],
-                "arm": meta["arm"],
-                "is_clean_control": _is_clean_control_snapshot(sid, specs.get(sid, {})),
-                "observed_result_file": True,
-                "status": meta.get("cell_status", "completed"),
-                "execution_wall_time_s": 0.0,
-                "cell_rmb": 0.0,
-                "forwarded_requests": 0,
-                "tp": 0,
-                "fp": 0,
-                "unique_tp_root_causes": set(),
-                "matched_seed_ids": set(),
-                "matched_track_b_targets": set(),
-                "items": [],
-            },
-        )
+        cid = str(meta["cell_id"])
+        sid = str(meta["snapshot_id"])
+        if cid in scheduled_cell_ids:
+            c = per_cell[cid]
+        else:
+            c = unscheduled_extra_cells.setdefault(
+                cid,
+                _make_unscheduled_rec(
+                    cid,
+                    sid,
+                    str(meta["model"]),
+                    str(meta["arm"]),
+                    track_code=str(meta["track_code"]),
+                    status=str(meta.get("cell_status", "completed")),
+                ),
+            )
         verd = str(v["verdict"]).upper()
         rcid = str(v.get("root_cause_id") or "").strip()
         if verd == "TP":
@@ -3497,6 +3891,9 @@ def seal_and_unblind_verdicts_v50(
         else:
             c["fp"] += 1
         c["items"].append({"blind_id": bid, **v, "file": meta["file"], "start_line": meta["start_line"]})
+
+    # Invariant check: primary ITT `per_cell` keys MUST equal prespecified schedule exactly!
+    assert set(per_cell.keys()) == scheduled_cell_ids
 
     arm_model_agg: dict[str, dict[str, Any]] = {}
     for cid, c in sorted(per_cell.items()):
@@ -3558,16 +3955,20 @@ def seal_and_unblind_verdicts_v50(
             agg["total_execution_wall_time_s"] + c["execution_wall_time_s"], 3
         )
 
-    out_cells = {
-        cid: {
-            **{k: v for k, v in c.items() if not isinstance(v, set)},
-            "unique_tp_count": len(c["unique_tp_root_causes"]),
-            "unique_tp_root_causes": sorted(c["unique_tp_root_causes"]),
-            "matched_seed_ids": sorted(c["matched_seed_ids"]),
-            "matched_track_b_targets": sorted(c["matched_track_b_targets"]),
+    def _serialize_cell_map(cmap: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        return {
+            cid: {
+                **{k: v for k, v in c.items() if not isinstance(v, set)},
+                "unique_tp_count": len(c["unique_tp_root_causes"]),
+                "unique_tp_root_causes": sorted(c["unique_tp_root_causes"]),
+                "matched_seed_ids": sorted(c["matched_seed_ids"]),
+                "matched_track_b_targets": sorted(c["matched_track_b_targets"]),
+            }
+            for cid, c in sorted(cmap.items())
         }
-        for cid, c in sorted(per_cell.items())
-    }
+
+    out_cells = _serialize_cell_map(per_cell)
+    out_unscheduled = _serialize_cell_map(unscheduled_extra_cells)
     out_agg = {}
     for key, agg in sorted(arm_model_agg.items()):
         denom = agg["tp"] + agg["fp"]
@@ -3600,11 +4001,15 @@ def seal_and_unblind_verdicts_v50(
             "total_execution_wall_time_s": agg["total_execution_wall_time_s"],
         }
 
+    assert sum(a["scheduled_cells_total"] for a in out_agg.values()) == len(schedule)
+
     scored = {
         "seal": seal,
         "prespecified_schedule_cells": len(schedule),
         "arm_model_aggregates": out_agg,
         "per_cell": out_cells,
+        "unscheduled_observations_count": len(out_unscheduled),
+        "unscheduled_per_cell": out_unscheduled,
     }
     _write_json(blind_dir / "unblinded_scores.json", scored)
     return scored
@@ -3642,6 +4047,131 @@ def default_snapshots_for_phase(phase: str, specs: dict[str, Any]) -> list[str]:
         if len(core) == 10:
             return core
     return list(specs.keys())
+
+
+def validate_resumed_cell_record(
+    prev: dict[str, Any],
+    *,
+    expected_cell_id: str,
+    expected_snapshot_id: str,
+    expected_model: str,
+    expected_arm: str,
+    expected_arm_meta: dict[str, Any],
+    expected_max_requests: int,
+    expected_timeout_s: int,
+    expected_cell_cap_rmb: float,
+    expected_manifest_sha: dict[str, str] | None,
+    confirmatory: bool,
+) -> None:
+    """Strictly validate every mandatory provenance, effective_envelope, and proxy field on `--resume` (G3-05)."""
+    if not isinstance(prev, dict) or prev.get("status") != "completed":
+        raise RuntimeError(f"Resume validation failed for {expected_cell_id}: record is not a completed dict")
+    if (
+        prev.get("cell_id") != expected_cell_id
+        or prev.get("snapshot_id") != expected_snapshot_id
+        or prev.get("model") != expected_model
+        or prev.get("arm") != expected_arm
+    ):
+        raise RuntimeError(
+            f"Resume identity mismatch for {expected_cell_id}: "
+            f"got ({prev.get('cell_id')}, {prev.get('snapshot_id')}, {prev.get('model')}, {prev.get('arm')})"
+        )
+    if prev.get("arm_config_sha256") != expected_arm_meta["arm_config_sha256"]:
+        raise RuntimeError(
+            f"Resume provenance mismatch for {expected_cell_id}: arm_config_sha256 "
+            f"{prev.get('arm_config_sha256')} != {expected_arm_meta['arm_config_sha256']}"
+        )
+    if "is_canonical_envelope" not in prev or not isinstance(prev["is_canonical_envelope"], bool):
+        raise RuntimeError(
+            f"Resume provenance mismatch for {expected_cell_id}: missing or non-boolean `is_canonical_envelope`"
+        )
+    if prev["is_canonical_envelope"] != bool(expected_arm_meta["is_canonical_envelope"]):
+        raise RuntimeError(
+            f"Resume canonical-envelope mismatch for {expected_cell_id}: "
+            f"{prev['is_canonical_envelope']} != {expected_arm_meta['is_canonical_envelope']}"
+        )
+    if confirmatory and prev["is_canonical_envelope"] is not True:
+        raise RuntimeError(f"Confirmatory resume forbids non-canonical cell {expected_cell_id}")
+
+    prev_env = prev.get("effective_envelope")
+    if not isinstance(prev_env, dict):
+        raise RuntimeError(f"Resume envelope missing for {expected_cell_id}: `effective_envelope` must be an object")
+    if _strict_nonneg_int(prev_env.get("max_requests")) != int(expected_max_requests):
+        raise RuntimeError(
+            f"Resume effective_envelope.max_requests mismatch for {expected_cell_id}: "
+            f"{prev_env.get('max_requests')!r} != {expected_max_requests}"
+        )
+    if _strict_nonneg_int(prev_env.get("timeout_s")) != int(expected_timeout_s):
+        raise RuntimeError(
+            f"Resume effective_envelope.timeout_s mismatch for {expected_cell_id}: "
+            f"{prev_env.get('timeout_s')!r} != {expected_timeout_s}"
+        )
+    if not _finite_floats_match(prev_env.get("cell_cap_rmb"), expected_cell_cap_rmb):
+        raise RuntimeError(
+            f"Resume effective_envelope.cell_cap_rmb mismatch for {expected_cell_id}: "
+            f"{prev_env.get('cell_cap_rmb')!r} != {expected_cell_cap_rmb}"
+        )
+    if _strict_nonneg_int(prev_env.get("max_output_tokens_cap")) != UNIFORM_MAX_OUTPUT_TOKENS:
+        raise RuntimeError(
+            f"Resume effective_envelope.max_output_tokens_cap mismatch for {expected_cell_id}: "
+            f"{prev_env.get('max_output_tokens_cap')!r} != {UNIFORM_MAX_OUTPUT_TOKENS}"
+        )
+    if prev_env.get("disable_thinking") is not True:
+        raise RuntimeError(
+            f"Resume effective_envelope.disable_thinking mismatch for {expected_cell_id}: "
+            f"{prev_env.get('disable_thinking')!r} != True"
+        )
+
+    prev_proxy = prev.get("proxy")
+    if not isinstance(prev_proxy, dict):
+        raise RuntimeError(f"Resume proxy summary missing for {expected_cell_id}")
+    if prev_proxy.get("model") != expected_model:
+        raise RuntimeError(
+            f"Resume proxy.model mismatch for {expected_cell_id}: {prev_proxy.get('model')!r} != {expected_model!r}"
+        )
+    if _strict_nonneg_int(prev_proxy.get("max_requests_cap")) != int(expected_max_requests):
+        raise RuntimeError(
+            f"Resume proxy.max_requests_cap mismatch for {expected_cell_id}: "
+            f"{prev_proxy.get('max_requests_cap')!r} != {expected_max_requests}"
+        )
+    if not _finite_floats_match(prev_proxy.get("cell_cap_rmb"), expected_cell_cap_rmb):
+        raise RuntimeError(
+            f"Resume proxy.cell_cap_rmb mismatch for {expected_cell_id}: "
+            f"{prev_proxy.get('cell_cap_rmb')!r} != {expected_cell_cap_rmb}"
+        )
+    if _strict_nonneg_int(prev_proxy.get("max_output_tokens_cap")) != UNIFORM_MAX_OUTPUT_TOKENS:
+        raise RuntimeError(
+            f"Resume proxy.max_output_tokens_cap mismatch for {expected_cell_id}: "
+            f"{prev_proxy.get('max_output_tokens_cap')!r} != {UNIFORM_MAX_OUTPUT_TOKENS}"
+        )
+    if "disable_thinking" in prev_proxy and prev_proxy["disable_thinking"] is not True:
+        raise RuntimeError(
+            f"Resume proxy.disable_thinking mismatch for {expected_cell_id}: {prev_proxy['disable_thinking']!r}"
+        )
+    fwd_n = _strict_nonneg_int(prev_proxy.get("forwarded_requests"))
+    ref_n = _strict_nonneg_int(prev_proxy.get("refused_requests"))
+    if fwd_n is None or fwd_n > int(expected_max_requests) or ref_n != 0:
+        raise RuntimeError(
+            f"Resume proxy request counts invalid for completed cell {expected_cell_id}: fwd={fwd_n!r}, ref={ref_n!r}"
+        )
+    cell_rmb_val = prev_proxy.get("cell_rmb")
+    if (
+        isinstance(cell_rmb_val, bool)
+        or not isinstance(cell_rmb_val, (int, float))
+        or not math.isfinite(float(cell_rmb_val))
+        or float(cell_rmb_val) < 0.0
+    ):
+        raise RuntimeError(f"Resume proxy.cell_rmb invalid for {expected_cell_id}: {cell_rmb_val!r}")
+    inflight_val = prev_proxy.get("inflight_reserved_rmb_at_summary", 0.0)
+    if not _finite_floats_match(inflight_val, 0.0, tol=1e-9):
+        raise RuntimeError(
+            f"Resume proxy.inflight_reserved_rmb_at_summary non-zero for {expected_cell_id}: {inflight_val!r}"
+        )
+    if expected_manifest_sha is not None and prev.get("manifest_sha256") != expected_manifest_sha:
+        raise RuntimeError(
+            f"Resume manifest SHA-256 mismatch for {expected_cell_id}: "
+            f"{prev.get('manifest_sha256')} != {expected_manifest_sha}"
+        )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -3708,34 +4238,47 @@ def main(argv: list[str] | None = None) -> int:
         specs = registry["specs"]
 
         api_key, channel = _load_bailian_key_and_channel()
+        val_max_req = _validate_positive_int(args.max_requests, "--max-requests")
+        val_timeout = _validate_positive_int(args.timeout_s, "--timeout-s")
+        val_global_cap = _validate_positive_finite_rmb(args.global_cap_rmb, "--global-cap-rmb")
+        val_phase_cap = (
+            _validate_positive_finite_rmb(args.phase_cap_rmb, "--phase-cap-rmb")
+            if args.phase_cap_rmb is not None
+            else None
+        )
         default_cap = default_cell_cap_rmb_for_model(args.model)
-        eff_cell_cap = float(args.cell_cap_rmb) if args.cell_cap_rmb is not None else default_cap
-        if is_confirmatory_phase(args.phase):
+        eff_cell_cap = (
+            _validate_positive_finite_rmb(args.cell_cap_rmb, "--cell-cap-rmb")
+            if args.cell_cap_rmb is not None
+            else default_cap
+        )
+        confirmatory = is_confirmatory_phase(args.phase)
+        if confirmatory:
             # G3-05: Confirmatory phases strictly enforce the registered uniform envelope!
             if (
-                int(args.max_requests) != UNIFORM_MAX_REQUESTS
-                or int(args.timeout_s) != UNIFORM_CELL_WALL_TIMEOUT_S
-                or abs(eff_cell_cap - default_cap) > 1e-6
+                val_max_req != UNIFORM_MAX_REQUESTS
+                or val_timeout != UNIFORM_CELL_WALL_TIMEOUT_S
+                or not _finite_floats_match(eff_cell_cap, default_cap)
             ):
                 raise ValueError(
                     f"Confirmatory phase {args.phase!r} forbids budget overrides: "
-                    f"got max_requests={args.max_requests} (expected {UNIFORM_MAX_REQUESTS}), "
-                    f"timeout_s={args.timeout_s} (expected {UNIFORM_CELL_WALL_TIMEOUT_S}), "
+                    f"got max_requests={val_max_req} (expected {UNIFORM_MAX_REQUESTS}), "
+                    f"timeout_s={val_timeout} (expected {UNIFORM_CELL_WALL_TIMEOUT_S}), "
                     f"cell_cap_rmb={eff_cell_cap} (expected {default_cap})."
                 )
 
         ledger = GlobalRmbLedger(
             args.out_root / "global_rmb_ledger.json",
-            global_cap_rmb=args.global_cap_rmb,
+            global_cap_rmb=val_global_cap,
             phase_name=args.phase,
-            phase_cap_rmb=args.phase_cap_rmb,
+            phase_cap_rmb=val_phase_cap,
             billing_channel=channel,
         )
         sids = args.snapshots or default_snapshots_for_phase(args.phase, specs)
         cells_base = args.out_root / args.cells_subdir
         print(
             f"[RUN:{args.phase}|tier={args.tier}] snapshots={len(sids)} model={args.model} "
-            f"max_req={args.max_requests} cell_cap=¥{eff_cell_cap:.2f} "
+            f"max_req={val_max_req} cell_cap=¥{eff_cell_cap:.2f} "
             f"| start_global_rmb=¥{ledger.total_rmb():.4f} phase_rmb=¥{ledger.phase_rmb():.4f}",
             flush=True,
         )
@@ -3750,8 +4293,8 @@ def main(argv: list[str] | None = None) -> int:
                 res_file = cdir / "cell_result.json"
                 expected_arm_meta = get_arm_config(
                     arm,
-                    max_requests=args.max_requests,
-                    timeout_s=args.timeout_s,
+                    max_requests=val_max_req,
+                    timeout_s=val_timeout,
                     cell_cap_rmb=eff_cell_cap,
                     model=args.model,
                 )
@@ -3759,27 +4302,20 @@ def main(argv: list[str] | None = None) -> int:
                 if args.resume and res_file.exists():
                     prev = json.loads(res_file.read_text(encoding="utf-8"))
                     if prev.get("status") == "completed":
-                        # G3-05: Validate resumed cells against effective envelope & sealed provenance!
-                        prev_proxy = prev.get("proxy") or {}
-                        prev_env = prev.get("effective_envelope") or {}
-                        if prev.get("arm_config_sha256") != expected_arm_meta["arm_config_sha256"]:
-                            raise RuntimeError(
-                                f"Resume provenance mismatch for {cid}: arm_config_sha256 "
-                                f"{prev.get('arm_config_sha256')} != {expected_arm_meta['arm_config_sha256']}"
-                            )
-                        if (
-                            int(prev_proxy.get("max_requests_cap") or -1) != int(args.max_requests)
-                            or abs(float(prev_proxy.get("cell_cap_rmb") or -1.0) - eff_cell_cap) > 1e-6
-                            or int(prev_env.get("timeout_s", args.timeout_s)) != int(args.timeout_s)
-                        ):
-                            raise RuntimeError(
-                                f"Resume envelope mismatch for {cid}: prev_proxy={prev_proxy}, prev_env={prev_env}"
-                            )
-                        if expected_manifest_sha is not None and prev.get("manifest_sha256") != expected_manifest_sha:
-                            raise RuntimeError(
-                                f"Resume manifest SHA-256 mismatch for {cid}: "
-                                f"{prev.get('manifest_sha256')} != {expected_manifest_sha}"
-                            )
+                        validate_resumed_cell_record(
+                            prev,
+                            expected_cell_id=cid,
+                            expected_snapshot_id=sid,
+                            expected_model=args.model,
+                            expected_arm=arm,
+                            expected_arm_meta=expected_arm_meta,
+                            expected_max_requests=val_max_req,
+                            expected_timeout_s=val_timeout,
+                            expected_cell_cap_rmb=eff_cell_cap,
+                            expected_manifest_sha=expected_manifest_sha,
+                            confirmatory=confirmatory,
+                        )
+                        prev_proxy = prev["proxy"]
                         print(f"[SKIP] {cid} already completed & verified (rmb=¥{prev_proxy.get('cell_rmb', 0.0):.4f})", flush=True)
                         continue
                 if ledger.remaining_rmb() < 0.05:
