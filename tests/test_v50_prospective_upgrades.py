@@ -4194,14 +4194,23 @@ def test_codex_round8_pure_5880_cache_pairs_and_unquoted_unfenced_terminal_verdi
         "<blockquote>\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
         "<p>VERDICT: BLIND_VERDICTS_VERIFIED</p>\n",
         "Done.\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n\u00a0\n",
+        # Round-11 counterexamples: mixed-case rejections (plain, comment, PI, HTML) & multiple directives on one line!
+        "Verdict: REVISIONS_REQUIRED\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        "Verdict: __REVISIONS_REQUIRED__\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        "<strong>Verdict</strong>: REVISIONS_REQUIRED\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        "<!-- Verdict: REVISIONS_REQUIRED -->\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        "<?xml Verdict: REVISIONS_REQUIRED ?>\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        "VERDICT: BLIND_VERDICTS_VERIFIED | VERDICT: DENIED\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        "VERDICT: BLIND_VERDICTS_VERIFIED | Verdict: REVISIONS_REQUIRED\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        "VERDICT: BLIND_VERDICTS_VERIFIED | __REVISIONS_REQUIRED__\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
     ]
     for bad_txt in rejected_reviews:
         with pytest.raises(RuntimeError):
             bench_v50.verify_codex_blind_review_signoff(bad_txt, fake_p)
 
-    # Clean standalone unquoted unfenced blank-line-separated (or single-line / rich Markdown) terminal verdict MUST pass!
+    # Clean standalone unquoted unfenced blank-line-separated (or single-line / rich Markdown + item TP/FP) MUST pass!
     bench_v50.verify_codex_blind_review_signoff(
-        "Independent source verification complete.\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
+        "Independent source verification complete.\n\n- bf-0001 Verdict: TP\n- bf-0002 Verdict: FP\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n",
         fake_p,
     )
     bench_v50.verify_codex_blind_review_signoff(
@@ -4659,4 +4668,34 @@ def test_codex_round8_proxy_nested_cache_read_static_identities_not_started_and_
             bench_v50.seal_and_unblind_verdicts_v50(
                 d_act, tier="fresh_holdout_v5", phase_tag="phase4_core10", verdicts_path=vp_act, verify_git_head=False
             )
+        assert not seal_act.exists()
+
+    # 5e. Round-11 G3-06C-C end-to-end: mixed-case rejections & same-line multi-directives MUST publish ZERO score & ZERO seal!
+    (act_dir / "cell_result.json").write_text(json.dumps(dyn_ns_clean), encoding="utf-8")
+    (st_dir_act / "static_results_fresh_holdout_v5.json").write_text(json.dumps(clean_st_doc_r10), encoding="utf-8")
+    bench_v50.build_blind_packet_v50(
+        d_act, tier="fresh_holdout_v5", phase_tag="phase4_core10", include_static=True, verify_git_head=False
+    )
+    scores_act = bdir_act / "unblinded_scores.json"
+    if scores_act.exists():
+        scores_act.unlink()
+    if seal_act.exists():
+        seal_act.unlink()
+    for bad_nm, bad_body in (
+        ("mixed_case.txt", "Verdict: REVISIONS_REQUIRED\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n"),
+        ("comment_mixed.txt", "<!-- Verdict: REVISIONS_REQUIRED -->\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n"),
+        ("multi_line.txt", "VERDICT: BLIND_VERDICTS_VERIFIED | VERDICT: DENIED\n\nVERDICT: BLIND_VERDICTS_VERIFIED\n"),
+    ):
+        rp_bad = bdir_act / bad_nm
+        rp_bad.write_text(bad_body, encoding="utf-8")
+        with pytest.raises(RuntimeError, match="non-unanimous"):
+            bench_v50.seal_and_unblind_verdicts_v50(
+                d_act,
+                tier="fresh_holdout_v5",
+                phase_tag="phase4_core10",
+                verdicts_path=vp_act,
+                codex_review_path=rp_bad,
+                verify_git_head=False,
+            )
+        assert not scores_act.exists()
         assert not seal_act.exists()

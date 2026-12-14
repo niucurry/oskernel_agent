@@ -4617,44 +4617,62 @@ def verify_codex_blind_review_signoff(txt: str, review_path: Path) -> None:
     inspector.close()
 
     # 2. Verify unanimous affirmative verdict directives across BOTH MD4C-rendered plain text (resolves `__VERDICT__`,
-    #    `<strong>VERDICT</strong>`, `<span>VER</span><span>DICT</span>`, HTML entities, etc.) AND raw/comment/PI text!
+    #    `<strong>Verdict</strong>`, `<span>VER</span><span>DICT</span>`, HTML entities, etc.) AND raw/comment/PI text!
+    #    Match ONLY directive heads (case-insensitive) and slice each segment strictly up to the next directive head or EOL
+    #    so multiple directives on one line are validated independently, while preserving internal underscores in tokens.
     rendered_text = "".join(inspector.text_chunks)
     extra_text = "\n".join(inspector.extra_chunks)
-    verdict_seen = False
+    directive_head_re = re.compile(
+        r"(?i)(?<![A-Za-z0-9_])(?:[_*`\"'(\[{]|<[^>]+>)*(verdict)(?:[_*`\"')\]}]|<[^>]+>)*\s*:"
+    )
+    negation_re = re.compile(
+        r"(?i)(?<![A-Za-z0-9_])("
+        r"revisions_required|revision_required|revisions\s+required|revision\s+required|"
+        r"not_verified|not\s+verified|not_approved|not\s+approved|not\s+yet|not\s+ready|"
+        r"unverified|rejected|denied|refused|disapproved|invalid|fail|failed|blocked|pending|draft|revise|withheld"
+        r")(?![A-Za-z0-9_])"
+    )
+    uppercase_verdict_seen = False
     for corpus_name, corpus in (("rendered", rendered_text), ("raw", txt), ("extra", extra_text)):
-        for m_v in re.finditer(
-            r"(?<![A-Za-z0-9_])(?:[_*`\"'(\[{]|<[^>]+>)*VERDICT(?:[_*`\"')\]}]|<[^>]+>)*\s*:[ \t]*([^\r\n]*)",
-            corpus,
-        ):
-            verdict_seen = True
-            rhs_raw = m_v.group(1).strip()
-            rhs_clean = re.sub(r"<[^>]+>", " ", rhs_raw)
-            rhs_clean = re.sub(r"^[\s\*_`\"'\[\(\{<~\\]+", "", rhs_clean)
-            m_tok = re.match(r"([A-Za-z0-9_-]+)", rhs_clean)
+        matches = list(directive_head_re.finditer(corpus))
+        for idx_m, m_v in enumerate(matches):
+            label_raw = m_v.group(1)
+            seg_start = m_v.end()
+            eol_nl = corpus.find("\n", seg_start)
+            eol_cr = corpus.find("\r", seg_start)
+            cands = [len(corpus)]
+            if eol_nl != -1:
+                cands.append(eol_nl)
+            if eol_cr != -1:
+                cands.append(eol_cr)
+            if idx_m + 1 < len(matches):
+                cands.append(matches[idx_m + 1].start())
+            seg_end = min(cands)
+            seg_raw = corpus[seg_start:seg_end]
+
+            # Strip inline HTML tags and edge underscores ONLY — preserve internal underscores in tokens!
+            seg_no_html = re.sub(r"<[^>]+>", " ", seg_raw)
+            seg_norm = re.sub(r"(?<![A-Za-z0-9])_+|_+(?![A-Za-z0-9])", " ", seg_no_html)
+            seg_stripped = re.sub(r"^[\s\*_`\"'\[\(\{<~\\]+", "", seg_norm)
+            m_tok = re.match(r"([A-Za-z0-9]+(?:[_-][A-Za-z0-9]+)*)", seg_stripped)
             tok = m_tok.group(1) if m_tok else ""
-            if tok != "BLIND_VERDICTS_VERIFIED" or re.search(
-                r"(?i)\b(revisions_required|revision_required|rejected|not_verified|fail|failed|blocked|pending|draft)\b",
-                rhs_clean,
-            ):
-                raise RuntimeError(
-                    f"Refusing to unblind: Codex 6.3 review at {review_path} contains non-unanimous / non-affirmative "
-                    f"or malformed verdict directive in {corpus_name} text: {m_v.group(0)!r}"
-                )
-        for m_ci in re.finditer(
-            r"(?i)(?<![A-Za-z0-9_])(?:[_*`\"'(\[{]|<[^>]+>)*verdict(?:[_*`\"')\]}]|<[^>]+>)*\s*:[ \t]*([^\r\n]*)",
-            corpus,
-        ):
-            ci_clean = re.sub(r"<[^>]+>", " ", m_ci.group(1))
-            ci_clean = re.sub(r"[~\\\*_`\"'\[\(\{<\)\]\}>]+", " ", ci_clean)
-            if re.search(
-                r"(?i)\b(revisions_required|revision_required|rejected|not_verified|fail|failed|blocked|revise)\b",
-                ci_clean,
-            ):
-                raise RuntimeError(
-                    f"Refusing to unblind: Codex 6.3 review at {review_path} contains non-unanimous / conflicting "
-                    f"verdict statement in {corpus_name} text: {m_ci.group(0)!r}"
-                )
-    if not verdict_seen:
+
+            if label_raw == "VERDICT":
+                uppercase_verdict_seen = True
+                if tok != "BLIND_VERDICTS_VERIFIED" or negation_re.search(seg_norm):
+                    raise RuntimeError(
+                        f"Refusing to unblind: Codex 6.3 review at {review_path} contains non-unanimous / non-affirmative "
+                        f"or malformed verdict directive in {corpus_name} text: {(m_v.group(0) + seg_raw).strip()!r}"
+                    )
+            else:
+                # Mixed-case/lowercase `Verdict:` / `verdict:` may only denote individual blind-item TP/FP verdicts
+                # or affirmative `BLIND_VERDICTS_VERIFIED`; ANY other value (e.g. REVISIONS_REQUIRED, DENIED) is rejected!
+                if tok.upper() not in ("BLIND_VERDICTS_VERIFIED", "TP", "FP") or negation_re.search(seg_norm):
+                    raise RuntimeError(
+                        f"Refusing to unblind: Codex 6.3 review at {review_path} contains non-unanimous / conflicting "
+                        f"mixed-case verdict directive in {corpus_name} text: {(m_v.group(0) + seg_raw).strip()!r}"
+                    )
+    if not uppercase_verdict_seen:
         raise RuntimeError(f"Refusing to unblind: Codex 6.3 review at {review_path} has no `VERDICT:` directive!")
 
     # 3. Enforce exact CommonMark block structure & tag balance via MD4C AST (eliminates U+00A0 lazy blockquotes,
