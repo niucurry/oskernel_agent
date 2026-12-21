@@ -1,7 +1,7 @@
 [book]
-title = "OS Kernel Review Agent 开发文档"
+title = "OS Kernel Review Agent 开发与研究文档"
 authors = ["牛一强"]
-description = "面向全国大学生操作系统比赛评委的内核作品分析系统：设计与开发日志"
+description = "面向全国大学生操作系统比赛评委的内核作品分析、多视角缺陷审计与标准功能评价系统：开发日志与全阶段研究演进"
 language = "zh-CN"
 src = "src"
 
@@ -10,7 +10,7 @@ build-dir = "build"
 
 [output.html]
 git-repository-url = "https://github.com/niucurry/oskernel_agent"
-edit-url-template = "https://github.com/niucurry/oskernel_agent/edit/main/docs/book/src/{path}"
+edit-url-template = "https://github.com/niucurry/oskernel_agent/edit/feat/description-audit-experiments/docs/book/src/{path}"
 default-theme = "light"
 
 [output.html.search]
