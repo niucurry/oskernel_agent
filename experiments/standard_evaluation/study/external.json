@@ -1,0 +1,40 @@
+{
+  "xv6": {
+    "project": "mit-pdos/xv6-riscv", "commit": "fa2ddcb7ca87a77af579380a6eafd5aff163b44f",
+    "archive": "cb8d8c32b978adc5d6b46e00d95aa739ef87f4fd66e459e35dcf5a4034d8d2cd",
+    "reference": {
+      "FS01": ["implemented", "kernel/sysfile.c:344-350", "kernel/sysfile.c:368-368"],
+      "FS02": ["implemented", "kernel/sysfile.c:77-77", "kernel/sysfile.c:79-79"],
+      "FS03": ["implemented", "kernel/sysfile.c:91-91", "kernel/sysfile.c:94-94"],
+      "FS04": ["implemented", "kernel/sysfile.c:105-105", "kernel/sysfile.c:106-106"],
+      "FS05": ["implemented", "kernel/sysfile.c:60-60", "kernel/sysfile.c:62-64"],
+      "PR01": ["implemented", "kernel/sysproc.c:22-22", "kernel/sysproc.c:22-22"],
+      "PR02": ["implemented", "kernel/sysproc.c:28-28", "kernel/proc.c:279-282"],
+      "PR03": ["implemented", "kernel/sysfile.c:459-483", "kernel/sysfile.c:488-488"],
+      "PR04": ["implemented", "kernel/proc.c:381-382", "kernel/proc.c:387-401"],
+      "PR05": ["implemented", "kernel/sysproc.c:13-14", "kernel/sysproc.c:15-15"],
+      "IP01": ["implemented", "kernel/sysfile.c:510-510", "kernel/sysfile.c:520-521"],
+      "SY01": ["implemented", "kernel/syscall.c:142-142", "kernel/syscall.c:143-146"],
+      "SY07": ["partial", "kernel/syscall.c:147-148", "kernel/syscall.c:149-149", "未知号固定返回 -1，未给出 Linux ENOSYS"]
+    }
+  },
+  "rcore": {
+    "project": "rcore-os/rCore-Tutorial-v3", "commit": "3b1bc659ffdbbe0dcf457ddd81ed45261bf3dc75",
+    "archive": "e96f8c2749e69294fc295e0636b10e67c5e2b8a23bb3ee15a47c244310a611cb",
+    "reference": {
+      "FS01": ["implemented", "os/src/syscall/fs.rs:50-50", "os/src/syscall/fs.rs:52-53"],
+      "FS02": ["implemented", "os/src/syscall/fs.rs:33-33", "os/src/syscall/fs.rs:40-40"],
+      "FS03": ["implemented", "os/src/syscall/fs.rs:13-13", "os/src/syscall/fs.rs:20-20"],
+      "FS04": ["implemented", "os/src/syscall/fs.rs:69-69", "os/src/syscall/fs.rs:69-69"],
+      "FS05": ["implemented", "os/src/syscall/fs.rs:93-97", "os/src/syscall/fs.rs:96-97"],
+      "PR01": ["implemented", "os/src/syscall/process.rs:27-27", "os/src/syscall/process.rs:27-27"],
+      "PR02": ["implemented", "os/src/syscall/process.rs:32-32", "os/src/syscall/process.rs:35-40"],
+      "PR03": ["implemented", "os/src/syscall/process.rs:44-56", "os/src/syscall/process.rs:62-62"],
+      "PR04": ["implemented", "os/src/syscall/process.rs:78-80", "os/src/syscall/process.rs:85-91"],
+      "PR05": ["implemented", "os/src/syscall/process.rs:12-12", "os/src/syscall/process.rs:13-13"],
+      "IP01": ["implemented", "os/src/syscall/fs.rs:77-77", "os/src/syscall/fs.rs:82-83"],
+      "SY01": ["implemented", "os/src/syscall/mod.rs:40-40", "os/src/syscall/mod.rs:45-47"],
+      "SY07": ["partial", "os/src/syscall/mod.rs:68-68", "os/src/syscall/mod.rs:68-68", "未知号触发 panic，未返回 Linux ENOSYS"]
+    }
+  }
+}

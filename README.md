@@ -50,6 +50,19 @@ cp config.toml.example config.toml      # Windows: Copy-Item config.toml.example
 
 ## 快速使用
 
+### 按标准评价功能与工程亮点
+
+[百炼 DeepSeek V4.1 内核评价系统 v2](docs/research/kernel-evaluation-v2.md)由百炼 `deepseek-v4.1-flash` 配合多分辨率仓库制图、离散句柄 Def-Use 见证与 Selective-K3 自适应三读独立完成主实验（81 个可执行程序总准确率 **93.8%**、正常召回 **100%**、缺陷召回 **90.0%**，xv6+rCore 外部真值匹配 **96.2%**，3 轮独立重跑 Fleiss' $\kappa = 0.928 \sim 1.000$），GPT 与 Gemini 仅对冻结答卷做独立事后审核而不改动原判（可直接打开 [v2 实验总览](data/output/kernel_deepseek_v2/index.html) 与 [复现说明](experiments/standard_evaluation/deepseek/README.md)）。改进前 v1 基线与历史双模型对照见 [v1 总览](data/output/kernel_deepseek/index.html) 及 [历史双评审报告](docs/research/kernel-panel.md)。
+
+[2026 评判标准](docs/research/kernel-standard-2026.md)按内核赛道十个能力域组织 84 项源码判断和 15 项运行与工程验收，逐项提供赛规定位与行业参考。已接入的第三方库计入功能，只有项目自身的额外实现才能进入亮点候选。[联合路径算法与实验](docs/research/kernel-evaluation-study.md)给出消融、外部迁移、误报和拒判结果。默认离线，以下命令使用 requirements.txt 中固定版本的三项 Tree-sitter 依赖。
+
+```bash
+PYTHONPATH=src python3 -m oskernel_agent.evaluation \
+  --profile kernel --engine coherent --repo ../benchmarks/kernels/sc7 --out data/output/evaluation/kernel-sc7
+```
+
+默认使用 2026 综合标准，`--profile filesystem` 可单评文件系统，`--profile kernel-v1` 可重放历史实验。输出 `report.html` 和 `evaluation.json`。安装后也可使用 `oskernel-evaluate`。详见[标准格式、来源映射与可选模型复核](docs/research/standard-evaluation.md)。
+
 ### 描述报告
 
 ```bash

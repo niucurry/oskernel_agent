@@ -1,0 +1,2972 @@
+{
+  "standard": "68773c47df20271d962b8808febfb5af1bf0725fd281f0ff7b615a809b58ab09",
+  "protocol_sha256": "301794903b97d2860a50c4a5f49bb29ab06378690898d68153b86fc4a0f90782",
+  "controls": {
+    "n": 81,
+    "posthoc_alerts": {
+      "static_conflict": 17,
+      "handle_transform": 4
+    },
+    "compilers": {
+      "c": "cc (GCC) 16.2.1 20260810",
+      "rust": "rustc 1.100.1 (20ddd0171 2026-11-25)"
+    },
+    "programs": {
+      "c": 45,
+      "rust": 36
+    },
+    "negative_families": {
+      "family_differences": {
+        "stub": 0,
+        "late_stub": 0,
+        "dead": -1,
+        "false": -1,
+        "separate": -1,
+        "early": -1,
+        "discard": -1,
+        "switch": -1,
+        "different_calls": -1,
+        "deep_stub": 0,
+        "backend_stub": 0,
+        "wrong_value": 0,
+        "mem_fixed": 0,
+        "mem_depth": 0
+      },
+      "mean": -0.5,
+      "descriptive_cluster_interval": [
+        -0.7857142857142857,
+        -0.21428571428571427
+      ],
+      "better": 7,
+      "worse": 0,
+      "tied": 7,
+      "two_sided_sign_p": 0.015625
+    },
+    "scores": {
+      "legacy": {
+        "tp": 31,
+        "fp": 32,
+        "tn": 10,
+        "fn": 0,
+        "unknown_pos": 0,
+        "unknown_neg": 8,
+        "coverage": 0.9012345679012346,
+        "risk": 0.4383561643835616,
+        "fpr": 0.64,
+        "recall": 1.0,
+        "precision": 0.49206349206349204,
+        "difficulty": {
+          "D1": {
+            "n": 5,
+            "detected": 5,
+            "false_pass": 0,
+            "unknown": 0,
+            "correct_grade": 5
+          },
+          "D2": {
+            "n": 32,
+            "detected": 0,
+            "false_pass": 28,
+            "unknown": 4,
+            "correct_grade": 0
+          },
+          "D3": {
+            "n": 13,
+            "detected": 5,
+            "false_pass": 4,
+            "unknown": 4,
+            "correct_grade": 0
+          }
+        },
+        "project": [
+          "project",
+          "mixed_base"
+        ],
+        "third_party": [],
+        "library_function": 4,
+        "false_passes": [
+          "FS02-dead-c",
+          "FS02-false-c",
+          "FS02-separate-c",
+          "FS02-early-c",
+          "FS02-discard-c",
+          "FS02-switch-c",
+          "FS02-different_calls-c",
+          "FS02-wrong_value-c",
+          "FS03-dead-c",
+          "FS03-false-c",
+          "FS03-separate-c",
+          "FS03-early-c",
+          "FS03-discard-c",
+          "FS03-switch-c",
+          "FS03-different_calls-c",
+          "FS03-wrong_value-c",
+          "FS02-dead-rust",
+          "FS02-false-rust",
+          "FS02-separate-rust",
+          "FS02-early-rust",
+          "FS02-discard-rust",
+          "FS02-switch-rust",
+          "FS02-different_calls-rust",
+          "FS02-wrong_value-rust",
+          "FS03-dead-rust",
+          "FS03-false-rust",
+          "FS03-separate-rust",
+          "FS03-early-rust",
+          "FS03-discard-rust",
+          "FS03-switch-rust",
+          "FS03-different_calls-rust",
+          "FS03-wrong_value-rust"
+        ]
+      },
+      "no-guards": {
+        "tp": 31,
+        "fp": 28,
+        "tn": 18,
+        "fn": 0,
+        "unknown_pos": 0,
+        "unknown_neg": 4,
+        "coverage": 0.9506172839506173,
+        "risk": 0.36363636363636365,
+        "fpr": 0.56,
+        "recall": 1.0,
+        "precision": 0.5254237288135594,
+        "difficulty": {
+          "D1": {
+            "n": 5,
+            "detected": 5,
+            "false_pass": 0,
+            "unknown": 0,
+            "correct_grade": 5
+          },
+          "D2": {
+            "n": 32,
+            "detected": 4,
+            "false_pass": 24,
+            "unknown": 4,
+            "correct_grade": 4
+          },
+          "D3": {
+            "n": 13,
+            "detected": 9,
+            "false_pass": 4,
+            "unknown": 0,
+            "correct_grade": 9
+          }
+        },
+        "project": [
+          "project",
+          "mixed_base",
+          "two_mechanisms"
+        ],
+        "third_party": [],
+        "library_function": 4,
+        "false_passes": [
+          "FS02-dead-c",
+          "FS02-false-c",
+          "FS02-separate-c",
+          "FS02-early-c",
+          "FS02-switch-c",
+          "FS02-different_calls-c",
+          "FS02-wrong_value-c",
+          "FS03-dead-c",
+          "FS03-false-c",
+          "FS03-separate-c",
+          "FS03-early-c",
+          "FS03-switch-c",
+          "FS03-different_calls-c",
+          "FS03-wrong_value-c",
+          "FS02-dead-rust",
+          "FS02-false-rust",
+          "FS02-separate-rust",
+          "FS02-early-rust",
+          "FS02-switch-rust",
+          "FS02-different_calls-rust",
+          "FS02-wrong_value-rust",
+          "FS03-dead-rust",
+          "FS03-false-rust",
+          "FS03-separate-rust",
+          "FS03-early-rust",
+          "FS03-switch-rust",
+          "FS03-different_calls-rust",
+          "FS03-wrong_value-rust"
+        ]
+      },
+      "no-project": {
+        "tp": 31,
+        "fp": 4,
+        "tn": 18,
+        "fn": 0,
+        "unknown_pos": 0,
+        "unknown_neg": 28,
+        "coverage": 0.654320987654321,
+        "risk": 0.07547169811320754,
+        "fpr": 0.08,
+        "recall": 1.0,
+        "precision": 0.8857142857142857,
+        "difficulty": {
+          "D1": {
+            "n": 5,
+            "detected": 5,
+            "false_pass": 0,
+            "unknown": 0,
+            "correct_grade": 5
+          },
+          "D2": {
+            "n": 32,
+            "detected": 4,
+            "false_pass": 4,
+            "unknown": 24,
+            "correct_grade": 4
+          },
+          "D3": {
+            "n": 13,
+            "detected": 9,
+            "false_pass": 0,
+            "unknown": 4,
+            "correct_grade": 9
+          }
+        },
+        "project": [
+          "project",
+          "mixed_base"
+        ],
+        "third_party": [],
+        "library_function": 4,
+        "false_passes": [
+          "FS02-wrong_value-c",
+          "FS03-wrong_value-c",
+          "FS02-wrong_value-rust",
+          "FS03-wrong_value-rust"
+        ]
+      },
+      "shallow": {
+        "tp": 27,
+        "fp": 4,
+        "tn": 14,
+        "fn": 0,
+        "unknown_pos": 4,
+        "unknown_neg": 32,
+        "coverage": 0.5555555555555556,
+        "risk": 0.08888888888888889,
+        "fpr": 0.08,
+        "recall": 0.8709677419354839,
+        "precision": 0.8709677419354839,
+        "difficulty": {
+          "D1": {
+            "n": 5,
+            "detected": 5,
+            "false_pass": 0,
+            "unknown": 0,
+            "correct_grade": 5
+          },
+          "D2": {
+            "n": 32,
+            "detected": 4,
+            "false_pass": 4,
+            "unknown": 24,
+            "correct_grade": 4
+          },
+          "D3": {
+            "n": 13,
+            "detected": 5,
+            "false_pass": 0,
+            "unknown": 8,
+            "correct_grade": 5
+          }
+        },
+        "project": [
+          "project",
+          "mixed_base",
+          "two_mechanisms"
+        ],
+        "third_party": [],
+        "library_function": 4,
+        "false_passes": [
+          "FS02-wrong_value-c",
+          "FS03-wrong_value-c",
+          "FS02-wrong_value-rust",
+          "FS03-wrong_value-rust"
+        ]
+      },
+      "coherent": {
+        "tp": 31,
+        "fp": 4,
+        "tn": 18,
+        "fn": 0,
+        "unknown_pos": 0,
+        "unknown_neg": 28,
+        "coverage": 0.654320987654321,
+        "risk": 0.07547169811320754,
+        "fpr": 0.08,
+        "recall": 1.0,
+        "precision": 0.8857142857142857,
+        "difficulty": {
+          "D1": {
+            "n": 5,
+            "detected": 5,
+            "false_pass": 0,
+            "unknown": 0,
+            "correct_grade": 5
+          },
+          "D2": {
+            "n": 32,
+            "detected": 4,
+            "false_pass": 4,
+            "unknown": 24,
+            "correct_grade": 4
+          },
+          "D3": {
+            "n": 13,
+            "detected": 9,
+            "false_pass": 0,
+            "unknown": 4,
+            "correct_grade": 9
+          }
+        },
+        "project": [
+          "project",
+          "mixed_base",
+          "two_mechanisms"
+        ],
+        "third_party": [],
+        "library_function": 4,
+        "false_passes": [
+          "FS02-wrong_value-c",
+          "FS03-wrong_value-c",
+          "FS02-wrong_value-rust",
+          "FS03-wrong_value-rust"
+        ]
+      },
+      "first": {
+        "tp": 9,
+        "fp": 4,
+        "tn": 12,
+        "fn": 1,
+        "unknown_pos": 21,
+        "unknown_neg": 34,
+        "coverage": 0.32098765432098764,
+        "risk": 0.19230769230769232,
+        "fpr": 0.08,
+        "recall": 0.2903225806451613,
+        "precision": 0.6923076923076923,
+        "difficulty": {
+          "D1": {
+            "n": 5,
+            "detected": 1,
+            "false_pass": 0,
+            "unknown": 4,
+            "correct_grade": null
+          },
+          "D2": {
+            "n": 32,
+            "detected": 9,
+            "false_pass": 4,
+            "unknown": 19,
+            "correct_grade": null
+          },
+          "D3": {
+            "n": 13,
+            "detected": 2,
+            "false_pass": 0,
+            "unknown": 11,
+            "correct_grade": null
+          }
+        },
+        "false_passes": [
+          "FS02-dead-c",
+          "FS03-dead-c",
+          "FS02-dead-rust",
+          "FS03-dead-rust"
+        ]
+      },
+      "dual": {
+        "tp": 8,
+        "fp": 0,
+        "tn": 1,
+        "fn": 0,
+        "unknown_pos": 23,
+        "unknown_neg": 49,
+        "coverage": 0.1111111111111111,
+        "risk": 0.0,
+        "fpr": 0.0,
+        "recall": 0.25806451612903225,
+        "precision": 1.0,
+        "difficulty": {
+          "D1": {
+            "n": 5,
+            "detected": 1,
+            "false_pass": 0,
+            "unknown": 4,
+            "correct_grade": 1
+          },
+          "D2": {
+            "n": 32,
+            "detected": 0,
+            "false_pass": 0,
+            "unknown": 32,
+            "correct_grade": 0
+          },
+          "D3": {
+            "n": 13,
+            "detected": 0,
+            "false_pass": 0,
+            "unknown": 13,
+            "correct_grade": 0
+          }
+        },
+        "project": [],
+        "third_party": [],
+        "library_function": 2,
+        "false_passes": []
+      }
+    },
+    "results_sha256": "48ad8e088dd38d9cb31e03282dc38c10b7acc97f4baca5a04681d45497ba7bc8"
+  },
+  "stateful": {
+    "n": 78,
+    "posthoc_alerts": {
+      "static_conflict": 12,
+      "handle_transform": 4
+    },
+    "compilers": {
+      "c": "cc (GCC) 16.2.1 20260810",
+      "rust": "rustc 1.100.1 (20ddd0171 2026-11-25)"
+    },
+    "programs": {
+      "c": 42,
+      "rust": 36
+    },
+    "negative_families": {
+      "family_differences": {
+        "stub": 0,
+        "late_stub": 0,
+        "dead": -1,
+        "false": -1,
+        "separate": -1,
+        "early": -1,
+        "discard": -1,
+        "switch": -1,
+        "different_calls": -1,
+        "deep_stub": 0,
+        "backend_stub": 0,
+        "wrong_value": 0
+      },
+      "mean": -0.5833333333333334,
+      "descriptive_cluster_interval": [
+        -0.8333333333333334,
+        -0.3333333333333333
+      ],
+      "better": 7,
+      "worse": 0,
+      "tied": 5,
+      "two_sided_sign_p": 0.015625
+    },
+    "scores": {
+      "legacy": {
+        "tp": 30,
+        "fp": 32,
+        "tn": 8,
+        "fn": 0,
+        "unknown_pos": 0,
+        "unknown_neg": 8,
+        "coverage": 0.8974358974358975,
+        "risk": 0.45714285714285713,
+        "fpr": 0.6666666666666666,
+        "recall": 1.0,
+        "precision": 0.4838709677419355,
+        "difficulty": {
+          "D1": {
+            "n": 4,
+            "detected": 4,
+            "false_pass": 0,
+            "unknown": 0,
+            "correct_grade": 4
+          },
+          "D2": {
+            "n": 32,
+            "detected": 0,
+            "false_pass": 28,
+            "unknown": 4,
+            "correct_grade": 0
+          },
+          "D3": {
+            "n": 12,
+            "detected": 4,
+            "false_pass": 4,
+            "unknown": 4,
+            "correct_grade": 0
+          }
+        },
+        "project": [
+          "project",
+          "mixed_base"
+        ],
+        "third_party": [],
+        "library_function": 4,
+        "false_passes": [
+          "FS02-dead-c",
+          "FS02-false-c",
+          "FS02-separate-c",
+          "FS02-early-c",
+          "FS02-discard-c",
+          "FS02-switch-c",
+          "FS02-different_calls-c",
+          "FS02-wrong_value-c",
+          "FS03-dead-c",
+          "FS03-false-c",
+          "FS03-separate-c",
+          "FS03-early-c",
+          "FS03-discard-c",
+          "FS03-switch-c",
+          "FS03-different_calls-c",
+          "FS03-wrong_value-c",
+          "FS02-dead-rust",
+          "FS02-false-rust",
+          "FS02-separate-rust",
+          "FS02-early-rust",
+          "FS02-discard-rust",
+          "FS02-switch-rust",
+          "FS02-different_calls-rust",
+          "FS02-wrong_value-rust",
+          "FS03-dead-rust",
+          "FS03-false-rust",
+          "FS03-separate-rust",
+          "FS03-early-rust",
+          "FS03-discard-rust",
+          "FS03-switch-rust",
+          "FS03-different_calls-rust",
+          "FS03-wrong_value-rust"
+        ]
+      },
+      "no-guards": {
+        "tp": 30,
+        "fp": 28,
+        "tn": 16,
+        "fn": 0,
+        "unknown_pos": 0,
+        "unknown_neg": 4,
+        "coverage": 0.9487179487179487,
+        "risk": 0.3783783783783784,
+        "fpr": 0.5833333333333334,
+        "recall": 1.0,
+        "precision": 0.5172413793103449,
+        "difficulty": {
+          "D1": {
+            "n": 4,
+            "detected": 4,
+            "false_pass": 0,
+            "unknown": 0,
+            "correct_grade": 4
+          },
+          "D2": {
+            "n": 32,
+            "detected": 4,
+            "false_pass": 24,
+            "unknown": 4,
+            "correct_grade": 4
+          },
+          "D3": {
+            "n": 12,
+            "detected": 8,
+            "false_pass": 4,
+            "unknown": 0,
+            "correct_grade": 8
+          }
+        },
+        "project": [
+          "project",
+          "mixed_base",
+          "two_mechanisms"
+        ],
+        "third_party": [],
+        "library_function": 4,
+        "false_passes": [
+          "FS02-dead-c",
+          "FS02-false-c",
+          "FS02-separate-c",
+          "FS02-early-c",
+          "FS02-switch-c",
+          "FS02-different_calls-c",
+          "FS02-wrong_value-c",
+          "FS03-dead-c",
+          "FS03-false-c",
+          "FS03-separate-c",
+          "FS03-early-c",
+          "FS03-switch-c",
+          "FS03-different_calls-c",
+          "FS03-wrong_value-c",
+          "FS02-dead-rust",
+          "FS02-false-rust",
+          "FS02-separate-rust",
+          "FS02-early-rust",
+          "FS02-switch-rust",
+          "FS02-different_calls-rust",
+          "FS02-wrong_value-rust",
+          "FS03-dead-rust",
+          "FS03-false-rust",
+          "FS03-separate-rust",
+          "FS03-early-rust",
+          "FS03-switch-rust",
+          "FS03-different_calls-rust",
+          "FS03-wrong_value-rust"
+        ]
+      },
+      "no-project": {
+        "tp": 30,
+        "fp": 4,
+        "tn": 16,
+        "fn": 0,
+        "unknown_pos": 0,
+        "unknown_neg": 28,
+        "coverage": 0.6410256410256411,
+        "risk": 0.08,
+        "fpr": 0.08333333333333333,
+        "recall": 1.0,
+        "precision": 0.8823529411764706,
+        "difficulty": {
+          "D1": {
+            "n": 4,
+            "detected": 4,
+            "false_pass": 0,
+            "unknown": 0,
+            "correct_grade": 4
+          },
+          "D2": {
+            "n": 32,
+            "detected": 4,
+            "false_pass": 4,
+            "unknown": 24,
+            "correct_grade": 4
+          },
+          "D3": {
+            "n": 12,
+            "detected": 8,
+            "false_pass": 0,
+            "unknown": 4,
+            "correct_grade": 8
+          }
+        },
+        "project": [
+          "project",
+          "mixed_base"
+        ],
+        "third_party": [],
+        "library_function": 4,
+        "false_passes": [
+          "FS02-wrong_value-c",
+          "FS03-wrong_value-c",
+          "FS02-wrong_value-rust",
+          "FS03-wrong_value-rust"
+        ]
+      },
+      "shallow": {
+        "tp": 26,
+        "fp": 4,
+        "tn": 12,
+        "fn": 0,
+        "unknown_pos": 4,
+        "unknown_neg": 32,
+        "coverage": 0.5384615384615384,
+        "risk": 0.09523809523809523,
+        "fpr": 0.08333333333333333,
+        "recall": 0.8666666666666667,
+        "precision": 0.8666666666666667,
+        "difficulty": {
+          "D1": {
+            "n": 4,
+            "detected": 4,
+            "false_pass": 0,
+            "unknown": 0,
+            "correct_grade": 4
+          },
+          "D2": {
+            "n": 32,
+            "detected": 4,
+            "false_pass": 4,
+            "unknown": 24,
+            "correct_grade": 4
+          },
+          "D3": {
+            "n": 12,
+            "detected": 4,
+            "false_pass": 0,
+            "unknown": 8,
+            "correct_grade": 4
+          }
+        },
+        "project": [
+          "project",
+          "mixed_base",
+          "two_mechanisms"
+        ],
+        "third_party": [],
+        "library_function": 4,
+        "false_passes": [
+          "FS02-wrong_value-c",
+          "FS03-wrong_value-c",
+          "FS02-wrong_value-rust",
+          "FS03-wrong_value-rust"
+        ]
+      },
+      "coherent": {
+        "tp": 30,
+        "fp": 4,
+        "tn": 16,
+        "fn": 0,
+        "unknown_pos": 0,
+        "unknown_neg": 28,
+        "coverage": 0.6410256410256411,
+        "risk": 0.08,
+        "fpr": 0.08333333333333333,
+        "recall": 1.0,
+        "precision": 0.8823529411764706,
+        "difficulty": {
+          "D1": {
+            "n": 4,
+            "detected": 4,
+            "false_pass": 0,
+            "unknown": 0,
+            "correct_grade": 4
+          },
+          "D2": {
+            "n": 32,
+            "detected": 4,
+            "false_pass": 4,
+            "unknown": 24,
+            "correct_grade": 4
+          },
+          "D3": {
+            "n": 12,
+            "detected": 8,
+            "false_pass": 0,
+            "unknown": 4,
+            "correct_grade": 8
+          }
+        },
+        "project": [
+          "project",
+          "mixed_base",
+          "two_mechanisms"
+        ],
+        "third_party": [],
+        "library_function": 4,
+        "false_passes": [
+          "FS02-wrong_value-c",
+          "FS03-wrong_value-c",
+          "FS02-wrong_value-rust",
+          "FS03-wrong_value-rust"
+        ]
+      },
+      "first": {
+        "tp": 25,
+        "fp": 16,
+        "tn": 24,
+        "fn": 5,
+        "unknown_pos": 0,
+        "unknown_neg": 8,
+        "coverage": 0.8974358974358975,
+        "risk": 0.3,
+        "fpr": 0.3333333333333333,
+        "recall": 0.8333333333333334,
+        "precision": 0.6097560975609756,
+        "difficulty": {
+          "D1": {
+            "n": 4,
+            "detected": 0,
+            "false_pass": 0,
+            "unknown": 4,
+            "correct_grade": null
+          },
+          "D2": {
+            "n": 32,
+            "detected": 17,
+            "false_pass": 15,
+            "unknown": 0,
+            "correct_grade": null
+          },
+          "D3": {
+            "n": 12,
+            "detected": 7,
+            "false_pass": 1,
+            "unknown": 4,
+            "correct_grade": null
+          }
+        },
+        "false_passes": [
+          "FS02-dead-c",
+          "FS02-discard-c",
+          "FS02-wrong_value-c",
+          "FS03-dead-c",
+          "FS03-separate-c",
+          "FS03-early-c",
+          "FS03-discard-c",
+          "FS03-switch-c",
+          "FS03-different_calls-c",
+          "FS03-wrong_value-c",
+          "FS02-dead-rust",
+          "FS02-separate-rust",
+          "FS02-early-rust",
+          "FS02-discard-rust",
+          "FS02-wrong_value-rust",
+          "FS03-dead-rust"
+        ]
+      },
+      "dual": {
+        "tp": 21,
+        "fp": 3,
+        "tn": 4,
+        "fn": 0,
+        "unknown_pos": 9,
+        "unknown_neg": 41,
+        "coverage": 0.358974358974359,
+        "risk": 0.10714285714285714,
+        "fpr": 0.0625,
+        "recall": 0.7,
+        "precision": 0.875,
+        "difficulty": {
+          "D1": {
+            "n": 4,
+            "detected": 0,
+            "false_pass": 0,
+            "unknown": 4,
+            "correct_grade": 0
+          },
+          "D2": {
+            "n": 32,
+            "detected": 0,
+            "false_pass": 3,
+            "unknown": 29,
+            "correct_grade": 0
+          },
+          "D3": {
+            "n": 12,
+            "detected": 4,
+            "false_pass": 0,
+            "unknown": 8,
+            "correct_grade": 4
+          }
+        },
+        "project": [
+          "project",
+          "mixed_base",
+          "two_mechanisms"
+        ],
+        "third_party": [],
+        "library_function": 4,
+        "false_passes": [
+          "FS02-wrong_value-c",
+          "FS03-wrong_value-c",
+          "FS02-wrong_value-rust"
+        ]
+      }
+    },
+    "results_sha256": "956a104107fb595bc93a97479f38d1bba694bf850aa3c8f2edb185153dd3d313"
+  },
+  "scenarios": {
+    "sc7": {
+      "legacy": {
+        "basic": {
+          "implemented": 57,
+          "partial": 1,
+          "unknown": 4
+        },
+        "advanced": {
+          "unknown": 11,
+          "implemented": 11
+        },
+        "reviewed": 0,
+        "merits": [],
+        "gaps": [
+          {
+            "id": "FS12",
+            "check": "dynamic",
+            "kind": "fixed_output",
+            "requirement": "从内存管理状态获取空闲量并生成 MemFree",
+            "severity": "P1",
+            "difficulty": "D1",
+            "references": [
+              "kernel/fs/fs.c:239-239"
+            ],
+            "refs": [
+              "R2",
+              "man-proc_meminfo",
+              "R3"
+            ]
+          }
+        ],
+        "changed": [],
+        "source": {
+          "tree_sha256": "ae107bd53c844a037476a495da1d74516a5365d32c94f2890023b5c9959857cb",
+          "origins_sha256": "a36a9e0a5db72f8fde13ec78e921cae198a8b27892bcc9abf568d0bb71da1cec",
+          "files": 170,
+          "third_party_files": 20,
+          "unknown_files": 0
+        },
+        "agreement": [
+          0,
+          0
+        ],
+        "invalid": [],
+        "digest": "b83b59cd9309c96376ae6ac1f74d33538337cc545486c2b5a9fd9769dd9d3de8",
+        "changed_vs_legacy": []
+      },
+      "no-guards": {
+        "basic": {
+          "implemented": 57,
+          "partial": 1,
+          "unknown": 4
+        },
+        "advanced": {
+          "unknown": 11,
+          "implemented": 11
+        },
+        "reviewed": 0,
+        "merits": [],
+        "gaps": [
+          {
+            "id": "FS12",
+            "check": "dynamic",
+            "kind": "fixed_output",
+            "requirement": "从内存管理状态获取空闲量并生成 MemFree",
+            "severity": "P1",
+            "difficulty": "D1",
+            "references": [
+              "kernel/fs/fs.c:239-239"
+            ],
+            "refs": [
+              "R2",
+              "man-proc_meminfo",
+              "R3"
+            ]
+          }
+        ],
+        "changed": [],
+        "source": {
+          "tree_sha256": "ae107bd53c844a037476a495da1d74516a5365d32c94f2890023b5c9959857cb",
+          "origins_sha256": "a36a9e0a5db72f8fde13ec78e921cae198a8b27892bcc9abf568d0bb71da1cec",
+          "files": 170,
+          "third_party_files": 20,
+          "unknown_files": 0
+        },
+        "agreement": [
+          0,
+          0
+        ],
+        "invalid": [],
+        "digest": "bf4df14a8e7add5db8e94b494709a90003694bcc8af50adbce44e90b8c0af2f9",
+        "changed_vs_legacy": []
+      },
+      "no-project": {
+        "basic": {
+          "implemented": 57,
+          "partial": 1,
+          "unknown": 4
+        },
+        "advanced": {
+          "unknown": 11,
+          "implemented": 11
+        },
+        "reviewed": 0,
+        "merits": [],
+        "gaps": [
+          {
+            "id": "FS12",
+            "check": "dynamic",
+            "kind": "fixed_output",
+            "requirement": "从内存管理状态获取空闲量并生成 MemFree",
+            "severity": "P1",
+            "difficulty": "D2",
+            "references": [
+              "kernel/fs/fs.c:239-239"
+            ],
+            "refs": [
+              "R2",
+              "man-proc_meminfo",
+              "R3"
+            ]
+          }
+        ],
+        "changed": [],
+        "source": {
+          "tree_sha256": "ae107bd53c844a037476a495da1d74516a5365d32c94f2890023b5c9959857cb",
+          "origins_sha256": "a36a9e0a5db72f8fde13ec78e921cae198a8b27892bcc9abf568d0bb71da1cec",
+          "files": 170,
+          "third_party_files": 20,
+          "unknown_files": 0
+        },
+        "agreement": [
+          0,
+          0
+        ],
+        "invalid": [],
+        "digest": "a25ddf1bd7eabaf140b307c0495be410881f88136e7878e87be6f0de8ee232f9",
+        "changed_vs_legacy": []
+      },
+      "shallow": {
+        "basic": {
+          "implemented": 57,
+          "partial": 1,
+          "unknown": 4
+        },
+        "advanced": {
+          "unknown": 11,
+          "implemented": 11
+        },
+        "reviewed": 0,
+        "merits": [],
+        "gaps": [
+          {
+            "id": "FS12",
+            "check": "dynamic",
+            "kind": "fixed_output",
+            "requirement": "从内存管理状态获取空闲量并生成 MemFree",
+            "severity": "P1",
+            "difficulty": "D2",
+            "references": [
+              "kernel/fs/fs.c:239-239"
+            ],
+            "refs": [
+              "R2",
+              "man-proc_meminfo",
+              "R3"
+            ]
+          }
+        ],
+        "changed": [],
+        "source": {
+          "tree_sha256": "ae107bd53c844a037476a495da1d74516a5365d32c94f2890023b5c9959857cb",
+          "origins_sha256": "a36a9e0a5db72f8fde13ec78e921cae198a8b27892bcc9abf568d0bb71da1cec",
+          "files": 170,
+          "third_party_files": 20,
+          "unknown_files": 0
+        },
+        "agreement": [
+          0,
+          0
+        ],
+        "invalid": [],
+        "digest": "d57b016224a0e4d434619680440beafda591f402e35599f14fd71b307c305caa",
+        "changed_vs_legacy": []
+      },
+      "coherent": {
+        "basic": {
+          "implemented": 57,
+          "partial": 1,
+          "unknown": 4
+        },
+        "advanced": {
+          "unknown": 11,
+          "implemented": 11
+        },
+        "reviewed": 0,
+        "merits": [],
+        "gaps": [
+          {
+            "id": "FS12",
+            "check": "dynamic",
+            "kind": "fixed_output",
+            "requirement": "从内存管理状态获取空闲量并生成 MemFree",
+            "severity": "P1",
+            "difficulty": "D2",
+            "references": [
+              "kernel/fs/fs.c:239-239"
+            ],
+            "refs": [
+              "R2",
+              "man-proc_meminfo",
+              "R3"
+            ]
+          }
+        ],
+        "changed": [],
+        "source": {
+          "tree_sha256": "ae107bd53c844a037476a495da1d74516a5365d32c94f2890023b5c9959857cb",
+          "origins_sha256": "a36a9e0a5db72f8fde13ec78e921cae198a8b27892bcc9abf568d0bb71da1cec",
+          "files": 170,
+          "third_party_files": 20,
+          "unknown_files": 0
+        },
+        "agreement": [
+          0,
+          0
+        ],
+        "invalid": [],
+        "digest": "3e7dd4fd4624f76da21261c758a7ae52c962fd3058164be4eea5dbf91b644238",
+        "changed_vs_legacy": []
+      },
+      "revised_static": {
+        "basic": {
+          "implemented": 57,
+          "partial": 1,
+          "unknown": 4
+        },
+        "advanced": {
+          "unknown": 11,
+          "implemented": 11
+        },
+        "reviewed": 0,
+        "merits": [],
+        "gaps": [
+          {
+            "id": "FS12",
+            "check": "dynamic",
+            "kind": "fixed_output",
+            "requirement": "从内存管理状态获取空闲量并生成 MemFree",
+            "severity": "P1",
+            "difficulty": "D2",
+            "references": [
+              "kernel/fs/fs.c:239-239"
+            ],
+            "refs": [
+              "R2",
+              "man-proc_meminfo",
+              "R3"
+            ]
+          }
+        ],
+        "changed": [],
+        "source": {
+          "tree_sha256": "ae107bd53c844a037476a495da1d74516a5365d32c94f2890023b5c9959857cb",
+          "origins_sha256": "a36a9e0a5db72f8fde13ec78e921cae198a8b27892bcc9abf568d0bb71da1cec",
+          "files": 170,
+          "third_party_files": 20,
+          "unknown_files": 0
+        },
+        "agreement": [
+          0,
+          0
+        ],
+        "invalid": [],
+        "digest": "bdcf171a6b0729651a2fea9264df889fa274bc12c9fa10cceb5a5393c1101dfc",
+        "changed_vs_legacy": []
+      },
+      "semantic": {
+        "basic": {
+          "unknown": 32,
+          "implemented": 29,
+          "partial": 1
+        },
+        "advanced": {
+          "unknown": 15,
+          "implemented": 7
+        },
+        "reviewed": 82,
+        "merits": [],
+        "gaps": [
+          {
+            "id": "FS12",
+            "check": "dynamic",
+            "kind": "fixed_output",
+            "requirement": "从内存管理状态获取空闲量并生成 MemFree",
+            "severity": "P1",
+            "difficulty": "D2",
+            "references": [
+              "kernel/fs/fs.c:239-239",
+              "kernel/fs/fs.c:237-237",
+              "kernel/fs/fs.c:238-238"
+            ],
+            "refs": [
+              "R2",
+              "man-proc_meminfo",
+              "R3"
+            ]
+          }
+        ],
+        "changed": [
+          "FS01",
+          "FS02",
+          "FS03",
+          "FS05",
+          "FS06",
+          "FS08",
+          "FS10",
+          "MM01",
+          "MM02",
+          "MM03",
+          "PR02",
+          "PR04",
+          "SC02",
+          "IP03",
+          "IP04",
+          "SY01",
+          "SY03",
+          "SY05",
+          "DV01",
+          "DV02",
+          "DV05",
+          "SY06",
+          "MM07",
+          "IO01",
+          "AR06",
+          "CC01",
+          "CC02",
+          "CC03",
+          "MM-A2",
+          "IP-A1",
+          "IP-A2",
+          "DV-A2"
+        ],
+        "source": {
+          "tree_sha256": "ae107bd53c844a037476a495da1d74516a5365d32c94f2890023b5c9959857cb",
+          "origins_sha256": "a36a9e0a5db72f8fde13ec78e921cae198a8b27892bcc9abf568d0bb71da1cec",
+          "files": 170,
+          "third_party_files": 20,
+          "unknown_files": 0
+        },
+        "agreement": [
+          163,
+          164
+        ],
+        "invalid": [],
+        "digest": "ad471bb3cb2783c0c21182b9d2d3e2afd5323110e09a433444450aa3432a5080",
+        "first": {
+          "implemented": 58,
+          "partial": 1,
+          "unknown": 2,
+          "missing": 1
+        },
+        "logical": 166,
+        "changed_vs_legacy": [
+          "FS01",
+          "FS02",
+          "FS03",
+          "FS05",
+          "FS06",
+          "FS08",
+          "FS10",
+          "MM01",
+          "MM02",
+          "MM03",
+          "PR02",
+          "PR04",
+          "SC02",
+          "IP03",
+          "IP04",
+          "SY01",
+          "SY03",
+          "SY05",
+          "DV01",
+          "DV02",
+          "DV05",
+          "SY06",
+          "MM07",
+          "IO01",
+          "AR06",
+          "CC01",
+          "CC02",
+          "CC03"
+        ]
+      },
+      "revised_semantic": {
+        "basic": {
+          "implemented": 45,
+          "unknown": 16,
+          "partial": 1
+        },
+        "advanced": {
+          "unknown": 14,
+          "implemented": 8
+        },
+        "reviewed": 82,
+        "merits": [],
+        "gaps": [
+          {
+            "id": "FS12",
+            "check": "dynamic",
+            "kind": "fixed_output",
+            "requirement": "从内存管理状态获取空闲量并生成 MemFree",
+            "severity": "P1",
+            "difficulty": "D2",
+            "references": [
+              "kernel/fs/fs.c:239-239",
+              "kernel/fs/fs.c:237-237",
+              "kernel/fs/fs.c:238-238"
+            ],
+            "refs": [
+              "R2",
+              "man-proc_meminfo",
+              "R3"
+            ]
+          }
+        ],
+        "changed": [
+          "FS05",
+          "FS06",
+          "FS08",
+          "MM01",
+          "PR02",
+          "PR04",
+          "IP03",
+          "SY01",
+          "DV01",
+          "SY06",
+          "MM07",
+          "CC03",
+          "MM-A2",
+          "IP-A2",
+          "DV-A2"
+        ],
+        "source": {
+          "tree_sha256": "ae107bd53c844a037476a495da1d74516a5365d32c94f2890023b5c9959857cb",
+          "origins_sha256": "a36a9e0a5db72f8fde13ec78e921cae198a8b27892bcc9abf568d0bb71da1cec",
+          "files": 170,
+          "third_party_files": 20,
+          "unknown_files": 0
+        },
+        "agreement": [
+          163,
+          164
+        ],
+        "invalid": [],
+        "digest": "2eada652d5b88e2c90b474dc424c1429af17b7d16a54ac07c2e8ff9140ac81d5",
+        "first": {
+          "implemented": 58,
+          "partial": 1,
+          "unknown": 2,
+          "missing": 1
+        },
+        "logical": 166,
+        "changed_vs_legacy": [
+          "FS05",
+          "FS06",
+          "FS08",
+          "MM01",
+          "PR02",
+          "PR04",
+          "IP03",
+          "SY01",
+          "DV01",
+          "SY06",
+          "MM07",
+          "CC03"
+        ]
+      },
+      "mapped": {
+        "basic": {
+          "implemented": 44,
+          "unknown": 17,
+          "partial": 1
+        },
+        "advanced": {
+          "unknown": 14,
+          "implemented": 8
+        },
+        "reviewed": 82,
+        "merits": [
+          {
+            "id": "SC05-open",
+            "name": "线程级超时唤醒选择",
+            "refs": [
+              "kernel/process.c:552-552",
+              "kernel/process.c:561-561",
+              "kernel/process.c:565-565",
+              "kernel/process.c:616-616"
+            ]
+          }
+        ],
+        "gaps": [
+          {
+            "id": "FS12",
+            "check": "dynamic",
+            "kind": "fixed_output",
+            "requirement": "从内存管理状态获取空闲量并生成 MemFree",
+            "severity": "P1",
+            "difficulty": "D2",
+            "references": [
+              "kernel/fs/fs.c:239-239",
+              "kernel/fs/fs.c:240-240"
+            ],
+            "refs": [
+              "R2",
+              "man-proc_meminfo",
+              "R3"
+            ]
+          }
+        ],
+        "changed": [
+          "FS05",
+          "FS06",
+          "FS08",
+          "MM03",
+          "PR02",
+          "PR04",
+          "IP03",
+          "SY01",
+          "SY03",
+          "DV01",
+          "SY06",
+          "MM07",
+          "CC03",
+          "MM-A2",
+          "IP-A2",
+          "DV-A2"
+        ],
+        "source": {
+          "tree_sha256": "ae107bd53c844a037476a495da1d74516a5365d32c94f2890023b5c9959857cb",
+          "origins_sha256": "a36a9e0a5db72f8fde13ec78e921cae198a8b27892bcc9abf568d0bb71da1cec",
+          "files": 170,
+          "third_party_files": 20,
+          "unknown_files": 0
+        },
+        "agreement": [
+          164,
+          164
+        ],
+        "invalid": [],
+        "digest": "adb9157fd8ec48adab92f956df7fd468b2241fb519187d2ae09af60b42c23245",
+        "first": {
+          "implemented": 58,
+          "partial": 1,
+          "unknown": 2,
+          "missing": 1
+        },
+        "logical": 170,
+        "changed_vs_legacy": [
+          "FS05",
+          "FS06",
+          "FS08",
+          "MM03",
+          "PR02",
+          "PR04",
+          "IP03",
+          "SY01",
+          "SY03",
+          "DV01",
+          "SY06",
+          "MM07",
+          "CC03"
+        ]
+      }
+    },
+    "mossos": {
+      "legacy": {
+        "basic": {
+          "implemented": 55,
+          "unknown": 7
+        },
+        "advanced": {
+          "implemented": 14,
+          "unknown": 8
+        },
+        "reviewed": 0,
+        "merits": [],
+        "gaps": [],
+        "changed": [],
+        "source": {
+          "tree_sha256": "3e9ea130852495c2da34fbff525e8afd8c219ce7dd0ff7df3f3d39721fe184b2",
+          "origins_sha256": "3845dc7c1c62bc17b15c4c05b397f8a545e3e3228752b9a4a1998b27ed66fa55",
+          "files": 5019,
+          "third_party_files": 4896,
+          "unknown_files": 0
+        },
+        "agreement": [
+          0,
+          0
+        ],
+        "invalid": [],
+        "digest": "8ee16b1565478bff3794de5acba4eb68750da847a899e2bf4870bc57866a8748",
+        "changed_vs_legacy": []
+      },
+      "no-guards": {
+        "basic": {
+          "implemented": 55,
+          "unknown": 7
+        },
+        "advanced": {
+          "implemented": 14,
+          "unknown": 8
+        },
+        "reviewed": 0,
+        "merits": [],
+        "gaps": [],
+        "changed": [],
+        "source": {
+          "tree_sha256": "3e9ea130852495c2da34fbff525e8afd8c219ce7dd0ff7df3f3d39721fe184b2",
+          "origins_sha256": "3845dc7c1c62bc17b15c4c05b397f8a545e3e3228752b9a4a1998b27ed66fa55",
+          "files": 5019,
+          "third_party_files": 4896,
+          "unknown_files": 0
+        },
+        "agreement": [
+          0,
+          0
+        ],
+        "invalid": [],
+        "digest": "c45b1bb6b9997eebd07dfaaf08c3a6740908206e3de85e0f304f3ca0127e8b42",
+        "changed_vs_legacy": []
+      },
+      "no-project": {
+        "basic": {
+          "implemented": 55,
+          "unknown": 7
+        },
+        "advanced": {
+          "implemented": 13,
+          "unknown": 9
+        },
+        "reviewed": 0,
+        "merits": [],
+        "gaps": [],
+        "changed": [],
+        "source": {
+          "tree_sha256": "3e9ea130852495c2da34fbff525e8afd8c219ce7dd0ff7df3f3d39721fe184b2",
+          "origins_sha256": "3845dc7c1c62bc17b15c4c05b397f8a545e3e3228752b9a4a1998b27ed66fa55",
+          "files": 5019,
+          "third_party_files": 4896,
+          "unknown_files": 0
+        },
+        "agreement": [
+          0,
+          0
+        ],
+        "invalid": [],
+        "digest": "37d36e9e115f36a01fda2b195daaed0b8e9256b43a07cd4ee5510915c87070a1",
+        "changed_vs_legacy": []
+      },
+      "shallow": {
+        "basic": {
+          "implemented": 54,
+          "unknown": 8
+        },
+        "advanced": {
+          "implemented": 13,
+          "unknown": 9
+        },
+        "reviewed": 0,
+        "merits": [],
+        "gaps": [],
+        "changed": [],
+        "source": {
+          "tree_sha256": "3e9ea130852495c2da34fbff525e8afd8c219ce7dd0ff7df3f3d39721fe184b2",
+          "origins_sha256": "3845dc7c1c62bc17b15c4c05b397f8a545e3e3228752b9a4a1998b27ed66fa55",
+          "files": 5019,
+          "third_party_files": 4896,
+          "unknown_files": 0
+        },
+        "agreement": [
+          0,
+          0
+        ],
+        "invalid": [],
+        "digest": "75063cf6a320ce15952bd950115acb06488e8db9792c63e7f0211a03a26a289e",
+        "changed_vs_legacy": [
+          "AR07"
+        ]
+      },
+      "coherent": {
+        "basic": {
+          "implemented": 55,
+          "unknown": 7
+        },
+        "advanced": {
+          "implemented": 13,
+          "unknown": 9
+        },
+        "reviewed": 0,
+        "merits": [],
+        "gaps": [],
+        "changed": [],
+        "source": {
+          "tree_sha256": "3e9ea130852495c2da34fbff525e8afd8c219ce7dd0ff7df3f3d39721fe184b2",
+          "origins_sha256": "3845dc7c1c62bc17b15c4c05b397f8a545e3e3228752b9a4a1998b27ed66fa55",
+          "files": 5019,
+          "third_party_files": 4896,
+          "unknown_files": 0
+        },
+        "agreement": [
+          0,
+          0
+        ],
+        "invalid": [],
+        "digest": "108fd6640392dd773bcdfdb70857ccf044b3737069bec5ec349de8d10cbb3712",
+        "changed_vs_legacy": []
+      },
+      "revised_static": {
+        "basic": {
+          "implemented": 55,
+          "unknown": 7
+        },
+        "advanced": {
+          "implemented": 13,
+          "unknown": 9
+        },
+        "reviewed": 0,
+        "merits": [],
+        "gaps": [],
+        "changed": [],
+        "source": {
+          "tree_sha256": "3e9ea130852495c2da34fbff525e8afd8c219ce7dd0ff7df3f3d39721fe184b2",
+          "origins_sha256": "3845dc7c1c62bc17b15c4c05b397f8a545e3e3228752b9a4a1998b27ed66fa55",
+          "files": 5019,
+          "third_party_files": 4896,
+          "unknown_files": 0
+        },
+        "agreement": [
+          0,
+          0
+        ],
+        "invalid": [],
+        "digest": "2227059bf25ea9d30c1122a5858fdcac00390102e7c679eec48c4efe2709125d",
+        "changed_vs_legacy": []
+      },
+      "semantic": {
+        "basic": {
+          "unknown": 29,
+          "implemented": 33
+        },
+        "advanced": {
+          "implemented": 8,
+          "unknown": 14
+        },
+        "reviewed": 80,
+        "merits": [],
+        "gaps": [],
+        "changed": [
+          "FS01",
+          "FS02",
+          "FS06",
+          "FS10",
+          "FS11",
+          "MM01",
+          "MM02",
+          "PR03",
+          "PR04",
+          "PR05",
+          "IP03",
+          "IP04",
+          "SY01",
+          "SY02",
+          "SY03",
+          "SY05",
+          "DV04",
+          "DV05",
+          "AR01",
+          "AR02",
+          "AR05",
+          "SY06",
+          "MM07",
+          "PR06",
+          "FS-A4",
+          "MM-A1",
+          "MM-A2",
+          "PR-A2",
+          "SC-A1",
+          "SC-A2",
+          "IP-A1",
+          "IP-A2",
+          "AR-A1"
+        ],
+        "source": {
+          "tree_sha256": "3e9ea130852495c2da34fbff525e8afd8c219ce7dd0ff7df3f3d39721fe184b2",
+          "origins_sha256": "3845dc7c1c62bc17b15c4c05b397f8a545e3e3228752b9a4a1998b27ed66fa55",
+          "files": 5019,
+          "third_party_files": 4896,
+          "unknown_files": 0
+        },
+        "agreement": [
+          153,
+          154
+        ],
+        "invalid": [
+          "FS02",
+          "MM01",
+          "PR05"
+        ],
+        "digest": "e1e44c001ecc919579f655f70103370892bd12bf3ea29b3207068d58f507d304",
+        "first": {
+          "implemented": 54,
+          "unknown": 8
+        },
+        "logical": 170,
+        "changed_vs_legacy": [
+          "FS01",
+          "FS02",
+          "FS06",
+          "FS10",
+          "FS11",
+          "MM01",
+          "MM02",
+          "PR03",
+          "PR04",
+          "PR05",
+          "IP03",
+          "IP04",
+          "SY01",
+          "SY02",
+          "SY03",
+          "SY05",
+          "DV04",
+          "DV05",
+          "AR01",
+          "AR02",
+          "AR05",
+          "SY06",
+          "MM07",
+          "PR06"
+        ]
+      },
+      "revised_semantic": {
+        "basic": {
+          "implemented": 46,
+          "unknown": 16
+        },
+        "advanced": {
+          "implemented": 13,
+          "unknown": 9
+        },
+        "reviewed": 80,
+        "merits": [],
+        "gaps": [],
+        "changed": [
+          "FS02",
+          "MM01",
+          "MM02",
+          "PR03",
+          "PR04",
+          "PR05",
+          "IP04",
+          "SY03",
+          "DV04",
+          "AR02",
+          "SY06",
+          "MM-A2",
+          "PR-A2",
+          "IP-A1",
+          "AR-A1"
+        ],
+        "source": {
+          "tree_sha256": "3e9ea130852495c2da34fbff525e8afd8c219ce7dd0ff7df3f3d39721fe184b2",
+          "origins_sha256": "3845dc7c1c62bc17b15c4c05b397f8a545e3e3228752b9a4a1998b27ed66fa55",
+          "files": 5019,
+          "third_party_files": 4896,
+          "unknown_files": 0
+        },
+        "agreement": [
+          153,
+          154
+        ],
+        "invalid": [
+          "FS02",
+          "MM01",
+          "PR05"
+        ],
+        "digest": "649b8e2b1f6f607122fbad798eebecc5ebf2706bee90f70a287f52e73bfb2453",
+        "first": {
+          "implemented": 54,
+          "unknown": 8
+        },
+        "logical": 171,
+        "changed_vs_legacy": [
+          "FS02",
+          "MM01",
+          "MM02",
+          "PR03",
+          "PR04",
+          "PR05",
+          "IP04",
+          "SY03",
+          "DV04",
+          "AR02",
+          "SY06"
+        ]
+      },
+      "mapped": {
+        "basic": {
+          "implemented": 47,
+          "unknown": 15
+        },
+        "advanced": {
+          "implemented": 13,
+          "unknown": 9
+        },
+        "reviewed": 80,
+        "merits": [],
+        "gaps": [],
+        "changed": [
+          "FS02",
+          "MM02",
+          "PR03",
+          "PR04",
+          "IP04",
+          "SY03",
+          "AR02",
+          "SY06",
+          "FS14",
+          "AR07",
+          "MM-A2",
+          "PR-A2",
+          "IP-A1",
+          "AR-A1"
+        ],
+        "source": {
+          "tree_sha256": "3e9ea130852495c2da34fbff525e8afd8c219ce7dd0ff7df3f3d39721fe184b2",
+          "origins_sha256": "3845dc7c1c62bc17b15c4c05b397f8a545e3e3228752b9a4a1998b27ed66fa55",
+          "files": 5019,
+          "third_party_files": 4896,
+          "unknown_files": 0
+        },
+        "agreement": [
+          157,
+          158
+        ],
+        "invalid": [
+          "FS02"
+        ],
+        "digest": "e7c89ecee79d0c906ddbba90d50a3d1abed5f310db04d6ca17b1d0d636ca006a",
+        "first": {
+          "implemented": 56,
+          "unknown": 6
+        },
+        "logical": 164,
+        "changed_vs_legacy": [
+          "FS02",
+          "MM02",
+          "PR03",
+          "PR04",
+          "IP04",
+          "SY03",
+          "AR02",
+          "SY06",
+          "FS14",
+          "AR07"
+        ]
+      }
+    },
+    "xv6": {
+      "legacy": {
+        "basic": {
+          "unknown": 4,
+          "implemented": 9,
+          "not_applicable": 49
+        },
+        "advanced": {
+          "not_applicable": 22
+        },
+        "reviewed": 0,
+        "merits": [],
+        "gaps": [],
+        "changed": [],
+        "source": {
+          "tree_sha256": "e6f28044e1ae287290b7d9b32f85f4668acc1c98b553d2986cebe1f45a74865b",
+          "origins_sha256": "b0c2589a146f6304b36840751b6f7d2c309c1c01227e0f2e31d7bc63b750111e",
+          "files": 65,
+          "third_party_files": 0,
+          "unknown_files": 0
+        },
+        "agreement": [
+          0,
+          0
+        ],
+        "invalid": [],
+        "digest": "43d128f3037b202ba917eee8fb8bcbc5499094c508ee5bd2bdc7dd2cd3a00cad",
+        "matches": 9,
+        "verdicts": {
+          "FS01": "unknown",
+          "FS02": "implemented",
+          "FS03": "implemented",
+          "FS04": "implemented",
+          "FS05": "implemented",
+          "PR01": "implemented",
+          "PR02": "implemented",
+          "PR03": "unknown",
+          "PR04": "implemented",
+          "PR05": "unknown",
+          "IP01": "implemented",
+          "SY01": "implemented",
+          "SY07": "unknown"
+        },
+        "wrong_decided": []
+      },
+      "no-guards": {
+        "basic": {
+          "unknown": 4,
+          "implemented": 9,
+          "not_applicable": 49
+        },
+        "advanced": {
+          "not_applicable": 22
+        },
+        "reviewed": 0,
+        "merits": [],
+        "gaps": [],
+        "changed": [],
+        "source": {
+          "tree_sha256": "e6f28044e1ae287290b7d9b32f85f4668acc1c98b553d2986cebe1f45a74865b",
+          "origins_sha256": "b0c2589a146f6304b36840751b6f7d2c309c1c01227e0f2e31d7bc63b750111e",
+          "files": 65,
+          "third_party_files": 0,
+          "unknown_files": 0
+        },
+        "agreement": [
+          0,
+          0
+        ],
+        "invalid": [],
+        "digest": "59671bdae5e9fa63b8b0ebf892da9faef1b5465bced3aad153ea1c1a9f105baf",
+        "matches": 9,
+        "verdicts": {
+          "FS01": "unknown",
+          "FS02": "implemented",
+          "FS03": "implemented",
+          "FS04": "implemented",
+          "FS05": "implemented",
+          "PR01": "implemented",
+          "PR02": "implemented",
+          "PR03": "unknown",
+          "PR04": "implemented",
+          "PR05": "unknown",
+          "IP01": "implemented",
+          "SY01": "implemented",
+          "SY07": "unknown"
+        },
+        "wrong_decided": []
+      },
+      "no-project": {
+        "basic": {
+          "unknown": 4,
+          "implemented": 9,
+          "not_applicable": 49
+        },
+        "advanced": {
+          "not_applicable": 22
+        },
+        "reviewed": 0,
+        "merits": [],
+        "gaps": [],
+        "changed": [],
+        "source": {
+          "tree_sha256": "e6f28044e1ae287290b7d9b32f85f4668acc1c98b553d2986cebe1f45a74865b",
+          "origins_sha256": "b0c2589a146f6304b36840751b6f7d2c309c1c01227e0f2e31d7bc63b750111e",
+          "files": 65,
+          "third_party_files": 0,
+          "unknown_files": 0
+        },
+        "agreement": [
+          0,
+          0
+        ],
+        "invalid": [],
+        "digest": "c0e73d8c9fe4f5c7507cc23ebcfb3cf85596b38a521751ea557217fb6c5e3d05",
+        "matches": 9,
+        "verdicts": {
+          "FS01": "unknown",
+          "FS02": "implemented",
+          "FS03": "implemented",
+          "FS04": "implemented",
+          "FS05": "implemented",
+          "PR01": "implemented",
+          "PR02": "implemented",
+          "PR03": "unknown",
+          "PR04": "implemented",
+          "PR05": "unknown",
+          "IP01": "implemented",
+          "SY01": "implemented",
+          "SY07": "unknown"
+        },
+        "wrong_decided": []
+      },
+      "shallow": {
+        "basic": {
+          "unknown": 4,
+          "implemented": 9,
+          "not_applicable": 49
+        },
+        "advanced": {
+          "not_applicable": 22
+        },
+        "reviewed": 0,
+        "merits": [],
+        "gaps": [],
+        "changed": [],
+        "source": {
+          "tree_sha256": "e6f28044e1ae287290b7d9b32f85f4668acc1c98b553d2986cebe1f45a74865b",
+          "origins_sha256": "b0c2589a146f6304b36840751b6f7d2c309c1c01227e0f2e31d7bc63b750111e",
+          "files": 65,
+          "third_party_files": 0,
+          "unknown_files": 0
+        },
+        "agreement": [
+          0,
+          0
+        ],
+        "invalid": [],
+        "digest": "8604fabcfdce53225512820e51d74d8bbc098f1f7a706fd9327c50ab7cf9a2ef",
+        "matches": 9,
+        "verdicts": {
+          "FS01": "unknown",
+          "FS02": "implemented",
+          "FS03": "implemented",
+          "FS04": "implemented",
+          "FS05": "implemented",
+          "PR01": "implemented",
+          "PR02": "implemented",
+          "PR03": "unknown",
+          "PR04": "implemented",
+          "PR05": "unknown",
+          "IP01": "implemented",
+          "SY01": "implemented",
+          "SY07": "unknown"
+        },
+        "wrong_decided": []
+      },
+      "coherent": {
+        "basic": {
+          "unknown": 4,
+          "implemented": 9,
+          "not_applicable": 49
+        },
+        "advanced": {
+          "not_applicable": 22
+        },
+        "reviewed": 0,
+        "merits": [],
+        "gaps": [],
+        "changed": [],
+        "source": {
+          "tree_sha256": "e6f28044e1ae287290b7d9b32f85f4668acc1c98b553d2986cebe1f45a74865b",
+          "origins_sha256": "b0c2589a146f6304b36840751b6f7d2c309c1c01227e0f2e31d7bc63b750111e",
+          "files": 65,
+          "third_party_files": 0,
+          "unknown_files": 0
+        },
+        "agreement": [
+          0,
+          0
+        ],
+        "invalid": [],
+        "digest": "683459ed228b3d0a1891a2d7a7a2187c9dde4e70347dcc603889752f88bb0f8a",
+        "matches": 9,
+        "verdicts": {
+          "FS01": "unknown",
+          "FS02": "implemented",
+          "FS03": "implemented",
+          "FS04": "implemented",
+          "FS05": "implemented",
+          "PR01": "implemented",
+          "PR02": "implemented",
+          "PR03": "unknown",
+          "PR04": "implemented",
+          "PR05": "unknown",
+          "IP01": "implemented",
+          "SY01": "implemented",
+          "SY07": "unknown"
+        },
+        "wrong_decided": []
+      },
+      "revised_static": {
+        "basic": {
+          "unknown": 4,
+          "implemented": 9,
+          "not_applicable": 49
+        },
+        "advanced": {
+          "not_applicable": 22
+        },
+        "reviewed": 0,
+        "merits": [],
+        "gaps": [],
+        "changed": [],
+        "source": {
+          "tree_sha256": "e6f28044e1ae287290b7d9b32f85f4668acc1c98b553d2986cebe1f45a74865b",
+          "origins_sha256": "b0c2589a146f6304b36840751b6f7d2c309c1c01227e0f2e31d7bc63b750111e",
+          "files": 65,
+          "third_party_files": 0,
+          "unknown_files": 0
+        },
+        "agreement": [
+          0,
+          0
+        ],
+        "invalid": [],
+        "digest": "76dd64c5bbe361fa387f40d99649a43490b1bd294e852de928dbc3fdf0b20430",
+        "matches": 9,
+        "verdicts": {
+          "FS01": "unknown",
+          "FS02": "implemented",
+          "FS03": "implemented",
+          "FS04": "implemented",
+          "FS05": "implemented",
+          "PR01": "implemented",
+          "PR02": "implemented",
+          "PR03": "unknown",
+          "PR04": "implemented",
+          "PR05": "unknown",
+          "IP01": "implemented",
+          "SY01": "implemented",
+          "SY07": "unknown"
+        },
+        "wrong_decided": []
+      },
+      "semantic": {
+        "basic": {
+          "unknown": 8,
+          "not_applicable": 49,
+          "implemented": 5
+        },
+        "advanced": {
+          "not_applicable": 22
+        },
+        "reviewed": 12,
+        "merits": [],
+        "gaps": [],
+        "changed": [
+          "FS02",
+          "FS03",
+          "FS04",
+          "FS05",
+          "PR05",
+          "SY01"
+        ],
+        "source": {
+          "tree_sha256": "e6f28044e1ae287290b7d9b32f85f4668acc1c98b553d2986cebe1f45a74865b",
+          "origins_sha256": "b0c2589a146f6304b36840751b6f7d2c309c1c01227e0f2e31d7bc63b750111e",
+          "files": 65,
+          "third_party_files": 0,
+          "unknown_files": 0
+        },
+        "agreement": [
+          24,
+          24
+        ],
+        "invalid": [],
+        "digest": "d7badd9ada9eefa1fb908c4fd69662283643c0eb7452bc8fbabde041176426d8",
+        "first": {
+          "implemented": 11,
+          "unknown": 1,
+          "partial": 1
+        },
+        "logical": 27,
+        "matches": 5,
+        "verdicts": {
+          "FS01": "unknown",
+          "FS02": "unknown",
+          "FS03": "unknown",
+          "FS04": "unknown",
+          "FS05": "unknown",
+          "PR01": "implemented",
+          "PR02": "implemented",
+          "PR03": "unknown",
+          "PR04": "implemented",
+          "PR05": "implemented",
+          "IP01": "implemented",
+          "SY01": "unknown",
+          "SY07": "unknown"
+        },
+        "wrong_decided": []
+      },
+      "revised_semantic": {
+        "basic": {
+          "unknown": 4,
+          "implemented": 9,
+          "not_applicable": 49
+        },
+        "advanced": {
+          "not_applicable": 22
+        },
+        "reviewed": 12,
+        "merits": [],
+        "gaps": [],
+        "changed": [
+          "FS02",
+          "PR05"
+        ],
+        "source": {
+          "tree_sha256": "e6f28044e1ae287290b7d9b32f85f4668acc1c98b553d2986cebe1f45a74865b",
+          "origins_sha256": "b0c2589a146f6304b36840751b6f7d2c309c1c01227e0f2e31d7bc63b750111e",
+          "files": 65,
+          "third_party_files": 0,
+          "unknown_files": 0
+        },
+        "agreement": [
+          24,
+          24
+        ],
+        "invalid": [],
+        "digest": "68edcfef4ef12c9ddf4c6a7942c54de548a30ea9178f39139e53984f51e990d4",
+        "first": {
+          "implemented": 11,
+          "unknown": 1,
+          "partial": 1
+        },
+        "logical": 27,
+        "matches": 9,
+        "verdicts": {
+          "FS01": "unknown",
+          "FS02": "unknown",
+          "FS03": "implemented",
+          "FS04": "implemented",
+          "FS05": "implemented",
+          "PR01": "implemented",
+          "PR02": "implemented",
+          "PR03": "unknown",
+          "PR04": "implemented",
+          "PR05": "implemented",
+          "IP01": "implemented",
+          "SY01": "implemented",
+          "SY07": "unknown"
+        },
+        "wrong_decided": []
+      },
+      "qwen": {
+        "basic": {
+          "unknown": 7,
+          "not_applicable": 49,
+          "implemented": 6
+        },
+        "advanced": {
+          "not_applicable": 22
+        },
+        "reviewed": 12,
+        "merits": [],
+        "gaps": [],
+        "changed": [
+          "FS02",
+          "FS03",
+          "FS04",
+          "FS05",
+          "PR05"
+        ],
+        "source": {
+          "tree_sha256": "e6f28044e1ae287290b7d9b32f85f4668acc1c98b553d2986cebe1f45a74865b",
+          "origins_sha256": "b0c2589a146f6304b36840751b6f7d2c309c1c01227e0f2e31d7bc63b750111e",
+          "files": 65,
+          "third_party_files": 0,
+          "unknown_files": 0
+        },
+        "agreement": [
+          23,
+          24
+        ],
+        "invalid": [],
+        "digest": "67fd02a7cf92b29597ebe6906da9fb99188a2050d356c7de43c9d6b6a9cd4028",
+        "first": {
+          "implemented": 12,
+          "unknown": 1
+        },
+        "logical": 25,
+        "matches": 6,
+        "verdicts": {
+          "FS01": "unknown",
+          "FS02": "unknown",
+          "FS03": "unknown",
+          "FS04": "unknown",
+          "FS05": "unknown",
+          "PR01": "implemented",
+          "PR02": "implemented",
+          "PR03": "unknown",
+          "PR04": "implemented",
+          "PR05": "implemented",
+          "IP01": "implemented",
+          "SY01": "implemented",
+          "SY07": "unknown"
+        },
+        "wrong_decided": []
+      },
+      "revised_qwen": {
+        "basic": {
+          "unknown": 6,
+          "implemented": 7,
+          "not_applicable": 49
+        },
+        "advanced": {
+          "not_applicable": 22
+        },
+        "reviewed": 12,
+        "merits": [],
+        "gaps": [],
+        "changed": [
+          "FS02",
+          "FS03",
+          "FS04",
+          "PR05"
+        ],
+        "source": {
+          "tree_sha256": "e6f28044e1ae287290b7d9b32f85f4668acc1c98b553d2986cebe1f45a74865b",
+          "origins_sha256": "b0c2589a146f6304b36840751b6f7d2c309c1c01227e0f2e31d7bc63b750111e",
+          "files": 65,
+          "third_party_files": 0,
+          "unknown_files": 0
+        },
+        "agreement": [
+          23,
+          24
+        ],
+        "invalid": [],
+        "digest": "8f068bd18dbbf1c36c78560fdf4a56b1a5fe37962938a04e90b8c6b4a1282a69",
+        "first": {
+          "implemented": 12,
+          "unknown": 1
+        },
+        "logical": 25,
+        "matches": 7,
+        "verdicts": {
+          "FS01": "unknown",
+          "FS02": "unknown",
+          "FS03": "unknown",
+          "FS04": "unknown",
+          "FS05": "implemented",
+          "PR01": "implemented",
+          "PR02": "implemented",
+          "PR03": "unknown",
+          "PR04": "implemented",
+          "PR05": "implemented",
+          "IP01": "implemented",
+          "SY01": "implemented",
+          "SY07": "unknown"
+        },
+        "wrong_decided": []
+      },
+      "mapped": {
+        "basic": {
+          "unknown": 5,
+          "implemented": 8,
+          "not_applicable": 49
+        },
+        "advanced": {
+          "not_applicable": 22
+        },
+        "reviewed": 12,
+        "merits": [],
+        "gaps": [],
+        "changed": [
+          "FS02",
+          "FS04",
+          "PR05"
+        ],
+        "source": {
+          "tree_sha256": "e6f28044e1ae287290b7d9b32f85f4668acc1c98b553d2986cebe1f45a74865b",
+          "origins_sha256": "b0c2589a146f6304b36840751b6f7d2c309c1c01227e0f2e31d7bc63b750111e",
+          "files": 65,
+          "third_party_files": 0,
+          "unknown_files": 0
+        },
+        "agreement": [
+          24,
+          24
+        ],
+        "invalid": [],
+        "digest": "2302449ead2358141b093a6cc2fefe431aab35b9091b59fe41070abf167bd2c7",
+        "first": {
+          "implemented": 11,
+          "unknown": 1,
+          "partial": 1
+        },
+        "logical": 24,
+        "matches": 8,
+        "verdicts": {
+          "FS01": "unknown",
+          "FS02": "unknown",
+          "FS03": "implemented",
+          "FS04": "unknown",
+          "FS05": "implemented",
+          "PR01": "implemented",
+          "PR02": "implemented",
+          "PR03": "unknown",
+          "PR04": "implemented",
+          "PR05": "implemented",
+          "IP01": "implemented",
+          "SY01": "implemented",
+          "SY07": "unknown"
+        },
+        "wrong_decided": []
+      }
+    },
+    "rcore": {
+      "legacy": {
+        "basic": {
+          "unknown": 13,
+          "not_applicable": 49
+        },
+        "advanced": {
+          "not_applicable": 22
+        },
+        "reviewed": 0,
+        "merits": [],
+        "gaps": [],
+        "changed": [],
+        "source": {
+          "tree_sha256": "3a599ab631843e26b6daa3c459aa6e2bb22d43b71ce75a0c2d68c809d514b3a5",
+          "origins_sha256": "190bbad4418aa28cb7bdc381ddbbb819ee3684f221fd09c70d4cd94459a5aeca",
+          "files": 108,
+          "third_party_files": 0,
+          "unknown_files": 0
+        },
+        "agreement": [
+          0,
+          0
+        ],
+        "invalid": [],
+        "digest": "36730a151bf3fc588c28fc707377b8f84a7841cc79fc12406e500f988087bec0",
+        "matches": 0,
+        "verdicts": {
+          "FS01": "unknown",
+          "FS02": "unknown",
+          "FS03": "unknown",
+          "FS04": "unknown",
+          "FS05": "unknown",
+          "PR01": "unknown",
+          "PR02": "unknown",
+          "PR03": "unknown",
+          "PR04": "unknown",
+          "PR05": "unknown",
+          "IP01": "unknown",
+          "SY01": "unknown",
+          "SY07": "unknown"
+        },
+        "wrong_decided": []
+      },
+      "no-guards": {
+        "basic": {
+          "unknown": 13,
+          "not_applicable": 49
+        },
+        "advanced": {
+          "not_applicable": 22
+        },
+        "reviewed": 0,
+        "merits": [],
+        "gaps": [],
+        "changed": [],
+        "source": {
+          "tree_sha256": "3a599ab631843e26b6daa3c459aa6e2bb22d43b71ce75a0c2d68c809d514b3a5",
+          "origins_sha256": "190bbad4418aa28cb7bdc381ddbbb819ee3684f221fd09c70d4cd94459a5aeca",
+          "files": 108,
+          "third_party_files": 0,
+          "unknown_files": 0
+        },
+        "agreement": [
+          0,
+          0
+        ],
+        "invalid": [],
+        "digest": "9588b35c5ba6e873cd4ef7b15942f311ae95c8b13464ce05e1f562937f4c8923",
+        "matches": 0,
+        "verdicts": {
+          "FS01": "unknown",
+          "FS02": "unknown",
+          "FS03": "unknown",
+          "FS04": "unknown",
+          "FS05": "unknown",
+          "PR01": "unknown",
+          "PR02": "unknown",
+          "PR03": "unknown",
+          "PR04": "unknown",
+          "PR05": "unknown",
+          "IP01": "unknown",
+          "SY01": "unknown",
+          "SY07": "unknown"
+        },
+        "wrong_decided": []
+      },
+      "no-project": {
+        "basic": {
+          "unknown": 13,
+          "not_applicable": 49
+        },
+        "advanced": {
+          "not_applicable": 22
+        },
+        "reviewed": 0,
+        "merits": [],
+        "gaps": [],
+        "changed": [],
+        "source": {
+          "tree_sha256": "3a599ab631843e26b6daa3c459aa6e2bb22d43b71ce75a0c2d68c809d514b3a5",
+          "origins_sha256": "190bbad4418aa28cb7bdc381ddbbb819ee3684f221fd09c70d4cd94459a5aeca",
+          "files": 108,
+          "third_party_files": 0,
+          "unknown_files": 0
+        },
+        "agreement": [
+          0,
+          0
+        ],
+        "invalid": [],
+        "digest": "79fcf83d4565d4e23793be09a470363519ffaf7eac290f55a1cf99a9241b6ffa",
+        "matches": 0,
+        "verdicts": {
+          "FS01": "unknown",
+          "FS02": "unknown",
+          "FS03": "unknown",
+          "FS04": "unknown",
+          "FS05": "unknown",
+          "PR01": "unknown",
+          "PR02": "unknown",
+          "PR03": "unknown",
+          "PR04": "unknown",
+          "PR05": "unknown",
+          "IP01": "unknown",
+          "SY01": "unknown",
+          "SY07": "unknown"
+        },
+        "wrong_decided": []
+      },
+      "shallow": {
+        "basic": {
+          "unknown": 13,
+          "not_applicable": 49
+        },
+        "advanced": {
+          "not_applicable": 22
+        },
+        "reviewed": 0,
+        "merits": [],
+        "gaps": [],
+        "changed": [],
+        "source": {
+          "tree_sha256": "3a599ab631843e26b6daa3c459aa6e2bb22d43b71ce75a0c2d68c809d514b3a5",
+          "origins_sha256": "190bbad4418aa28cb7bdc381ddbbb819ee3684f221fd09c70d4cd94459a5aeca",
+          "files": 108,
+          "third_party_files": 0,
+          "unknown_files": 0
+        },
+        "agreement": [
+          0,
+          0
+        ],
+        "invalid": [],
+        "digest": "891e933d8167079448b04316ce4e76c1253e190b75f4fdd473409ce2aad79f27",
+        "matches": 0,
+        "verdicts": {
+          "FS01": "unknown",
+          "FS02": "unknown",
+          "FS03": "unknown",
+          "FS04": "unknown",
+          "FS05": "unknown",
+          "PR01": "unknown",
+          "PR02": "unknown",
+          "PR03": "unknown",
+          "PR04": "unknown",
+          "PR05": "unknown",
+          "IP01": "unknown",
+          "SY01": "unknown",
+          "SY07": "unknown"
+        },
+        "wrong_decided": []
+      },
+      "coherent": {
+        "basic": {
+          "unknown": 13,
+          "not_applicable": 49
+        },
+        "advanced": {
+          "not_applicable": 22
+        },
+        "reviewed": 0,
+        "merits": [],
+        "gaps": [],
+        "changed": [],
+        "source": {
+          "tree_sha256": "3a599ab631843e26b6daa3c459aa6e2bb22d43b71ce75a0c2d68c809d514b3a5",
+          "origins_sha256": "190bbad4418aa28cb7bdc381ddbbb819ee3684f221fd09c70d4cd94459a5aeca",
+          "files": 108,
+          "third_party_files": 0,
+          "unknown_files": 0
+        },
+        "agreement": [
+          0,
+          0
+        ],
+        "invalid": [],
+        "digest": "9c44a2e9110ff7d6d47b78afe3f620bb99e9382f8042d4ca5ee0190f0e6a5645",
+        "matches": 0,
+        "verdicts": {
+          "FS01": "unknown",
+          "FS02": "unknown",
+          "FS03": "unknown",
+          "FS04": "unknown",
+          "FS05": "unknown",
+          "PR01": "unknown",
+          "PR02": "unknown",
+          "PR03": "unknown",
+          "PR04": "unknown",
+          "PR05": "unknown",
+          "IP01": "unknown",
+          "SY01": "unknown",
+          "SY07": "unknown"
+        },
+        "wrong_decided": []
+      },
+      "revised_static": {
+        "basic": {
+          "unknown": 12,
+          "not_applicable": 49,
+          "implemented": 1
+        },
+        "advanced": {
+          "not_applicable": 22
+        },
+        "reviewed": 0,
+        "merits": [],
+        "gaps": [],
+        "changed": [],
+        "source": {
+          "tree_sha256": "3a599ab631843e26b6daa3c459aa6e2bb22d43b71ce75a0c2d68c809d514b3a5",
+          "origins_sha256": "190bbad4418aa28cb7bdc381ddbbb819ee3684f221fd09c70d4cd94459a5aeca",
+          "files": 108,
+          "third_party_files": 0,
+          "unknown_files": 0
+        },
+        "agreement": [
+          0,
+          0
+        ],
+        "invalid": [],
+        "digest": "462a93039962395a0216f629347c4ec9f5870e02aa914744acf833b2ff1d9d8f",
+        "matches": 1,
+        "verdicts": {
+          "FS01": "unknown",
+          "FS02": "unknown",
+          "FS03": "unknown",
+          "FS04": "unknown",
+          "FS05": "unknown",
+          "PR01": "unknown",
+          "PR02": "unknown",
+          "PR03": "unknown",
+          "PR04": "unknown",
+          "PR05": "implemented",
+          "IP01": "unknown",
+          "SY01": "unknown",
+          "SY07": "unknown"
+        },
+        "wrong_decided": []
+      },
+      "semantic": {
+        "basic": {
+          "unknown": 13,
+          "not_applicable": 49
+        },
+        "advanced": {
+          "not_applicable": 22
+        },
+        "reviewed": 2,
+        "merits": [],
+        "gaps": [],
+        "changed": [],
+        "source": {
+          "tree_sha256": "3a599ab631843e26b6daa3c459aa6e2bb22d43b71ce75a0c2d68c809d514b3a5",
+          "origins_sha256": "190bbad4418aa28cb7bdc381ddbbb819ee3684f221fd09c70d4cd94459a5aeca",
+          "files": 108,
+          "third_party_files": 0,
+          "unknown_files": 0
+        },
+        "agreement": [
+          4,
+          4
+        ],
+        "invalid": [],
+        "digest": "d0e8da39a103db69447c197889f0932beeb03822146624771b6a7923e373fc5a",
+        "first": {
+          "unknown": 11,
+          "implemented": 1,
+          "partial": 1
+        },
+        "logical": 4,
+        "matches": 0,
+        "verdicts": {
+          "FS01": "unknown",
+          "FS02": "unknown",
+          "FS03": "unknown",
+          "FS04": "unknown",
+          "FS05": "unknown",
+          "PR01": "unknown",
+          "PR02": "unknown",
+          "PR03": "unknown",
+          "PR04": "unknown",
+          "PR05": "unknown",
+          "IP01": "unknown",
+          "SY01": "unknown",
+          "SY07": "unknown"
+        },
+        "wrong_decided": []
+      },
+      "revised_semantic": {
+        "basic": {
+          "unknown": 5,
+          "implemented": 8,
+          "not_applicable": 49
+        },
+        "advanced": {
+          "not_applicable": 22
+        },
+        "reviewed": 12,
+        "merits": [],
+        "gaps": [],
+        "changed": [
+          "FS02",
+          "FS03",
+          "FS05",
+          "PR01",
+          "PR02",
+          "PR04",
+          "IP01"
+        ],
+        "source": {
+          "tree_sha256": "3a599ab631843e26b6daa3c459aa6e2bb22d43b71ce75a0c2d68c809d514b3a5",
+          "origins_sha256": "190bbad4418aa28cb7bdc381ddbbb819ee3684f221fd09c70d4cd94459a5aeca",
+          "files": 108,
+          "third_party_files": 0,
+          "unknown_files": 0
+        },
+        "agreement": [
+          23,
+          24
+        ],
+        "invalid": [],
+        "digest": "bf924f2c05adb134a8db69885a42caf5b140419f5e8693f1b0ff6a00ef60ca44",
+        "first": {
+          "implemented": 10,
+          "unknown": 2,
+          "partial": 1
+        },
+        "logical": 24,
+        "matches": 8,
+        "verdicts": {
+          "FS01": "unknown",
+          "FS02": "implemented",
+          "FS03": "implemented",
+          "FS04": "unknown",
+          "FS05": "implemented",
+          "PR01": "implemented",
+          "PR02": "implemented",
+          "PR03": "unknown",
+          "PR04": "implemented",
+          "PR05": "implemented",
+          "IP01": "implemented",
+          "SY01": "unknown",
+          "SY07": "unknown"
+        },
+        "wrong_decided": []
+      },
+      "qwen": {
+        "basic": {
+          "unknown": 13,
+          "not_applicable": 49
+        },
+        "advanced": {
+          "not_applicable": 22
+        },
+        "reviewed": 2,
+        "merits": [],
+        "gaps": [],
+        "changed": [],
+        "source": {
+          "tree_sha256": "3a599ab631843e26b6daa3c459aa6e2bb22d43b71ce75a0c2d68c809d514b3a5",
+          "origins_sha256": "190bbad4418aa28cb7bdc381ddbbb819ee3684f221fd09c70d4cd94459a5aeca",
+          "files": 108,
+          "third_party_files": 0,
+          "unknown_files": 0
+        },
+        "agreement": [
+          4,
+          4
+        ],
+        "invalid": [],
+        "digest": "a3573f7da01a49742de5cb62f2a80be85c044014a515ee9cf557af1aeb533d3f",
+        "first": {
+          "unknown": 11,
+          "implemented": 1,
+          "partial": 1
+        },
+        "logical": 4,
+        "matches": 0,
+        "verdicts": {
+          "FS01": "unknown",
+          "FS02": "unknown",
+          "FS03": "unknown",
+          "FS04": "unknown",
+          "FS05": "unknown",
+          "PR01": "unknown",
+          "PR02": "unknown",
+          "PR03": "unknown",
+          "PR04": "unknown",
+          "PR05": "unknown",
+          "IP01": "unknown",
+          "SY01": "unknown",
+          "SY07": "unknown"
+        },
+        "wrong_decided": []
+      },
+      "revised_qwen": {
+        "basic": {
+          "unknown": 8,
+          "implemented": 5,
+          "not_applicable": 49
+        },
+        "advanced": {
+          "not_applicable": 22
+        },
+        "reviewed": 12,
+        "merits": [],
+        "gaps": [],
+        "changed": [
+          "FS05",
+          "PR01",
+          "PR04",
+          "IP01"
+        ],
+        "source": {
+          "tree_sha256": "3a599ab631843e26b6daa3c459aa6e2bb22d43b71ce75a0c2d68c809d514b3a5",
+          "origins_sha256": "190bbad4418aa28cb7bdc381ddbbb819ee3684f221fd09c70d4cd94459a5aeca",
+          "files": 108,
+          "third_party_files": 0,
+          "unknown_files": 0
+        },
+        "agreement": [
+          23,
+          24
+        ],
+        "invalid": [],
+        "digest": "3bc9fca876a2b4b742c073b6f97bdddd3a911bdc89d036b490b35261e4cc3d5d",
+        "first": {
+          "implemented": 10,
+          "unknown": 2,
+          "partial": 1
+        },
+        "logical": 24,
+        "matches": 5,
+        "verdicts": {
+          "FS01": "unknown",
+          "FS02": "unknown",
+          "FS03": "unknown",
+          "FS04": "unknown",
+          "FS05": "implemented",
+          "PR01": "implemented",
+          "PR02": "unknown",
+          "PR03": "unknown",
+          "PR04": "implemented",
+          "PR05": "implemented",
+          "IP01": "implemented",
+          "SY01": "unknown",
+          "SY07": "unknown"
+        },
+        "wrong_decided": []
+      },
+      "mapped": {
+        "basic": {
+          "unknown": 4,
+          "implemented": 9,
+          "not_applicable": 49
+        },
+        "advanced": {
+          "not_applicable": 22
+        },
+        "reviewed": 12,
+        "merits": [],
+        "gaps": [],
+        "changed": [
+          "FS02",
+          "FS03",
+          "FS04",
+          "FS05",
+          "PR01",
+          "PR02",
+          "PR04",
+          "IP01"
+        ],
+        "source": {
+          "tree_sha256": "3a599ab631843e26b6daa3c459aa6e2bb22d43b71ce75a0c2d68c809d514b3a5",
+          "origins_sha256": "190bbad4418aa28cb7bdc381ddbbb819ee3684f221fd09c70d4cd94459a5aeca",
+          "files": 108,
+          "third_party_files": 0,
+          "unknown_files": 0
+        },
+        "agreement": [
+          24,
+          24
+        ],
+        "invalid": [],
+        "digest": "141ed9b40911422e348a6c77694683a182551d0edb4a2bb5be708971d939c6aa",
+        "first": {
+          "implemented": 11,
+          "unknown": 1,
+          "partial": 1
+        },
+        "logical": 24,
+        "matches": 9,
+        "verdicts": {
+          "FS01": "unknown",
+          "FS02": "implemented",
+          "FS03": "implemented",
+          "FS04": "implemented",
+          "FS05": "implemented",
+          "PR01": "implemented",
+          "PR02": "implemented",
+          "PR03": "unknown",
+          "PR04": "implemented",
+          "PR05": "implemented",
+          "IP01": "implemented",
+          "SY01": "unknown",
+          "SY07": "unknown"
+        },
+        "wrong_decided": []
+      }
+    }
+  },
+  "audit": {
+    "semantic_reports": 175,
+    "logical": 1559,
+    "physical": 1163,
+    "failed": 0,
+    "estimated_rmb": 2.650278,
+    "breakdown": {
+      "controls/deepseek-v4.1-flash": {
+        "attempts": 175,
+        "input_tokens": 136395,
+        "cached_tokens": 105600,
+        "output_tokens": 18124,
+        "missing_usage": 0,
+        "estimated_rmb": 0.248822
+      },
+      "final/deepseek-v4.1-flash": {
+        "attempts": 382,
+        "input_tokens": 838033,
+        "cached_tokens": 785664,
+        "output_tokens": 45215,
+        "missing_usage": 0,
+        "estimated_rmb": 0.780724
+      },
+      "qwen/qwen3.8-flash": {
+        "attempts": 29,
+        "input_tokens": 61133,
+        "cached_tokens": 26624,
+        "output_tokens": 5626,
+        "missing_usage": 0,
+        "estimated_rmb": 0.075072
+      },
+      "revision/qwen3.8-flash": {
+        "attempts": 20,
+        "input_tokens": 28286,
+        "cached_tokens": 7168,
+        "output_tokens": 3722,
+        "missing_usage": 0,
+        "estimated_rmb": 0.044999
+      },
+      "revision/deepseek-v4.1-flash": {
+        "attempts": 21,
+        "input_tokens": 29151,
+        "cached_tokens": 16896,
+        "output_tokens": 2273,
+        "missing_usage": 0,
+        "estimated_rmb": 0.049452
+      },
+      "semantic/deepseek-v4.1-flash": {
+        "attempts": 367,
+        "input_tokens": 778575,
+        "cached_tokens": 458112,
+        "output_tokens": 44313,
+        "missing_usage": 0,
+        "estimated_rmb": 1.178675
+      },
+      "stateful/deepseek-v4.1-flash": {
+        "attempts": 169,
+        "input_tokens": 149070,
+        "cached_tokens": 112384,
+        "output_tokens": 19276,
+        "missing_usage": 0,
+        "estimated_rmb": 0.272534
+      }
+    }
+  }
+}

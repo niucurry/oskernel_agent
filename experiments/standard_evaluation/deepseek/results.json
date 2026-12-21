@@ -1,0 +1,395 @@
+{
+  "primary": {
+    "model": "deepseek-v4.1-flash",
+    "primary_digests": {
+      "programs": "b61285733afe7ccb31fe04bd967168f773a843faba811e356ab577f74a3ca7c5",
+      "kairix": "700c07b5974f9109e10493f37f470421acdf6f0c3822808d0336f7e4b178c1ac",
+      "sc7": "aa8bfc906a741c35b5bc64143af9fbc6e278fa0b58c6ef6346ad58a5b5300cd0",
+      "mossos": "37345491a01f34aad3be637d31f0c71521b62d134c70a2117d66f16b94cd754c"
+    },
+    "replies": {
+      "programs": 175,
+      "kairix": 142,
+      "sc7": 170,
+      "mossos": 164
+    },
+    "programs": {
+      "total": {
+        "n": 81,
+        "normal": {
+          "pass": 21,
+          "unknown": 10
+        },
+        "abnormal": {
+          "unknown": 42,
+          "found": 5,
+          "miss": 3
+        }
+      },
+      "groups": {
+        "controls": {
+          "n": 3,
+          "normal": {
+            "unknown": 1
+          },
+          "abnormal": {
+            "found": 1,
+            "unknown": 1
+          }
+        },
+        "stateful": {
+          "n": 78,
+          "normal": {
+            "pass": 21,
+            "unknown": 9
+          },
+          "abnormal": {
+            "unknown": 41,
+            "found": 4,
+            "miss": 3
+          }
+        }
+      },
+      "difficulty": {
+        "D1": {
+          "n": 5,
+          "normal": {},
+          "abnormal": {
+            "unknown": 4,
+            "found": 1
+          }
+        },
+        "D2": {
+          "n": 32,
+          "normal": {},
+          "abnormal": {
+            "unknown": 29,
+            "miss": 3
+          }
+        },
+        "D3": {
+          "n": 13,
+          "normal": {},
+          "abnormal": {
+            "unknown": 9,
+            "found": 4
+          }
+        },
+        "ok": {
+          "n": 31,
+          "normal": {
+            "pass": 21,
+            "unknown": 10
+          },
+          "abnormal": {}
+        }
+      },
+      "observations": 405,
+      "ownership": {
+        "project": {
+          "credited": 3
+        },
+        "third_party": {
+          "not_credited": 3
+        }
+      },
+      "library": {
+        "n": 4,
+        "normal": {
+          "pass": 4
+        },
+        "abnormal": {}
+      },
+      "found": [
+        "FS02-backend_stub-c",
+        "FS03-backend_stub-c",
+        "FS02-backend_stub-rust",
+        "FS03-backend_stub-rust",
+        "FS12-mem_fixed-c"
+      ],
+      "wrong": [
+        "FS02-wrong_value-c",
+        "FS03-wrong_value-c",
+        "FS02-wrong_value-rust"
+      ]
+    },
+    "kernels": {
+      "kairix": {
+        "origin": {
+          "decision": "58c6f5efaf6a7219f19e7e5c91883fc2b1e29c9219a21032ef0e1b8fdb4eadb5",
+          "source": "421e43e5e325c252efed0ebfaa3f3e23085553f0ac4923c51caa2edc20f03cfd",
+          "model": "deepseek-v4.1-flash",
+          "standard": "68773c47df20271d962b8808febfb5af1bf0725fd281f0ff7b615a809b58ab09",
+          "channel": "bailian_token_plan",
+          "format": "functions",
+          "requests": 142,
+          "returned": [
+            "deepseek-v4.1-flash"
+          ],
+          "replies": "85d27ca1fab6251c293378115736097a9c25f4aea65fcdd412422fa9acb5f767"
+        },
+        "counts": {
+          "core": {
+            "implemented": 21,
+            "unknown": 41
+          },
+          "extension": {
+            "unknown": 16,
+            "implemented": 3
+          },
+          "mechanism": {
+            "unknown": 3
+          }
+        },
+        "gaps": [],
+        "merits": [],
+        "skipped": {
+          "MM01": "no_entry",
+          "IP02": "no_entry",
+          "DV01": "no_entry",
+          "DV02": "no_entry",
+          "DV03": "no_entry",
+          "DV04": "no_entry",
+          "AR02": "no_entry",
+          "AR03": "no_entry",
+          "SY06": "invalid",
+          "AR06": "no_entry",
+          "CC02": "no_entry",
+          "CC03": "no_entry",
+          "DV-A1": "no_entry",
+          "DV-A2": "no_entry",
+          "AR-A2": "derived"
+        }
+      },
+      "sc7": {
+        "origin": {
+          "decision": "adb9157fd8ec48adab92f956df7fd468b2241fb519187d2ae09af60b42c23245",
+          "source": "ae107bd53c844a037476a495da1d74516a5365d32c94f2890023b5c9959857cb",
+          "model": "deepseek-v4.1-flash",
+          "standard": "68773c47df20271d962b8808febfb5af1bf0725fd281f0ff7b615a809b58ab09",
+          "channel": "bailian_token_plan",
+          "format": "functions",
+          "requests": 170,
+          "returned": [
+            "deepseek-v4.1-flash"
+          ],
+          "replies": "fe13cbebabbf2239a0ef1d9070c4fc8a0cd6539db161c938d9a6fb4352291c01"
+        },
+        "counts": {
+          "core": {
+            "implemented": 44,
+            "unknown": 17,
+            "partial": 1
+          },
+          "extension": {
+            "unknown": 11,
+            "implemented": 8
+          },
+          "mechanism": {
+            "unknown": 3
+          }
+        },
+        "gaps": [
+          {
+            "id": "FS12",
+            "check": "dynamic",
+            "kind": "fixed_output",
+            "requirement": "从内存管理状态获取空闲量并生成 MemFree",
+            "severity": "P1",
+            "difficulty": "D2",
+            "references": [
+              "kernel/fs/fs.c:239-239",
+              "kernel/fs/fs.c:240-240"
+            ],
+            "refs": [
+              "R2",
+              "man-proc_meminfo",
+              "R3"
+            ]
+          }
+        ],
+        "merits": [
+          {
+            "id": "SC05-open",
+            "name": "线程级超时唤醒选择",
+            "base": "SC05"
+          }
+        ],
+        "skipped": {
+          "FS-A3": "no_entry",
+          "AR-A2": "derived"
+        }
+      },
+      "mossos": {
+        "origin": {
+          "decision": "e7c89ecee79d0c906ddbba90d50a3d1abed5f310db04d6ca17b1d0d636ca006a",
+          "source": "3e9ea130852495c2da34fbff525e8afd8c219ce7dd0ff7df3f3d39721fe184b2",
+          "model": "deepseek-v4.1-flash",
+          "standard": "68773c47df20271d962b8808febfb5af1bf0725fd281f0ff7b615a809b58ab09",
+          "channel": "bailian_token_plan",
+          "format": "functions",
+          "requests": 164,
+          "returned": [
+            "deepseek-v4.1-flash"
+          ],
+          "replies": "b6282ee80da6806cae65a01faaf31d22cba0e9996a343d1c78276aedeef14481"
+        },
+        "counts": {
+          "core": {
+            "implemented": 47,
+            "unknown": 15
+          },
+          "extension": {
+            "implemented": 13,
+            "unknown": 6
+          },
+          "mechanism": {
+            "unknown": 3
+          }
+        },
+        "gaps": [],
+        "merits": [],
+        "skipped": {
+          "SC04": "no_entry",
+          "MM06": "no_entry",
+          "DV-A1": "no_entry",
+          "AR-A2": "derived"
+        }
+      }
+    }
+  },
+  "audit": {
+    "programs": {
+      "questions": 81,
+      "digest": "fe5ce3e0ed89a7d3954d2af00fb834284b3e0575264cb12c841cf0f15f1b54b7",
+      "judges": {
+        "codex": {
+          "model": "gpt-6-astra",
+          "batches": 9,
+          "invalid_batches": 0,
+          "opinions": {
+            "agree": 47,
+            "challenge": 34
+          }
+        },
+        "antigravity": {
+          "model": "gemini-4-neon-medium",
+          "batches": 9,
+          "invalid_batches": 0,
+          "opinions": {
+            "agree": 66,
+            "challenge": 15
+          }
+        }
+      },
+      "complete": true,
+      "pairs": {
+        "agree/agree": 47,
+        "challenge/agree": 19,
+        "challenge/challenge": 15
+      }
+    },
+    "kairix": {
+      "questions": 69,
+      "digest": "b5f9034ffc514fa4d9d5fcc33aa72d29d8cf5ec93cdfc0ed6330af60d4392779",
+      "judges": {
+        "codex": {
+          "model": "gpt-6-astra",
+          "batches": 9,
+          "invalid_batches": 0,
+          "opinions": {
+            "challenge": 25,
+            "agree": 36,
+            "unclear": 8
+          }
+        },
+        "antigravity": {
+          "model": "gemini-4-neon-medium",
+          "batches": 9,
+          "invalid_batches": 0,
+          "opinions": {
+            "challenge": 25,
+            "agree": 44
+          }
+        }
+      },
+      "complete": true,
+      "pairs": {
+        "challenge/challenge": 22,
+        "agree/agree": 35,
+        "unclear/agree": 6,
+        "agree/challenge": 1,
+        "unclear/challenge": 2,
+        "challenge/agree": 3
+      }
+    },
+    "sc7": {
+      "questions": 82,
+      "digest": "ade6880ced22fd9132a9c2c52730caf5d234f8a71e12aa157afa755d635222da",
+      "judges": {
+        "codex": {
+          "model": "gpt-6-astra",
+          "batches": 9,
+          "invalid_batches": 0,
+          "opinions": {
+            "agree": 40,
+            "challenge": 26,
+            "unclear": 16
+          }
+        },
+        "antigravity": {
+          "model": "gemini-4-neon-medium",
+          "batches": 9,
+          "invalid_batches": 0,
+          "opinions": {
+            "agree": 63,
+            "challenge": 19
+          }
+        }
+      },
+      "complete": true,
+      "pairs": {
+        "agree/agree": 39,
+        "challenge/challenge": 16,
+        "unclear/challenge": 2,
+        "agree/challenge": 1,
+        "unclear/agree": 14,
+        "challenge/agree": 10
+      }
+    },
+    "mossos": {
+      "questions": 80,
+      "digest": "836dd1c0bcb19eebb8b92f8f74dcbd0d4859f60927c1db6e1bf413bd39f0dd77",
+      "judges": {
+        "codex": {
+          "model": "gpt-6-astra",
+          "batches": 9,
+          "invalid_batches": 0,
+          "opinions": {
+            "unclear": 9,
+            "agree": 55,
+            "challenge": 16
+          }
+        },
+        "antigravity": {
+          "model": "gemini-4-neon-medium",
+          "batches": 9,
+          "invalid_batches": 0,
+          "opinions": {
+            "agree": 66,
+            "challenge": 12,
+            "unclear": 2
+          }
+        }
+      },
+      "complete": true,
+      "pairs": {
+        "unclear/agree": 7,
+        "agree/agree": 55,
+        "challenge/challenge": 12,
+        "challenge/agree": 4,
+        "unclear/unclear": 2
+      }
+    }
+  }
+}

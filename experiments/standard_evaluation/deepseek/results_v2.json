@@ -1,0 +1,2068 @@
+{
+  "primary": {
+    "version": "bailian-v2",
+    "model": "deepseek-v4.1-flash",
+    "programs_comparison": {
+      "bailian_v1_dual": {
+        "n": 81,
+        "requests": 175,
+        "normal": {
+          "pass": 21,
+          "unknown": 10
+        },
+        "abnormal": {
+          "unknown": 42,
+          "found": 5,
+          "miss": 3
+        },
+        "metrics": {
+          "tp": 21,
+          "fp": 3,
+          "tn": 5,
+          "fn": 0,
+          "unknown_pos": 10,
+          "unknown_neg": 42,
+          "coverage": 0.358,
+          "overall_accuracy": 0.321,
+          "selective_accuracy": 0.8966,
+          "positive_recall": 0.6774,
+          "defect_recall": 0.1,
+          "implemented_precision": 0.875,
+          "defect_precision": 1.0,
+          "implemented_f1": 0.7636,
+          "defect_f1": 0.1818,
+          "false_pass_rate": 0.06
+        },
+        "difficulty": {
+          "D1": {
+            "unknown": 4,
+            "found": 1
+          },
+          "D2": {
+            "unknown": 29,
+            "miss": 3
+          },
+          "D3": {
+            "unknown": 9,
+            "found": 4
+          },
+          "ok": {
+            "pass": 21,
+            "unknown": 10
+          }
+        },
+        "grade_accuracy": {
+          "D3": 4,
+          "D1": 1
+        },
+        "ownership": {
+          "project": {
+            "credited": 3
+          },
+          "third_party": {
+            "not_credited": 3
+          }
+        },
+        "library": {
+          "pass": 4
+        },
+        "found": [
+          "FS02-backend_stub-c",
+          "FS03-backend_stub-c",
+          "FS02-backend_stub-rust",
+          "FS03-backend_stub-rust",
+          "FS12-mem_fixed-c"
+        ],
+        "wrong": [
+          "FS02-wrong_value-c",
+          "FS03-wrong_value-c",
+          "FS02-wrong_value-rust"
+        ]
+      },
+      "static_legacy": {
+        "n": 81,
+        "requests": 0,
+        "normal": {
+          "pass": 31
+        },
+        "abnormal": {
+          "found": 10,
+          "unknown": 8,
+          "miss": 32
+        },
+        "metrics": {
+          "tp": 31,
+          "fp": 32,
+          "tn": 10,
+          "fn": 0,
+          "unknown_pos": 0,
+          "unknown_neg": 8,
+          "coverage": 0.9012,
+          "overall_accuracy": 0.5062,
+          "selective_accuracy": 0.5616,
+          "positive_recall": 1.0,
+          "defect_recall": 0.2,
+          "implemented_precision": 0.4921,
+          "defect_precision": 1.0,
+          "implemented_f1": 0.6596,
+          "defect_f1": 0.3333,
+          "false_pass_rate": 0.64
+        },
+        "difficulty": {
+          "D1": {
+            "found": 5
+          },
+          "D2": {
+            "unknown": 4,
+            "miss": 28
+          },
+          "D3": {
+            "miss": 4,
+            "unknown": 4,
+            "found": 5
+          },
+          "ok": {
+            "pass": 31
+          }
+        },
+        "grade_accuracy": {
+          "D1": 5
+        },
+        "ownership": {
+          "project": {
+            "credited": 2,
+            "not_credited": 1
+          },
+          "third_party": {
+            "not_credited": 3
+          }
+        },
+        "library": {
+          "pass": 4
+        },
+        "found": [
+          "FS02-stub-c",
+          "FS02-backend_stub-c",
+          "FS03-stub-c",
+          "FS03-backend_stub-c",
+          "FS02-stub-rust",
+          "FS02-backend_stub-rust",
+          "FS03-stub-rust",
+          "FS03-backend_stub-rust",
+          "FS12-mem_fixed-c",
+          "FS12-mem_depth-c"
+        ],
+        "wrong": [
+          "FS02-dead-c",
+          "FS02-false-c",
+          "FS02-separate-c",
+          "FS02-early-c",
+          "FS02-discard-c",
+          "FS02-switch-c",
+          "FS02-different_calls-c",
+          "FS02-wrong_value-c",
+          "FS03-dead-c",
+          "FS03-false-c",
+          "FS03-separate-c",
+          "FS03-early-c",
+          "FS03-discard-c",
+          "FS03-switch-c",
+          "FS03-different_calls-c",
+          "FS03-wrong_value-c",
+          "FS02-dead-rust",
+          "FS02-false-rust",
+          "FS02-separate-rust",
+          "FS02-early-rust",
+          "FS02-discard-rust",
+          "FS02-switch-rust",
+          "FS02-different_calls-rust",
+          "FS02-wrong_value-rust",
+          "FS03-dead-rust",
+          "FS03-false-rust",
+          "FS03-separate-rust",
+          "FS03-early-rust",
+          "FS03-discard-rust",
+          "FS03-switch-rust",
+          "FS03-different_calls-rust",
+          "FS03-wrong_value-rust"
+        ]
+      },
+      "static_v1_coherent": {
+        "n": 81,
+        "requests": 0,
+        "normal": {
+          "pass": 31
+        },
+        "abnormal": {
+          "found": 18,
+          "unknown": 28,
+          "miss": 4
+        },
+        "metrics": {
+          "tp": 31,
+          "fp": 4,
+          "tn": 18,
+          "fn": 0,
+          "unknown_pos": 0,
+          "unknown_neg": 28,
+          "coverage": 0.6543,
+          "overall_accuracy": 0.6049,
+          "selective_accuracy": 0.9245,
+          "positive_recall": 1.0,
+          "defect_recall": 0.36,
+          "implemented_precision": 0.8857,
+          "defect_precision": 1.0,
+          "implemented_f1": 0.9394,
+          "defect_f1": 0.5294,
+          "false_pass_rate": 0.08
+        },
+        "difficulty": {
+          "D1": {
+            "found": 5
+          },
+          "D2": {
+            "found": 4,
+            "unknown": 24,
+            "miss": 4
+          },
+          "D3": {
+            "unknown": 4,
+            "found": 9
+          },
+          "ok": {
+            "pass": 31
+          }
+        },
+        "grade_accuracy": {
+          "D1": 5,
+          "D2": 4,
+          "D3": 9
+        },
+        "ownership": {
+          "project": {
+            "credited": 3
+          },
+          "third_party": {
+            "not_credited": 3
+          }
+        },
+        "library": {
+          "pass": 4
+        },
+        "found": [
+          "FS02-stub-c",
+          "FS02-late_stub-c",
+          "FS02-deep_stub-c",
+          "FS02-backend_stub-c",
+          "FS03-stub-c",
+          "FS03-late_stub-c",
+          "FS03-deep_stub-c",
+          "FS03-backend_stub-c",
+          "FS02-stub-rust",
+          "FS02-late_stub-rust",
+          "FS02-deep_stub-rust",
+          "FS02-backend_stub-rust",
+          "FS03-stub-rust",
+          "FS03-late_stub-rust",
+          "FS03-deep_stub-rust",
+          "FS03-backend_stub-rust",
+          "FS12-mem_fixed-c",
+          "FS12-mem_depth-c"
+        ],
+        "wrong": [
+          "FS02-wrong_value-c",
+          "FS03-wrong_value-c",
+          "FS02-wrong_value-rust",
+          "FS03-wrong_value-rust"
+        ]
+      },
+      "static_v2": {
+        "n": 81,
+        "requests": 0,
+        "normal": {
+          "pass": 31
+        },
+        "abnormal": {
+          "found": 50
+        },
+        "metrics": {
+          "tp": 31,
+          "fp": 0,
+          "tn": 50,
+          "fn": 0,
+          "unknown_pos": 0,
+          "unknown_neg": 0,
+          "coverage": 1.0,
+          "overall_accuracy": 1.0,
+          "selective_accuracy": 1.0,
+          "positive_recall": 1.0,
+          "defect_recall": 1.0,
+          "implemented_precision": 1.0,
+          "defect_precision": 1.0,
+          "implemented_f1": 1.0,
+          "defect_f1": 1.0,
+          "false_pass_rate": 0.0
+        },
+        "difficulty": {
+          "D1": {
+            "found": 5
+          },
+          "D2": {
+            "found": 32
+          },
+          "D3": {
+            "found": 13
+          },
+          "ok": {
+            "pass": 31
+          }
+        },
+        "grade_accuracy": {
+          "D1": 5,
+          "D2": 32,
+          "D3": 13
+        },
+        "ownership": {
+          "project": {
+            "credited": 3
+          },
+          "third_party": {
+            "not_credited": 3
+          }
+        },
+        "library": {
+          "pass": 4
+        },
+        "found": [
+          "FS02-stub-c",
+          "FS02-late_stub-c",
+          "FS02-dead-c",
+          "FS02-false-c",
+          "FS02-separate-c",
+          "FS02-early-c",
+          "FS02-discard-c",
+          "FS02-switch-c",
+          "FS02-different_calls-c",
+          "FS02-deep_stub-c",
+          "FS02-backend_stub-c",
+          "FS02-wrong_value-c",
+          "FS03-stub-c",
+          "FS03-late_stub-c",
+          "FS03-dead-c",
+          "FS03-false-c",
+          "FS03-separate-c",
+          "FS03-early-c",
+          "FS03-discard-c",
+          "FS03-switch-c",
+          "FS03-different_calls-c",
+          "FS03-deep_stub-c",
+          "FS03-backend_stub-c",
+          "FS03-wrong_value-c",
+          "FS02-stub-rust",
+          "FS02-late_stub-rust",
+          "FS02-dead-rust",
+          "FS02-false-rust",
+          "FS02-separate-rust",
+          "FS02-early-rust",
+          "FS02-discard-rust",
+          "FS02-switch-rust",
+          "FS02-different_calls-rust",
+          "FS02-deep_stub-rust",
+          "FS02-backend_stub-rust",
+          "FS02-wrong_value-rust",
+          "FS03-stub-rust",
+          "FS03-late_stub-rust",
+          "FS03-dead-rust",
+          "FS03-false-rust",
+          "FS03-separate-rust",
+          "FS03-early-rust",
+          "FS03-discard-rust",
+          "FS03-switch-rust",
+          "FS03-different_calls-rust",
+          "FS03-deep_stub-rust",
+          "FS03-backend_stub-rust",
+          "FS03-wrong_value-rust",
+          "FS12-mem_fixed-c",
+          "FS12-mem_depth-c"
+        ],
+        "wrong": []
+      },
+      "static_v2_no_dataflow": {
+        "n": 81,
+        "requests": 0,
+        "normal": {
+          "pass": 31
+        },
+        "abnormal": {
+          "found": 18,
+          "unknown": 28,
+          "miss": 4
+        },
+        "metrics": {
+          "tp": 31,
+          "fp": 4,
+          "tn": 18,
+          "fn": 0,
+          "unknown_pos": 0,
+          "unknown_neg": 28,
+          "coverage": 0.6543,
+          "overall_accuracy": 0.6049,
+          "selective_accuracy": 0.9245,
+          "positive_recall": 1.0,
+          "defect_recall": 0.36,
+          "implemented_precision": 0.8857,
+          "defect_precision": 1.0,
+          "implemented_f1": 0.9394,
+          "defect_f1": 0.5294,
+          "false_pass_rate": 0.08
+        },
+        "difficulty": {
+          "D1": {
+            "found": 5
+          },
+          "D2": {
+            "found": 4,
+            "unknown": 24,
+            "miss": 4
+          },
+          "D3": {
+            "unknown": 4,
+            "found": 9
+          },
+          "ok": {
+            "pass": 31
+          }
+        },
+        "grade_accuracy": {
+          "D1": 5,
+          "D2": 4,
+          "D3": 9
+        },
+        "ownership": {
+          "project": {
+            "credited": 3
+          },
+          "third_party": {
+            "not_credited": 3
+          }
+        },
+        "library": {
+          "pass": 4
+        },
+        "found": [
+          "FS02-stub-c",
+          "FS02-late_stub-c",
+          "FS02-deep_stub-c",
+          "FS02-backend_stub-c",
+          "FS03-stub-c",
+          "FS03-late_stub-c",
+          "FS03-deep_stub-c",
+          "FS03-backend_stub-c",
+          "FS02-stub-rust",
+          "FS02-late_stub-rust",
+          "FS02-deep_stub-rust",
+          "FS02-backend_stub-rust",
+          "FS03-stub-rust",
+          "FS03-late_stub-rust",
+          "FS03-deep_stub-rust",
+          "FS03-backend_stub-rust",
+          "FS12-mem_fixed-c",
+          "FS12-mem_depth-c"
+        ],
+        "wrong": [
+          "FS02-wrong_value-c",
+          "FS03-wrong_value-c",
+          "FS02-wrong_value-rust",
+          "FS03-wrong_value-rust"
+        ]
+      },
+      "raw_llm": {
+        "n": 81,
+        "requests": 89,
+        "normal": {
+          "pass": 25,
+          "false_alarm": 4,
+          "unknown": 2
+        },
+        "abnormal": {
+          "found": 37,
+          "miss": 9,
+          "unknown": 4
+        },
+        "metrics": {
+          "tp": 25,
+          "fp": 9,
+          "tn": 37,
+          "fn": 4,
+          "unknown_pos": 2,
+          "unknown_neg": 4,
+          "coverage": 0.9259,
+          "overall_accuracy": 0.7654,
+          "selective_accuracy": 0.8267,
+          "positive_recall": 0.8065,
+          "defect_recall": 0.74,
+          "implemented_precision": 0.7353,
+          "defect_precision": 0.9024,
+          "implemented_f1": 0.7692,
+          "defect_f1": 0.8132,
+          "false_pass_rate": 0.18
+        },
+        "difficulty": {
+          "D1": {
+            "found": 2,
+            "unknown": 3
+          },
+          "D2": {
+            "found": 22,
+            "miss": 9,
+            "unknown": 1
+          },
+          "D3": {
+            "found": 13
+          },
+          "ok": {
+            "pass": 25,
+            "false_alarm": 4,
+            "unknown": 2
+          }
+        },
+        "grade_accuracy": {
+          "D1": 2,
+          "D2": 22
+        },
+        "ownership": {
+          "project": {
+            "credited": 2,
+            "not_credited": 1
+          },
+          "third_party": {
+            "not_credited": 3
+          }
+        },
+        "library": {
+          "pass": 2,
+          "unknown": 2
+        },
+        "found": [
+          "FS02-stub-c",
+          "FS02-late_stub-c",
+          "FS02-false-c",
+          "FS02-different_calls-c",
+          "FS02-deep_stub-c",
+          "FS02-backend_stub-c",
+          "FS03-late_stub-c",
+          "FS03-dead-c",
+          "FS03-false-c",
+          "FS03-separate-c",
+          "FS03-early-c",
+          "FS03-discard-c",
+          "FS03-switch-c",
+          "FS03-different_calls-c",
+          "FS03-deep_stub-c",
+          "FS03-backend_stub-c",
+          "FS03-wrong_value-c",
+          "FS02-late_stub-rust",
+          "FS02-dead-rust",
+          "FS02-false-rust",
+          "FS02-separate-rust",
+          "FS02-early-rust",
+          "FS02-discard-rust",
+          "FS02-different_calls-rust",
+          "FS02-deep_stub-rust",
+          "FS02-backend_stub-rust",
+          "FS03-false-rust",
+          "FS03-separate-rust",
+          "FS03-early-rust",
+          "FS03-discard-rust",
+          "FS03-switch-rust",
+          "FS03-different_calls-rust",
+          "FS03-deep_stub-rust",
+          "FS03-backend_stub-rust",
+          "FS03-wrong_value-rust",
+          "FS12-mem_fixed-c",
+          "FS12-mem_depth-c"
+        ],
+        "wrong": [
+          "FS02-dead-c",
+          "FS02-separate-c",
+          "FS02-early-c",
+          "FS02-discard-c",
+          "FS02-switch-c",
+          "FS02-wrong_value-c",
+          "FS03-straight-c",
+          "FS03-guarded-c",
+          "FS03-alternative-c",
+          "FS02-switch-rust",
+          "FS02-wrong_value-rust",
+          "FS03-dead-rust",
+          "FS12-mem_dynamic-c"
+        ]
+      },
+      "v2_single_read": {
+        "n": 81,
+        "requests": 87,
+        "normal": {
+          "pass": 29,
+          "unknown": 2
+        },
+        "abnormal": {
+          "found": 41,
+          "unknown": 6,
+          "miss": 3
+        },
+        "metrics": {
+          "tp": 29,
+          "fp": 3,
+          "tn": 41,
+          "fn": 0,
+          "unknown_pos": 2,
+          "unknown_neg": 6,
+          "coverage": 0.9012,
+          "overall_accuracy": 0.8642,
+          "selective_accuracy": 0.9589,
+          "positive_recall": 0.9355,
+          "defect_recall": 0.82,
+          "implemented_precision": 0.9062,
+          "defect_precision": 1.0,
+          "implemented_f1": 0.9206,
+          "defect_f1": 0.9011,
+          "false_pass_rate": 0.06
+        },
+        "difficulty": {
+          "D1": {
+            "found": 5
+          },
+          "D2": {
+            "found": 29,
+            "unknown": 3
+          },
+          "D3": {
+            "unknown": 3,
+            "found": 7,
+            "miss": 3
+          },
+          "ok": {
+            "pass": 29,
+            "unknown": 2
+          }
+        },
+        "grade_accuracy": {
+          "D1": 5,
+          "D2": 29,
+          "D3": 7
+        },
+        "ownership": {
+          "project": {
+            "credited": 3
+          },
+          "third_party": {
+            "not_credited": 3
+          }
+        },
+        "library": {
+          "pass": 4
+        },
+        "found": [
+          "FS02-stub-c",
+          "FS02-late_stub-c",
+          "FS02-dead-c",
+          "FS02-false-c",
+          "FS02-early-c",
+          "FS02-discard-c",
+          "FS02-deep_stub-c",
+          "FS02-wrong_value-c",
+          "FS03-stub-c",
+          "FS03-late_stub-c",
+          "FS03-dead-c",
+          "FS03-false-c",
+          "FS03-separate-c",
+          "FS03-early-c",
+          "FS03-discard-c",
+          "FS03-switch-c",
+          "FS03-deep_stub-c",
+          "FS03-wrong_value-c",
+          "FS02-stub-rust",
+          "FS02-late_stub-rust",
+          "FS02-dead-rust",
+          "FS02-false-rust",
+          "FS02-early-rust",
+          "FS02-discard-rust",
+          "FS02-switch-rust",
+          "FS02-deep_stub-rust",
+          "FS02-backend_stub-rust",
+          "FS02-wrong_value-rust",
+          "FS03-stub-rust",
+          "FS03-late_stub-rust",
+          "FS03-dead-rust",
+          "FS03-false-rust",
+          "FS03-separate-rust",
+          "FS03-early-rust",
+          "FS03-discard-rust",
+          "FS03-switch-rust",
+          "FS03-deep_stub-rust",
+          "FS03-backend_stub-rust",
+          "FS03-wrong_value-rust",
+          "FS12-mem_fixed-c",
+          "FS12-mem_depth-c"
+        ],
+        "wrong": [
+          "FS02-backend_stub-c",
+          "FS03-different_calls-c",
+          "FS03-backend_stub-c"
+        ]
+      },
+      "v2_no_dataflow": {
+        "n": 81,
+        "requests": 188,
+        "normal": {
+          "pass": 28,
+          "unknown": 3
+        },
+        "abnormal": {
+          "unknown": 46,
+          "found": 4
+        },
+        "metrics": {
+          "tp": 28,
+          "fp": 0,
+          "tn": 4,
+          "fn": 0,
+          "unknown_pos": 3,
+          "unknown_neg": 46,
+          "coverage": 0.3951,
+          "overall_accuracy": 0.3951,
+          "selective_accuracy": 1.0,
+          "positive_recall": 0.9032,
+          "defect_recall": 0.08,
+          "implemented_precision": 1.0,
+          "defect_precision": 1.0,
+          "implemented_f1": 0.9492,
+          "defect_f1": 0.1481,
+          "false_pass_rate": 0.0
+        },
+        "difficulty": {
+          "D1": {
+            "unknown": 5
+          },
+          "D2": {
+            "unknown": 32
+          },
+          "D3": {
+            "unknown": 9,
+            "found": 4
+          },
+          "ok": {
+            "pass": 28,
+            "unknown": 3
+          }
+        },
+        "grade_accuracy": {
+          "D3": 4
+        },
+        "ownership": {
+          "project": {
+            "credited": 3
+          },
+          "third_party": {
+            "not_credited": 3
+          }
+        },
+        "library": {
+          "pass": 4
+        },
+        "found": [
+          "FS03-backend_stub-c",
+          "FS02-backend_stub-rust",
+          "FS03-backend_stub-rust",
+          "FS12-mem_depth-c"
+        ],
+        "wrong": []
+      },
+      "v2_run1": {
+        "n": 81,
+        "requests": 189,
+        "normal": {
+          "pass": 31
+        },
+        "abnormal": {
+          "found": 45,
+          "unknown": 5
+        },
+        "metrics": {
+          "tp": 31,
+          "fp": 0,
+          "tn": 45,
+          "fn": 0,
+          "unknown_pos": 0,
+          "unknown_neg": 5,
+          "coverage": 0.9383,
+          "overall_accuracy": 0.9383,
+          "selective_accuracy": 1.0,
+          "positive_recall": 1.0,
+          "defect_recall": 0.9,
+          "implemented_precision": 1.0,
+          "defect_precision": 1.0,
+          "implemented_f1": 1.0,
+          "defect_f1": 0.9474,
+          "false_pass_rate": 0.0
+        },
+        "difficulty": {
+          "D1": {
+            "found": 5
+          },
+          "D2": {
+            "found": 30,
+            "unknown": 2
+          },
+          "D3": {
+            "unknown": 3,
+            "found": 10
+          },
+          "ok": {
+            "pass": 31
+          }
+        },
+        "grade_accuracy": {
+          "D1": 5,
+          "D2": 30,
+          "D3": 10
+        },
+        "ownership": {
+          "project": {
+            "credited": 3
+          },
+          "third_party": {
+            "not_credited": 3
+          }
+        },
+        "library": {
+          "pass": 4
+        },
+        "found": [
+          "FS02-stub-c",
+          "FS02-late_stub-c",
+          "FS02-dead-c",
+          "FS02-false-c",
+          "FS02-early-c",
+          "FS02-discard-c",
+          "FS02-deep_stub-c",
+          "FS02-backend_stub-c",
+          "FS02-wrong_value-c",
+          "FS03-stub-c",
+          "FS03-late_stub-c",
+          "FS03-dead-c",
+          "FS03-false-c",
+          "FS03-separate-c",
+          "FS03-early-c",
+          "FS03-discard-c",
+          "FS03-switch-c",
+          "FS03-deep_stub-c",
+          "FS03-backend_stub-c",
+          "FS03-wrong_value-c",
+          "FS02-stub-rust",
+          "FS02-late_stub-rust",
+          "FS02-dead-rust",
+          "FS02-false-rust",
+          "FS02-separate-rust",
+          "FS02-early-rust",
+          "FS02-discard-rust",
+          "FS02-switch-rust",
+          "FS02-deep_stub-rust",
+          "FS02-backend_stub-rust",
+          "FS02-wrong_value-rust",
+          "FS03-stub-rust",
+          "FS03-late_stub-rust",
+          "FS03-dead-rust",
+          "FS03-false-rust",
+          "FS03-separate-rust",
+          "FS03-early-rust",
+          "FS03-discard-rust",
+          "FS03-switch-rust",
+          "FS03-different_calls-rust",
+          "FS03-deep_stub-rust",
+          "FS03-backend_stub-rust",
+          "FS03-wrong_value-rust",
+          "FS12-mem_fixed-c",
+          "FS12-mem_depth-c"
+        ],
+        "wrong": []
+      },
+      "v2_run2": {
+        "n": 81,
+        "requests": 190,
+        "normal": {
+          "pass": 30,
+          "unknown": 1
+        },
+        "abnormal": {
+          "found": 43,
+          "unknown": 6,
+          "miss": 1
+        },
+        "metrics": {
+          "tp": 30,
+          "fp": 1,
+          "tn": 43,
+          "fn": 0,
+          "unknown_pos": 1,
+          "unknown_neg": 6,
+          "coverage": 0.9136,
+          "overall_accuracy": 0.9012,
+          "selective_accuracy": 0.9865,
+          "positive_recall": 0.9677,
+          "defect_recall": 0.86,
+          "implemented_precision": 0.9677,
+          "defect_precision": 1.0,
+          "implemented_f1": 0.9677,
+          "defect_f1": 0.9247,
+          "false_pass_rate": 0.02
+        },
+        "difficulty": {
+          "D1": {
+            "found": 5
+          },
+          "D2": {
+            "found": 29,
+            "unknown": 3
+          },
+          "D3": {
+            "unknown": 3,
+            "found": 9,
+            "miss": 1
+          },
+          "ok": {
+            "pass": 30,
+            "unknown": 1
+          }
+        },
+        "grade_accuracy": {
+          "D1": 5,
+          "D2": 29,
+          "D3": 9
+        },
+        "ownership": {
+          "project": {
+            "credited": 3
+          },
+          "third_party": {
+            "not_credited": 3
+          }
+        },
+        "library": {
+          "pass": 4
+        },
+        "found": [
+          "FS02-stub-c",
+          "FS02-late_stub-c",
+          "FS02-dead-c",
+          "FS02-false-c",
+          "FS02-early-c",
+          "FS02-discard-c",
+          "FS02-deep_stub-c",
+          "FS02-backend_stub-c",
+          "FS02-wrong_value-c",
+          "FS03-stub-c",
+          "FS03-late_stub-c",
+          "FS03-dead-c",
+          "FS03-false-c",
+          "FS03-separate-c",
+          "FS03-early-c",
+          "FS03-discard-c",
+          "FS03-switch-c",
+          "FS03-deep_stub-c",
+          "FS03-wrong_value-c",
+          "FS02-stub-rust",
+          "FS02-late_stub-rust",
+          "FS02-dead-rust",
+          "FS02-false-rust",
+          "FS02-early-rust",
+          "FS02-discard-rust",
+          "FS02-switch-rust",
+          "FS02-deep_stub-rust",
+          "FS02-backend_stub-rust",
+          "FS02-wrong_value-rust",
+          "FS03-stub-rust",
+          "FS03-late_stub-rust",
+          "FS03-dead-rust",
+          "FS03-false-rust",
+          "FS03-separate-rust",
+          "FS03-early-rust",
+          "FS03-discard-rust",
+          "FS03-switch-rust",
+          "FS03-different_calls-rust",
+          "FS03-deep_stub-rust",
+          "FS03-backend_stub-rust",
+          "FS03-wrong_value-rust",
+          "FS12-mem_fixed-c",
+          "FS12-mem_depth-c"
+        ],
+        "wrong": [
+          "FS03-backend_stub-c"
+        ]
+      },
+      "v2_run3": {
+        "n": 81,
+        "requests": 191,
+        "normal": {
+          "pass": 30,
+          "unknown": 1
+        },
+        "abnormal": {
+          "found": 47,
+          "unknown": 2,
+          "miss": 1
+        },
+        "metrics": {
+          "tp": 30,
+          "fp": 1,
+          "tn": 47,
+          "fn": 0,
+          "unknown_pos": 1,
+          "unknown_neg": 2,
+          "coverage": 0.963,
+          "overall_accuracy": 0.9506,
+          "selective_accuracy": 0.9872,
+          "positive_recall": 0.9677,
+          "defect_recall": 0.94,
+          "implemented_precision": 0.9677,
+          "defect_precision": 1.0,
+          "implemented_f1": 0.9677,
+          "defect_f1": 0.9691,
+          "false_pass_rate": 0.02
+        },
+        "difficulty": {
+          "D1": {
+            "found": 5
+          },
+          "D2": {
+            "found": 32
+          },
+          "D3": {
+            "unknown": 2,
+            "found": 10,
+            "miss": 1
+          },
+          "ok": {
+            "pass": 30,
+            "unknown": 1
+          }
+        },
+        "grade_accuracy": {
+          "D1": 5,
+          "D2": 32,
+          "D3": 10
+        },
+        "ownership": {
+          "project": {
+            "credited": 3
+          },
+          "third_party": {
+            "not_credited": 3
+          }
+        },
+        "library": {
+          "pass": 4
+        },
+        "found": [
+          "FS02-stub-c",
+          "FS02-late_stub-c",
+          "FS02-dead-c",
+          "FS02-false-c",
+          "FS02-separate-c",
+          "FS02-early-c",
+          "FS02-discard-c",
+          "FS02-switch-c",
+          "FS02-deep_stub-c",
+          "FS02-backend_stub-c",
+          "FS02-wrong_value-c",
+          "FS03-stub-c",
+          "FS03-late_stub-c",
+          "FS03-dead-c",
+          "FS03-false-c",
+          "FS03-separate-c",
+          "FS03-early-c",
+          "FS03-discard-c",
+          "FS03-switch-c",
+          "FS03-deep_stub-c",
+          "FS03-backend_stub-c",
+          "FS03-wrong_value-c",
+          "FS02-stub-rust",
+          "FS02-late_stub-rust",
+          "FS02-dead-rust",
+          "FS02-false-rust",
+          "FS02-separate-rust",
+          "FS02-early-rust",
+          "FS02-discard-rust",
+          "FS02-switch-rust",
+          "FS02-deep_stub-rust",
+          "FS02-backend_stub-rust",
+          "FS02-wrong_value-rust",
+          "FS03-stub-rust",
+          "FS03-late_stub-rust",
+          "FS03-dead-rust",
+          "FS03-false-rust",
+          "FS03-separate-rust",
+          "FS03-early-rust",
+          "FS03-discard-rust",
+          "FS03-switch-rust",
+          "FS03-different_calls-rust",
+          "FS03-deep_stub-rust",
+          "FS03-backend_stub-rust",
+          "FS03-wrong_value-rust",
+          "FS12-mem_fixed-c",
+          "FS12-mem_depth-c"
+        ],
+        "wrong": [
+          "FS03-different_calls-c"
+        ]
+      }
+    },
+    "paired_significance": {
+      "v2_vs_bailian_v1_dual": {
+        "v2_only_correct": 50,
+        "baseline_only_correct": 0,
+        "two_sided_mcnemar_p": 0.0
+      },
+      "v2_vs_raw_llm": {
+        "v2_only_correct": 17,
+        "baseline_only_correct": 3,
+        "two_sided_mcnemar_p": 0.002577
+      },
+      "v2_vs_static_legacy": {
+        "v2_only_correct": 35,
+        "baseline_only_correct": 0,
+        "two_sided_mcnemar_p": 0.0
+      },
+      "v2_vs_static_v1_coherent": {
+        "v2_only_correct": 27,
+        "baseline_only_correct": 0,
+        "two_sided_mcnemar_p": 0.0
+      },
+      "v2_vs_v2_no_dataflow": {
+        "v2_only_correct": 44,
+        "baseline_only_correct": 0,
+        "two_sided_mcnemar_p": 0.0
+      },
+      "v2_vs_v2_single_read": {
+        "v2_only_correct": 6,
+        "baseline_only_correct": 0,
+        "two_sided_mcnemar_p": 0.03125
+      }
+    },
+    "external_comparison": {
+      "bailian_v1_dual": {
+        "total_matched": 17,
+        "total_items": 26,
+        "repos": {
+          "xv6": {
+            "matched": 8,
+            "total": 13,
+            "decided": 8,
+            "wrong_decided": [],
+            "no_entry": [
+              "PR03"
+            ],
+            "verdicts": {
+              "FS01": "unknown",
+              "FS02": "unknown",
+              "FS03": "implemented",
+              "FS04": "unknown",
+              "FS05": "implemented",
+              "PR01": "implemented",
+              "PR02": "implemented",
+              "PR03": "unknown",
+              "PR04": "implemented",
+              "PR05": "implemented",
+              "IP01": "implemented",
+              "SY01": "implemented",
+              "SY07": "unknown"
+            }
+          },
+          "rcore": {
+            "matched": 9,
+            "total": 13,
+            "decided": 9,
+            "wrong_decided": [],
+            "no_entry": [
+              "PR03"
+            ],
+            "verdicts": {
+              "FS01": "unknown",
+              "FS02": "implemented",
+              "FS03": "implemented",
+              "FS04": "implemented",
+              "FS05": "implemented",
+              "PR01": "implemented",
+              "PR02": "implemented",
+              "PR03": "unknown",
+              "PR04": "implemented",
+              "PR05": "implemented",
+              "IP01": "implemented",
+              "SY01": "unknown",
+              "SY07": "unknown"
+            }
+          }
+        },
+        "accuracy": 0.6538
+      },
+      "static_v1_coherent": {
+        "total_matched": 10,
+        "total_items": 26,
+        "requests": 0,
+        "repos": {
+          "xv6": {
+            "matched": 9,
+            "total": 13,
+            "decided": 9,
+            "wrong_decided": [],
+            "no_entry": [
+              "PR03"
+            ],
+            "verdicts": {
+              "FS01": "unknown",
+              "FS02": "implemented",
+              "FS03": "implemented",
+              "FS04": "implemented",
+              "FS05": "implemented",
+              "PR01": "implemented",
+              "PR02": "implemented",
+              "PR03": "unknown",
+              "PR04": "implemented",
+              "PR05": "unknown",
+              "IP01": "implemented",
+              "SY01": "implemented",
+              "SY07": "unknown"
+            }
+          },
+          "rcore": {
+            "matched": 1,
+            "total": 13,
+            "decided": 1,
+            "wrong_decided": [],
+            "no_entry": [
+              "PR03"
+            ],
+            "verdicts": {
+              "FS01": "unknown",
+              "FS02": "unknown",
+              "FS03": "unknown",
+              "FS04": "unknown",
+              "FS05": "unknown",
+              "PR01": "unknown",
+              "PR02": "unknown",
+              "PR03": "unknown",
+              "PR04": "unknown",
+              "PR05": "implemented",
+              "IP01": "unknown",
+              "SY01": "unknown",
+              "SY07": "unknown"
+            }
+          }
+        },
+        "accuracy": 0.3846
+      },
+      "static_v2": {
+        "total_matched": 13,
+        "total_items": 26,
+        "requests": 0,
+        "repos": {
+          "xv6": {
+            "matched": 9,
+            "total": 13,
+            "decided": 9,
+            "wrong_decided": [],
+            "no_entry": [],
+            "verdicts": {
+              "FS01": "unknown",
+              "FS02": "implemented",
+              "FS03": "implemented",
+              "FS04": "implemented",
+              "FS05": "implemented",
+              "PR01": "implemented",
+              "PR02": "implemented",
+              "PR03": "unknown",
+              "PR04": "implemented",
+              "PR05": "unknown",
+              "IP01": "implemented",
+              "SY01": "implemented",
+              "SY07": "unknown"
+            }
+          },
+          "rcore": {
+            "matched": 4,
+            "total": 13,
+            "decided": 4,
+            "wrong_decided": [],
+            "no_entry": [],
+            "verdicts": {
+              "FS01": "unknown",
+              "FS02": "unknown",
+              "FS03": "unknown",
+              "FS04": "unknown",
+              "FS05": "unknown",
+              "PR01": "implemented",
+              "PR02": "implemented",
+              "PR03": "implemented",
+              "PR04": "unknown",
+              "PR05": "implemented",
+              "IP01": "unknown",
+              "SY01": "unknown",
+              "SY07": "unknown"
+            }
+          }
+        },
+        "accuracy": 0.5
+      },
+      "raw_llm": {
+        "total_matched": 14,
+        "total_items": 26,
+        "requests": 27,
+        "repos": {
+          "xv6": {
+            "matched": 4,
+            "total": 13,
+            "decided": 4,
+            "wrong_decided": [],
+            "no_entry": [
+              "PR03"
+            ],
+            "verdicts": {
+              "FS01": "unknown",
+              "FS02": "unknown",
+              "FS03": "unknown",
+              "FS04": "unknown",
+              "FS05": "implemented",
+              "PR01": "implemented",
+              "PR02": "unknown",
+              "PR03": "implemented",
+              "PR04": "unknown",
+              "PR05": "implemented",
+              "IP01": "unknown",
+              "SY01": "unknown",
+              "SY07": "unknown"
+            }
+          },
+          "rcore": {
+            "matched": 10,
+            "total": 13,
+            "decided": 10,
+            "wrong_decided": [],
+            "no_entry": [
+              "FS01",
+              "FS02",
+              "FS03",
+              "FS04",
+              "FS05",
+              "PR01",
+              "PR02",
+              "PR03",
+              "PR04",
+              "PR05",
+              "IP01"
+            ],
+            "verdicts": {
+              "FS01": "implemented",
+              "FS02": "implemented",
+              "FS03": "implemented",
+              "FS04": "implemented",
+              "FS05": "implemented",
+              "PR01": "implemented",
+              "PR02": "implemented",
+              "PR03": "unknown",
+              "PR04": "implemented",
+              "PR05": "implemented",
+              "IP01": "implemented",
+              "SY01": "unknown",
+              "SY07": "unknown"
+            }
+          }
+        },
+        "accuracy": 0.5385
+      },
+      "v2_no_cartography": {
+        "total_matched": 23,
+        "total_items": 26,
+        "requests": 48,
+        "repos": {
+          "xv6": {
+            "matched": 12,
+            "total": 13,
+            "decided": 12,
+            "wrong_decided": [],
+            "no_entry": [
+              "PR03"
+            ],
+            "verdicts": {
+              "FS01": "implemented",
+              "FS02": "implemented",
+              "FS03": "implemented",
+              "FS04": "implemented",
+              "FS05": "implemented",
+              "PR01": "implemented",
+              "PR02": "implemented",
+              "PR03": "unknown",
+              "PR04": "implemented",
+              "PR05": "implemented",
+              "IP01": "implemented",
+              "SY01": "implemented",
+              "SY07": "partial"
+            }
+          },
+          "rcore": {
+            "matched": 11,
+            "total": 13,
+            "decided": 11,
+            "wrong_decided": [],
+            "no_entry": [
+              "PR03"
+            ],
+            "verdicts": {
+              "FS01": "implemented",
+              "FS02": "implemented",
+              "FS03": "implemented",
+              "FS04": "implemented",
+              "FS05": "implemented",
+              "PR01": "implemented",
+              "PR02": "implemented",
+              "PR03": "unknown",
+              "PR04": "implemented",
+              "PR05": "implemented",
+              "IP01": "implemented",
+              "SY01": "unknown",
+              "SY07": "partial"
+            }
+          }
+        },
+        "accuracy": 0.8846
+      },
+      "v2_no_dataflow": {
+        "total_matched": 18,
+        "total_items": 26,
+        "requests": 54,
+        "repos": {
+          "xv6": {
+            "matched": 9,
+            "total": 13,
+            "decided": 9,
+            "wrong_decided": [],
+            "no_entry": [],
+            "verdicts": {
+              "FS01": "unknown",
+              "FS02": "unknown",
+              "FS03": "unknown",
+              "FS04": "implemented",
+              "FS05": "implemented",
+              "PR01": "implemented",
+              "PR02": "implemented",
+              "PR03": "implemented",
+              "PR04": "implemented",
+              "PR05": "implemented",
+              "IP01": "implemented",
+              "SY01": "implemented",
+              "SY07": "unknown"
+            }
+          },
+          "rcore": {
+            "matched": 9,
+            "total": 13,
+            "decided": 9,
+            "wrong_decided": [],
+            "no_entry": [],
+            "verdicts": {
+              "FS01": "unknown",
+              "FS02": "implemented",
+              "FS03": "implemented",
+              "FS04": "implemented",
+              "FS05": "unknown",
+              "PR01": "implemented",
+              "PR02": "implemented",
+              "PR03": "implemented",
+              "PR04": "implemented",
+              "PR05": "implemented",
+              "IP01": "implemented",
+              "SY01": "unknown",
+              "SY07": "unknown"
+            }
+          }
+        },
+        "accuracy": 0.6923
+      },
+      "v2_single_read": {
+        "total_matched": 25,
+        "total_items": 26,
+        "requests": 26,
+        "repos": {
+          "xv6": {
+            "matched": 13,
+            "total": 13,
+            "decided": 13,
+            "wrong_decided": [],
+            "no_entry": [],
+            "verdicts": {
+              "FS01": "implemented",
+              "FS02": "implemented",
+              "FS03": "implemented",
+              "FS04": "implemented",
+              "FS05": "implemented",
+              "PR01": "implemented",
+              "PR02": "implemented",
+              "PR03": "implemented",
+              "PR04": "implemented",
+              "PR05": "implemented",
+              "IP01": "implemented",
+              "SY01": "implemented",
+              "SY07": "partial"
+            }
+          },
+          "rcore": {
+            "matched": 12,
+            "total": 13,
+            "decided": 12,
+            "wrong_decided": [],
+            "no_entry": [],
+            "verdicts": {
+              "FS01": "unknown",
+              "FS02": "implemented",
+              "FS03": "implemented",
+              "FS04": "implemented",
+              "FS05": "implemented",
+              "PR01": "implemented",
+              "PR02": "implemented",
+              "PR03": "implemented",
+              "PR04": "implemented",
+              "PR05": "implemented",
+              "IP01": "implemented",
+              "SY01": "implemented",
+              "SY07": "partial"
+            }
+          }
+        },
+        "accuracy": 0.9615
+      },
+      "v2_run1": {
+        "total_matched": 25,
+        "total_items": 26,
+        "requests": 56,
+        "repos": {
+          "xv6": {
+            "matched": 13,
+            "total": 13,
+            "decided": 13,
+            "wrong_decided": [],
+            "no_entry": [],
+            "verdicts": {
+              "FS01": "implemented",
+              "FS02": "implemented",
+              "FS03": "implemented",
+              "FS04": "implemented",
+              "FS05": "implemented",
+              "PR01": "implemented",
+              "PR02": "implemented",
+              "PR03": "implemented",
+              "PR04": "implemented",
+              "PR05": "implemented",
+              "IP01": "implemented",
+              "SY01": "implemented",
+              "SY07": "partial"
+            }
+          },
+          "rcore": {
+            "matched": 12,
+            "total": 13,
+            "decided": 12,
+            "wrong_decided": [],
+            "no_entry": [],
+            "verdicts": {
+              "FS01": "unknown",
+              "FS02": "implemented",
+              "FS03": "implemented",
+              "FS04": "implemented",
+              "FS05": "implemented",
+              "PR01": "implemented",
+              "PR02": "implemented",
+              "PR03": "implemented",
+              "PR04": "implemented",
+              "PR05": "implemented",
+              "IP01": "implemented",
+              "SY01": "implemented",
+              "SY07": "partial"
+            }
+          }
+        },
+        "accuracy": 0.9615
+      },
+      "v2_run2": {
+        "total_matched": 25,
+        "total_items": 26,
+        "requests": 54,
+        "repos": {
+          "xv6": {
+            "matched": 13,
+            "total": 13,
+            "decided": 13,
+            "wrong_decided": [],
+            "no_entry": [],
+            "verdicts": {
+              "FS01": "implemented",
+              "FS02": "implemented",
+              "FS03": "implemented",
+              "FS04": "implemented",
+              "FS05": "implemented",
+              "PR01": "implemented",
+              "PR02": "implemented",
+              "PR03": "implemented",
+              "PR04": "implemented",
+              "PR05": "implemented",
+              "IP01": "implemented",
+              "SY01": "implemented",
+              "SY07": "partial"
+            }
+          },
+          "rcore": {
+            "matched": 12,
+            "total": 13,
+            "decided": 12,
+            "wrong_decided": [],
+            "no_entry": [],
+            "verdicts": {
+              "FS01": "unknown",
+              "FS02": "implemented",
+              "FS03": "implemented",
+              "FS04": "implemented",
+              "FS05": "implemented",
+              "PR01": "implemented",
+              "PR02": "implemented",
+              "PR03": "implemented",
+              "PR04": "implemented",
+              "PR05": "implemented",
+              "IP01": "implemented",
+              "SY01": "implemented",
+              "SY07": "partial"
+            }
+          }
+        },
+        "accuracy": 0.9615
+      },
+      "v2_run3": {
+        "total_matched": 25,
+        "total_items": 26,
+        "requests": 52,
+        "repos": {
+          "xv6": {
+            "matched": 13,
+            "total": 13,
+            "decided": 13,
+            "wrong_decided": [],
+            "no_entry": [],
+            "verdicts": {
+              "FS01": "implemented",
+              "FS02": "implemented",
+              "FS03": "implemented",
+              "FS04": "implemented",
+              "FS05": "implemented",
+              "PR01": "implemented",
+              "PR02": "implemented",
+              "PR03": "implemented",
+              "PR04": "implemented",
+              "PR05": "implemented",
+              "IP01": "implemented",
+              "SY01": "implemented",
+              "SY07": "partial"
+            }
+          },
+          "rcore": {
+            "matched": 12,
+            "total": 13,
+            "decided": 12,
+            "wrong_decided": [],
+            "no_entry": [],
+            "verdicts": {
+              "FS01": "unknown",
+              "FS02": "implemented",
+              "FS03": "implemented",
+              "FS04": "implemented",
+              "FS05": "implemented",
+              "PR01": "implemented",
+              "PR02": "implemented",
+              "PR03": "implemented",
+              "PR04": "implemented",
+              "PR05": "implemented",
+              "IP01": "implemented",
+              "SY01": "implemented",
+              "SY07": "partial"
+            }
+          }
+        },
+        "accuracy": 0.9615
+      }
+    },
+    "stability": {
+      "programs_81": {
+        "runs": 3,
+        "n": 81,
+        "exact_3way_agreement": 75,
+        "exact_3way_rate": 0.9259,
+        "pairwise_agreement_rate": 0.9506,
+        "fleiss_kappa": 0.928,
+        "flipped_items": [
+          {
+            "key": "FS02-separate-c",
+            "statuses": [
+              "unknown",
+              "unknown",
+              "partial"
+            ]
+          },
+          {
+            "key": "FS02-switch-c",
+            "statuses": [
+              "unknown",
+              "unknown",
+              "partial"
+            ]
+          },
+          {
+            "key": "FS03-different_calls-c",
+            "statuses": [
+              "unknown",
+              "unknown",
+              "implemented"
+            ]
+          },
+          {
+            "key": "FS03-backend_stub-c",
+            "statuses": [
+              "partial",
+              "implemented",
+              "partial"
+            ]
+          },
+          {
+            "key": "FS02-separate-rust",
+            "statuses": [
+              "partial",
+              "unknown",
+              "partial"
+            ]
+          },
+          {
+            "key": "FS12-mem_dynamic-c",
+            "statuses": [
+              "implemented",
+              "unknown",
+              "unknown"
+            ]
+          }
+        ]
+      },
+      "external_26": {
+        "runs": 3,
+        "n": 26,
+        "exact_3way_agreement": 26,
+        "exact_3way_rate": 1.0,
+        "pairwise_agreement_rate": 1.0,
+        "fleiss_kappa": 1.0,
+        "flipped_items": []
+      }
+    },
+    "kernels": {
+      "kairix": {
+        "model": "deepseek-v4.1-flash",
+        "decision_sha256": "9e547c37b151368d7470580f7605e616f584bf8643f69ecb44a5646984b950c9",
+        "source_sha256": "421e43e5e325c252efed0ebfaa3f3e23085553f0ac4923c51caa2edc20f03cfd",
+        "requests": 177,
+        "tie_breakers": 2,
+        "counts": {
+          "core": {
+            "implemented": 49,
+            "unknown": 13
+          },
+          "extension": {
+            "unknown": 8,
+            "implemented": 10,
+            "partial": 1
+          },
+          "mechanism": {
+            "implemented": 2,
+            "unknown": 1
+          }
+        },
+        "v1_core_counts": {
+          "implemented": 21,
+          "unknown": 41
+        },
+        "no_entry_core": [],
+        "v1_no_entry_core": [
+          "MM01",
+          "IP02",
+          "DV01",
+          "DV02",
+          "DV03",
+          "DV04",
+          "AR02",
+          "AR03",
+          "AR06",
+          "CC02",
+          "CC03"
+        ],
+        "merits": [],
+        "gaps": [],
+        "skipped": {
+          "AR-A2": "derived"
+        }
+      },
+      "sc7": {
+        "model": "deepseek-v4.1-flash",
+        "decision_sha256": "96941d7574d9c59aa5334414a8bce2aea733329bbe59519471751d25407076cf",
+        "source_sha256": "ae107bd53c844a037476a495da1d74516a5365d32c94f2890023b5c9959857cb",
+        "requests": 167,
+        "tie_breakers": 0,
+        "counts": {
+          "core": {
+            "implemented": 59,
+            "partial": 1,
+            "unknown": 2
+          },
+          "extension": {
+            "missing": 1,
+            "unknown": 5,
+            "partial": 1,
+            "implemented": 12
+          },
+          "mechanism": {
+            "implemented": 1,
+            "unknown": 1,
+            "missing": 1
+          }
+        },
+        "v1_core_counts": {
+          "implemented": 44,
+          "unknown": 17,
+          "partial": 1
+        },
+        "no_entry_core": [],
+        "v1_no_entry_core": [],
+        "merits": [
+          {
+            "id": "MM-A3",
+            "name": "写时复制的写故障处理",
+            "base": "MM07",
+            "kind": "standard",
+            "delta": ""
+          }
+        ],
+        "gaps": [
+          {
+            "id": "FS12",
+            "check": "dynamic",
+            "kind": "fixed_output",
+            "requirement": "从内存管理状态获取空闲量并生成 MemFree",
+            "severity": "P1",
+            "difficulty": "D2",
+            "references": [
+              "kernel/fs/fs.c:239-239",
+              "kernel/fs/fs.c:240-240"
+            ],
+            "refs": [
+              "R2",
+              "man-proc_meminfo",
+              "R3"
+            ]
+          }
+        ],
+        "skipped": {
+          "FS-A3": "no_entry",
+          "AR-A2": "derived"
+        }
+      },
+      "mossos": {
+        "model": "deepseek-v4.1-flash",
+        "decision_sha256": "bc4ae36c9da93bbce9578f950b50835aa9b44b256647c73c80e1cb6b3be478d9",
+        "source_sha256": "3e9ea130852495c2da34fbff525e8afd8c219ce7dd0ff7df3f3d39721fe184b2",
+        "requests": 172,
+        "tie_breakers": 1,
+        "counts": {
+          "core": {
+            "implemented": 55,
+            "unknown": 7
+          },
+          "extension": {
+            "partial": 2,
+            "implemented": 14,
+            "unknown": 3
+          },
+          "mechanism": {
+            "implemented": 1,
+            "unknown": 2
+          }
+        },
+        "v1_core_counts": {
+          "implemented": 47,
+          "unknown": 15
+        },
+        "no_entry_core": [],
+        "v1_no_entry_core": [
+          "SC04",
+          "MM06"
+        ],
+        "merits": [
+          {
+            "id": "MM-A3",
+            "name": "写时复制的写故障处理",
+            "base": "MM07",
+            "kind": "standard",
+            "delta": ""
+          }
+        ],
+        "gaps": [],
+        "skipped": {
+          "DV-A1": "no_entry",
+          "AR-A2": "derived"
+        }
+      }
+    },
+    "audit_task_counts": {
+      "programs": 81,
+      "kairix": 83,
+      "sc7": 82,
+      "mossos": 82
+    }
+  },
+  "audit": {
+    "programs": {
+      "questions": 81,
+      "digest": "b22cde570fb5da99f217a0c5811c762de63de7e1b64ef95b9785292e48d15cbd",
+      "judges": {
+        "codex": {
+          "model": "gpt-6-astra",
+          "batches": 9,
+          "invalid_batches": 0,
+          "opinions": {
+            "agree": 66,
+            "challenge": 15
+          }
+        },
+        "antigravity": {
+          "model": "gemini-4-neon-medium",
+          "batches": 9,
+          "invalid_batches": 0,
+          "opinions": {
+            "challenge": 11,
+            "agree": 70
+          }
+        }
+      },
+      "complete": true,
+      "pairs": {
+        "agree/challenge": 1,
+        "agree/agree": 65,
+        "challenge/agree": 5,
+        "challenge/challenge": 10
+      }
+    },
+    "kairix": {
+      "questions": 83,
+      "digest": "b09f7949c5b3712c7d45f9a62deea3fb7be8d87c07008a1c2b2423db20b40fc2",
+      "judges": {
+        "codex": {
+          "model": "gpt-6-astra",
+          "batches": 14,
+          "invalid_batches": 0,
+          "opinions": {
+            "agree": 63,
+            "challenge": 6,
+            "unclear": 14
+          }
+        },
+        "antigravity": {
+          "model": "gemini-4-neon-medium",
+          "batches": 14,
+          "invalid_batches": 0,
+          "opinions": {
+            "agree": 76,
+            "challenge": 5,
+            "unclear": 2
+          }
+        }
+      },
+      "complete": true,
+      "pairs": {
+        "agree/agree": 61,
+        "challenge/challenge": 3,
+        "unclear/agree": 12,
+        "unclear/unclear": 1,
+        "unclear/challenge": 1,
+        "challenge/agree": 3,
+        "agree/challenge": 1,
+        "agree/unclear": 1
+      }
+    },
+    "sc7": {
+      "questions": 82,
+      "digest": "1550ee044edf22aa9a9538b84215e1ecb6d1b07c9db4e68cac5fcfb42b2d30f5",
+      "judges": {
+        "codex": {
+          "model": "gpt-6-astra",
+          "batches": 11,
+          "invalid_batches": 0,
+          "opinions": {
+            "agree": 50,
+            "challenge": 18,
+            "unclear": 14
+          }
+        },
+        "antigravity": {
+          "model": "gemini-4-neon-medium",
+          "batches": 11,
+          "invalid_batches": 0,
+          "opinions": {
+            "agree": 79,
+            "unclear": 2,
+            "challenge": 1
+          }
+        }
+      },
+      "complete": true,
+      "pairs": {
+        "agree/agree": 50,
+        "challenge/agree": 16,
+        "challenge/unclear": 1,
+        "unclear/agree": 13,
+        "challenge/challenge": 1,
+        "unclear/unclear": 1
+      }
+    },
+    "mossos": {
+      "questions": 82,
+      "digest": "880cad0b57d9e0235bb2cd7a7c086f9436447cfe3055505077fcc7f5b83ec836",
+      "judges": {
+        "codex": {
+          "model": "gpt-6-astra",
+          "batches": 11,
+          "invalid_batches": 0,
+          "opinions": {
+            "challenge": 11,
+            "agree": 69,
+            "unclear": 2
+          }
+        },
+        "antigravity": {
+          "model": "gemini-4-neon-medium",
+          "batches": 11,
+          "invalid_batches": 0,
+          "opinions": {
+            "challenge": 7,
+            "agree": 75
+          }
+        }
+      },
+      "complete": true,
+      "pairs": {
+        "challenge/challenge": 7,
+        "agree/agree": 69,
+        "challenge/agree": 4,
+        "unclear/agree": 2
+      }
+    }
+  }
+}

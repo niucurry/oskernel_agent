@@ -1,6 +1,12 @@
-# 审计评测脚本与实证汇总目录
+# 审计与标准评价实验脚本与实证汇总目录
 
-本目录存放面向多语言操作系统内核审计子系统（`src/oskernel_agent/audit/`）的基准清单、受控评测驱动、零费用离线复算脚本以及轻量实证汇总包。
+本目录包含两大核心实验体系的基准清单、受控评测驱动、零费用离线复算脚本以及脱敏实证汇总包：
+
+1. **[`standard_evaluation/`](standard_evaluation/README.md)（基于 2026 赛规标准的内核功能评价、工程亮点归属与分级缺陷检测）**：
+   - [`standard_evaluation/deepseek/`](standard_evaluation/deepseek/README.md)：**百炼 `deepseek-v4.1-flash` 主实验（`v2` `joint-witness-3` 与 `v1` 基线）+ GPT/Gemini 独立事后审核流水线**（产出 [`results_v2.json`](standard_evaluation/deepseek/results_v2.json) 与 [`results.json`](standard_evaluation/deepseek/results.json)，论文级总结见 [`docs/research/kernel-evaluation-v2.md`](../docs/research/kernel-evaluation-v2.md)）。
+   - [`standard_evaluation/study/`](standard_evaluation/study/README.md)：81 个 C/Rust 可执行行为对照生成器、外部 `xv6 + rCore` 参照清单（`external.json`）及静态路径消融实验。
+   - [`standard_evaluation/judging/`](standard_evaluation/judging/README.md)：历史双模型直接投票面板对照实验。
+2. **`s1_m1_stability_20261129/`（无标准自由发现静态缺陷审计系统 `v4.0` / `v5.0` 前瞻冻结双层基准）**：见下方清单及 [`docs/research/v50-paper-experiments-2026-12-13.md`](../docs/research/v50-paper-experiments-2026-12-13.md)。
 
 ## `s1_m1_stability_20261129/` 文件清单
 
@@ -17,7 +23,8 @@
 | [run_phase5_v3_experiments.py](s1_m1_stability_20261129/run_phase5_v3_experiments.py) | 双语多子系统论文级受控评测驱动（显式 SHA-256 版本化臂：`strong_single_agent`、`horizontal_flat_v31`、`multiview_v34`、`horizontal_flat_v4_msprt`、`multiview_v4_selective_k2`、`multiview_v4_msprt`，含 4 并发多故障 `rehearse` 释放门禁、日志保留 `--resume` 与相关聚类封缄 `build_blind`） |
 | [evaluate_v4_algorithms.py](s1_m1_stability_20261129/evaluate_v4_algorithms.py) | 零 API 费用 v4.0 五大核心算法离线实证评测与确定性复现脚本（产出 `results_summary/v4_algorithmic_eval_20261208.json`） |
 | [run_v4_small_scale_pilot.py](s1_m1_stability_20261129/run_v4_small_scale_pilot.py) | 阿里云百炼（`deepseek-v4.1-flash`）小规模配对因果验证与 `gate_s2_sc7_6files` 4 臂在线实证辅助脚本（汇总至 `results_summary/v4_small_scale_pilot_bailian_20261208.json`） |
-| [results_summary/](s1_m1_stability_20261129/results_summary/) | 仓库内归档的核心汇总 JSON、财务总账、人工盲评包（HTML/CSV）、评委报告、`dev12` 账本、v4.0 离线基准与百炼小规模在线实证总账 |
+| [run_paper_benchmark_v50.py](s1_m1_stability_20261129/run_paper_benchmark_v50.py) / [run_paper_benchmark_v42.py](s1_m1_stability_20261129/run_paper_benchmark_v42.py) | `v5.0` 前瞻冻结双层基准（`Dev-20` + `Fresh-Holdout-v5`）与 `v4.2` 纵向对照评测驱动（汇总至 `results_summary/v50_paper_benchmark_20261213.json`） |
+| [results_summary/](s1_m1_stability_20261129/results_summary/) | 仓库内归档的核心汇总 JSON、财务总账、人工盲评包（HTML/CSV）、评委报告、`dev12` 账本、v4.0/v5.0 实证总账 |
 
 ## 零 API 费用自检
 
