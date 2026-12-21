@@ -1,8 +1,10 @@
 [api]
-# API 密钥与 OpenAI 兼容接入点（阿里云百炼）。复制本文件为 config.toml 后填入真实 key。
+# API 密钥与 OpenAI 兼容接入点（阿里云百炼国产大模型平台）。复制本文件为 config.toml 后填入真实 key。
+# 实际内核评价系统（oskernel-evaluate --bailian）仅调用阿里云百炼国产模型（默认 deepseek-v4.1-flash，可选 qwen3.8-flash / qwen3.8-max / deepseek-v4-pro 等）。
 # 换 key 三件套：本文件 [api].key、.env 的 LLM_API_KEY、再重跑 oskernel-setup
 key      = "sk-你的密钥"
 base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+# model  = "deepseek-v4.1-flash"
 
 [data]
 repos_dir    = "./data/historical_repos"

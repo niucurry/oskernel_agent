@@ -227,6 +227,50 @@ int sys_read(int fd, char *buf) {
         self.assertEqual(row_s["status"], "implemented")
         self.assertEqual(len(calls), 1)
 
+    def test_production_cli_defaults_to_v2_and_enforces_domestic_bailian_models(self):
+        import json
+        from oskernel_agent.evaluation.__main__ import main as cli_main
+        from oskernel_agent.evaluation.session import (
+            BailianSession,
+            ENDPOINTS,
+            ensure_domestic_bailian_model,
+        )
+
+        # 1. Production CLI defaults --engine auto to v2 (joint-witness-3)
+        (self.repo / "fs.c").write_text(
+            "int dispatch(int fd, int *buf){return sys_read(fd, buf);}\n"
+            "int sys_read(int fd, int *buf){int h = fdget(fd); return fileread(h + 1, buf);}\n",
+            encoding="utf-8",
+        )
+        out_dir = self.root / "prod_out"
+        self.assertEqual(0, cli_main(["--repo", str(self.repo), "--out", str(out_dir)]))
+        rep = json.loads((out_dir / "evaluation.json").read_text(encoding="utf-8"))
+        self.assertEqual(rep["method"]["engine"], "v2")
+        self.assertEqual(rep["method"]["algorithm"], "joint-witness-3")
+        fs02 = next(i for i in rep["items"] if i["id"] == "FS02")
+        self.assertEqual(fs02["status"], "partial")
+
+        # 2. Domestic Alibaba Cloud Bailian models are accepted (including config.toml [api].model)
+        for domestic in ("deepseek-v4.1-flash", "deepseek-v4-pro", "qwen3.8-flash", "qwen3.8-max", "qwen-plus"):
+            self.assertEqual(ensure_domestic_bailian_model(domestic), domestic)
+
+        cfg = self.root / "bailian.toml"
+        endpoint = next(iter(ENDPOINTS))
+        cfg.write_text(
+            f'[api]\nkey = "test-bailian-token"\nbase_url = "{endpoint}"\nmodel = "qwen3.8-flash"\n',
+            encoding="utf-8",
+        )
+        sess = BailianSession(self.root / "sess_out", config=cfg)
+        self.assertEqual(sess.model, "qwen3.8-flash")
+
+        # 3. Foreign models (GPT / Gemini / Claude) are strictly rejected in production evaluation
+        for foreign in ("gpt-4o", "gpt-6-astra", "gemini-2.5-pro", "gemini-4-neon-medium", "claude-3-7-sonnet", "o3-mini"):
+            with self.subTest(foreign=foreign):
+                with self.assertRaisesRegex(ValueError, "阿里云百炼国产模型"):
+                    ensure_domestic_bailian_model(foreign)
+                with self.assertRaisesRegex(ValueError, "阿里云百炼国产模型"):
+                    BailianSession(self.root / "bad_out", model=foreign, config=cfg)
+
 
 if __name__ == "__main__":
     unittest.main()

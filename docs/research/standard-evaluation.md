@@ -1,6 +1,6 @@
-# 按标准评价功能与工程亮点
+# 按标准评价功能与工程亮点（生产系统使用手册）
 
-通过 `python -m oskernel_agent.evaluation.judging` 可让 Codex 和 Antigravity 独立复核同一批源码证据。参见[使用方法](../../experiments/standard_evaluation/judging/README.md)与[实测结果](kernel-panel.md)。旧评判报告和复核结论分别保存。
+> **生产部署与科研边界说明**：**实际落地使用的内核评价系统（`oskernel-evaluate` / `python3 -m oskernel_agent.evaluation`）完全采用阿里云百炼平台国产大模型**（默认 `deepseek-v4.1-flash`，支持通义千问 `qwen3.8-flash`、`qwen3.8-max`、`qwen-plus`、`qwen-max` 及 `deepseek-v4-pro`、`deepseek-v3`、`deepseek-r1` 等，代码层强制拦截任何境外模型，零境外依赖）。仓库中 `evaluation.judging` 下的 GPT/Gemini 脚本**仅限论文科研阶段对冻结实验答卷做第三方事后核验**，绝不参与实际内核评价系统的部署、运行与计分。
 
 默认使用 [2026 评判标准与逐项依据](kernel-standard-2026.md)。采用内核实现赛道评审说明的十个能力域，不评价诚信、借鉴、AI 使用、提交记录或答辩表现。技术方案用于确定架构、阶段、平台、参测环境和基准运行证据。
 
@@ -8,18 +8,24 @@
 
 旧版实验可用 `--profile kernel-v1` 复现。单独指定 `--profile filesystem`、`memory`、`process`、`scheduler`、`ipc`、`device`、`syscall`、`architecture` 或 `synchronization` 时只评相应的源码子集。旧版覆盖率和亮点数不能直接与新版比较。
 
-## 本地复现
+## 本地离线与阿里云百炼运行
 
-在 `agent/` 目录执行以下命令。默认离线，不读取项目凭据，不执行被测内核。参见[研究报告](kernel-evaluation-study.md)和[完整复现实验](../../experiments/standard_evaluation/study/README.md)。
+在 `agent/` 目录执行以下命令。不加 `--bailian` 时默认完全离线，不读取项目凭据，不执行被测内核。参见[v2 完整研究报告](kernel-evaluation-v2.md)。
 
-2026 标准默认在语法解析器可用时使用联合求解。复现实验显式传 `--engine coherent`，避免在缺依赖时自动回退到 `legacy`。项目现有 requirements.txt 已列出依赖，单独运行评价器也可在虚拟环境内安装 `tree-sitter==0.25.2 tree-sitter-c==0.24.1 tree-sitter-rust==0.24.2 PyYAML`。自定义标准与 `kernel-v1` 默认保留原规则。
+2026 标准在语法解析器可用时**默认自动启用 `v2` 引擎（`--engine auto` → `v2`，含多分辨率仓库制图、离散句柄 Def-Use 偏移检查、存在性动作见证与 Selective-K3 自适应三读）**；历史 `v1` 实验可通过 `--engine coherent` 显式重放。项目现有 `requirements.txt` 已列出依赖（`tree-sitter==0.25.2 tree-sitter-c==0.24.1 tree-sitter-rust==0.24.2 PyYAML`）。
 
 ```bash
+# 离线静态评价（默认启用 v2 引擎）
 PYTHONPATH=src python3 -m oskernel_agent.evaluation \
-  --profile kernel --engine coherent --repo ../benchmarks/kernels/sc7 --out data/output/evaluation/kernel-sc7
+  --profile kernel --repo ../benchmarks/kernels/sc7 --out data/output/evaluation/kernel-sc7
 PYTHONPATH=src python3 -m oskernel_agent.evaluation \
-  --profile kernel --engine coherent --repo ../benchmarks/kernels/mossos --out data/output/evaluation/kernel-mossos
-PYTHONPATH=src python3 -m unittest tests/test_standard_evaluation.py tests/test_kernel_evaluation.py tests/test_contest_standard.py tests/test_joint_evaluation.py -v
+  --profile kernel --repo ../benchmarks/kernels/mossos --out data/output/evaluation/kernel-mossos
+
+# 运行全部 80 项标准评价单元测试
+PYTHONPATH=src python3 -m unittest \
+  tests/test_standard_evaluation.py tests/test_kernel_evaluation.py \
+  tests/test_contest_standard.py tests/test_joint_evaluation.py \
+  tests/test_v2_evaluation.py tests/test_kernel_judging.py -v
 ```
 
 每个输出目录中，`report.html` 可离线查看并展开源码，`evaluation.json` 保留标准、索引、来源映射三个摘要及逐项证据。复用同一输出目录将覆盖这两个文件。报告含项目和依赖源码片段。每项的 `retrieval.certificate` 标出可用入口、候选规模、分支排除和截断，子项 `witness` 给出函数、深度及必要条件。模型复核后可在 `readings` 查看两次原始判定和引用。报告将需人工确认的线索放在 `method.review_queue`，与正式缺口分开，单独记录摘要。
@@ -115,20 +121,23 @@ PYTHONPATH=src python3 -m oskernel_agent.evaluation.catalog > docs/research/kern
 - 子要求全有支持证据时判为已实现，全部明确反证时判为未实现，有明确支持和反证时判为部分实现，其他情形为证据不足。可用重复的 `--exclude FS12` 声明不适用，关联进阶项同步排除。基础项分母包含证据不足项，不含不适用项。进阶项另表统计。
 - 新版将普通 Linux 接口扩展记为兼容能力。亮点只比较与 `base` 关联的额外机制和经复核的开放发现。基础项、进阶项均已实现，且额外机制具有可归属的项目操作证据，才能列为候选。库代码、单纯转发和来源不确定都不能单独支撑亮点。静态规则能验证特定结构，无法证明正式赛题达标、运行时正确性、性能提升或原创性。
 
-## 可选的模型复核
+## 阿里云百炼国产大模型在线评价
 
-显式使用 `--bailian` 后会读取评测工程的 `config.toml` 中的 `[api]`，向配置的百炼服务发送截取的源码，可能产生费用。默认模型为 `deepseek-v4.1-flash`，也支持 `--model qwen3.8-flash`。只允许实验使用的两个 HTTPS 地址，拒绝跳转。自定义兼容服务使用 `--upstream` 和 `--model`，凭证来自 `OSKERNEL_EVAL_API_KEY`，这条路径不读取百炼配置。
+显式使用 `--bailian` 后会读取评测工程 `config.toml` 中的 `[api]` 配置，仅向阿里云百炼平台可信 HTTPS 端点（`dashscope.aliyuncs.com` 或 `token-plan.cn-beijing.maas.aliyuncs.com`，拒绝任何重定向跳转）发送截取的源码证据片段。**生产系统仅允许调用百炼国产大模型**：默认模型为 `deepseek-v4.1-flash`（也可在 `config.toml` 的 `[api].model` 中配置），并支持通过 `--model` 切换 `qwen3.8-flash`、`qwen3.7-plus`、`qwen3.8-max`、`qwen4-max`、`qwen-plus`、`qwen-max`、`qwen-turbo`、`deepseek-v4-pro`、`deepseek-v3`、`deepseek-r1`。传入任何境外模型名将被会话层直接拒绝。
 
 ```bash
-PYTHONPATH=src python3 -m oskernel_agent.evaluation --profile kernel --jobs 3 \
+# 使用默认百炼 deepseek-v4.1-flash 在线评价（默认 v2 引擎）
+PYTHONPATH=src python3 -m oskernel_agent.evaluation --profile kernel --jobs 4 \
   --repo ../benchmarks/kernels/sc7 --bailian --out data/output/eval-online/sc7
+
+# 离线复放核验（无需凭证、不发起任何网络请求）
 PYTHONPATH=src python3 -m oskernel_agent.evaluation --profile kernel \
   --repo ../benchmarks/kernels/sc7 --replay data/output/eval-online/sc7 \
   --out data/output/eval-replay/sc7
 ```
 
-- 首次请求提供入口、函数范围、调用链和筛选的实现片段，最多 108 行。模型可从已接入的函数中点选最多三个补充目标。若能增加新证据，重新取样最多 156 行并重判。所有引用都用宿主分配的行号，模型不能自行指定文件、执行命令或访问仓库。
-- 每个可定位项有两次语义判断，第二次隐藏第一次的子要求判定，但会提供待复核的开放亮点。结论不一致或与结构反证冲突时降为证据不足。多个入口只审了一条时，不用该路径的反证宣判全部缺失。模型建议最多引用六行，程序接受最多十六行有效编号。格式错误将要求重判，联合模式下持续无效的单项保留为证据不足，原始回执仍可检查。网络或缓存错误会中止批次。明确反证和未找到证据始终分开。
+- 首次请求提供入口、函数范围、调用链和首尾双窗/调用点救援筛选的实现片段（`v2` 最多 148 行）。模型可从已接入的函数中点选最多三个补充目标（扩展至最多 210 行并重判）。所有引用都用宿主分配的 `L` 行号，模型不能自行指定文件、执行命令或访问仓库。
+- `v2` 默认采用 Selective-K3 自适应选择性三读：前两遍独立盲读达成共识时直接早停，仅在 `1:1` 分歧时触发第 3 遍无历史偏见独立盲读打破平局，且所有正向与反向证据均须通过本地语法树存在性路径验证与离散句柄 Def-Use 污点门禁。
 - 开放亮点需要复核方明确同意，漏答时可单独补问。宿主再检查基础项、代码来源、实际操作与证据重叠。库机制、来源不明的增量和测试配置不计亮点。常见同名方法不用于推定库归属。已归属的项目代码仍只是工程候选。
 - 百炼模式的 `responses/` 保存请求与响应，`calls.jsonl` 追加记录真实请求，包含源码的目录应留在本地。相同请求摘要可续跑，`--replay` 完全离线且缺失回执即中止。请求列表、实际返回模型、输入输出用量、复用数和估算金额均见 `evaluation.json`。估算按原 v50 费率，Token Plan 的实际扣费以平台为准。改动提示词、证据窗口或模型会产生新请求。保留不同版本时使用独立输出目录。
 

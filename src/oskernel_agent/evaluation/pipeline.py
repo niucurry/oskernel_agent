@@ -219,7 +219,7 @@ def evaluate(
     sources=None,
 ) -> dict:
     if engine == "auto":
-        engine = "coherent" if standard.info.get("areas") and available() else "legacy"
+        engine = "v2" if standard.info.get("areas") and available() else "legacy"
     valid_engines = {
         "coherent",
         "joint-v1",

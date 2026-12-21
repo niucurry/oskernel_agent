@@ -96,9 +96,12 @@
 
 ---
 
-## 4. 独立事后审核协议与方法学边界
+## 4. 生产落地系统与科研事后审核的严格边界
 
-1. **角色严格隔离**：主实验冻结后，将 328 道具有原始百炼答卷的题目（81 个小程序 + Kairix 83 项 + SC7 82 项 + MossOS 82 项）按每批最多 10 题打包，代码行重编号为 `A1..J99`，分别以正序发送给 Codex CLI（`gpt-6-astra`）、倒序发送给 Antigravity CLI（`gemini-4-neon-medium`），在禁用一切工具与联网的只读沙箱内单轮出具 `agree / challenge / unclear` 审核批注。**审核台账独立存放于 `data/output/kernel_deepseek_v2/audit/`，无论审核员是否提出异议，`primary-v2-results.json` 的 SHA-256 指纹保持绝对不变。**
+1. **实际生产部署仅使用阿里云国产大模型（零境外依赖）**：
+   - 在实际比赛评审与日常内核仓库评价中，生产系统入口 `oskernel-evaluate`（`python3 -m oskernel_agent.evaluation`）**默认启用本报告验证的 `v2`（`joint-witness-3`）引擎，且在线语义评价 100% 仅连接阿里云百炼平台调用国产大模型**（默认 `deepseek-v4.1-flash`，原生支持通义千问 `qwen3.8-flash`、`qwen3.8-max`、`qwen-plus` 及 `deepseek-v4-pro`、`deepseek-v3`、`deepseek-r1` 等，代码会话层直接拦截并拒绝任何 GPT/Gemini 等境外模型标识符）。
+   - **GPT 与 Gemini 仅作为论文研究阶段的外部校验工具**：它们既不参与生产系统部署，也不参与任何功能/亮点/缺陷评分，仅在科研阶段用于向审稿人提供独立的第三方证据可核查性旁注。
+2. **科研阶段事后审核协议**：主实验冻结后，将 328 道具有原始百炼答卷的题目（81 个小程序 + Kairix 83 项 + SC7 82 项 + MossOS 82 项）按每批最多 10 题打包，代码行重编号为 `A1..J99`，分别以正序发送给 Codex CLI（`gpt-6-astra`）、倒序发送给 Antigravity CLI（`gemini-4-neon-medium`），在禁用一切工具与联网的只读沙箱内单轮出具 `agree / challenge / unclear` 审核批注。**审核台账独立存放于 `data/output/kernel_deepseek_v2/audit/`，无论审核员是否提出异议，`primary-v2-results.json` 的 SHA-256 指纹保持绝对不变。**
 2. **效度威胁与诚实边界**：
    - 81 个可执行程序由结构化变换族生成，其 93.8% 准确率与 90.0% 缺陷召回率证明了控制流、Def-Use 句柄流与存在性见证机制的有效性，但不能直接等同于任意未知内核生产环境下的所有语义 bug 召回率；为此我们同时报告了未调参外部真实内核 `xv6 + rCore` 的 **96.2% (25/26)** 迁移准确率。
    - 三份参赛内核未在双架构 QEMU 或真机开发板上开机运行，静态源码评价中的“有实现证据”代表静态控制流与数据流链路闭合，不能替代 15 项运行态实测验收（`RT01–RT15`）。

@@ -18,12 +18,40 @@ from ..engines.request_recorder import completion_summary
 from ..paths import PROJECT_ROOT
 
 DEFAULT_MODEL = "deepseek-v4.1-flash"
-# Frozen comparison rates from run_paper_benchmark_v50.py, RMB per million tokens.
-RATES = {DEFAULT_MODEL: (2, 0.4, 8), "qwen3.8-flash": (1.2, 0.25, 4.8)}
+# Alibaba Cloud Bailian domestic models only (RMB per million tokens: uncached_in, cached_in, out).
+RATES = {
+    DEFAULT_MODEL: (2.0, 0.4, 8.0),
+    "deepseek-v4-pro": (12.0, 2.4, 24.0),
+    "deepseek-v3": (2.0, 0.5, 8.0),
+    "deepseek-r1": (4.0, 1.0, 16.0),
+    "qwen3.8-flash": (1.2, 0.25, 4.8),
+    "qwen3.7-plus": (2.4, 0.48, 9.6),
+    "qwen3.8-max": (12.0, 2.4, 36.0),
+    "qwen4-max": (10.0, 2.0, 30.0),
+    "qwen-plus": (0.8, 0.2, 2.0),
+    "qwen-max": (2.4, 0.6, 9.6),
+    "qwen-turbo": (0.3, 0.06, 0.6),
+}
+FOREIGN_MODEL_PREFIXES = ("gpt", "o1", "o3", "o4", "chatgpt", "gemini", "claude", "grok")
 ENDPOINTS = {
     "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1": "bailian_token_plan",
     "https://dashscope.aliyuncs.com/compatible-mode/v1": "bailian_payg",
 }
+
+
+def ensure_domestic_bailian_model(model: str) -> str:
+    cleaned = (model or "").strip()
+    low = cleaned.lower()
+    if any(low.startswith(p) for p in FOREIGN_MODEL_PREFIXES):
+        raise ValueError(
+            f"生产内核评价系统仅使用阿里云百炼国产模型（当前传入 {cleaned}）；"
+            "GPT/Gemini 仅限科研阶段独立事后审核脚本使用"
+        )
+    if cleaned not in RATES:
+        raise ValueError(
+            f"百炼模式仅支持已登记的阿里云国产模型：{', '.join(RATES)}"
+        )
+    return cleaned
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -73,20 +101,20 @@ def estimate(model: str, counts: Counter):
 
 
 class BailianSession:
-    def __init__(self, out: Path, model=DEFAULT_MODEL, config: Path | None = None):
-        if model not in RATES:
-            raise ValueError("百炼模式仅支持已配置估算费率的模型")
+    def __init__(self, out: Path, model: str | None = None, config: Path | None = None):
         try:
             api = tomllib.loads(
                 (config or PROJECT_ROOT / "config.toml").read_text(encoding="utf-8")
             )["api"]
             endpoint = api["base_url"].strip().rstrip("/")
             key = api["key"].strip()
+            cfg_model = str(api.get("model") or "").strip()
         except (ValueError, KeyError, TypeError, AttributeError, OSError):
-            raise ValueError("无法读取实验配置 config.toml 中的百炼配置") from None
+            raise ValueError("无法读取 config.toml 中的阿里云百炼 [api] 配置") from None
+        chosen_model = ensure_domestic_bailian_model(model or cfg_model or DEFAULT_MODEL)
         if not key or endpoint not in ENDPOINTS:
-            raise ValueError("缺少百炼凭证或地址不在可信列表")
-        self._setup(out, endpoint, key, model)
+            raise ValueError("缺少阿里云百炼凭证或接入地址不在可信百炼端点列表")
+        self._setup(out, endpoint, key, chosen_model)
         self.cache.mkdir(mode=0o700, parents=True, exist_ok=True)
 
     @classmethod
@@ -94,10 +122,11 @@ class BailianSession:
         """Open an existing experiment without reading credentials or allowing network."""
         method = json.loads((previous / "evaluation.json").read_text(encoding="utf-8"))["method"]
         endpoint = next((k for k, v in ENDPOINTS.items() if v == method.get("channel")), None)
-        if not endpoint or method.get("model") not in RATES:
-            raise ValueError("复用目录中缺少受支持的百炼运行信息")
+        if not endpoint:
+            raise ValueError("复用目录中缺少受支持的阿里云百炼运行信息")
+        chosen_model = ensure_domestic_bailian_model(str(method.get("model") or ""))
         session = cls.__new__(cls)
-        session._setup(previous, endpoint, None, method["model"])
+        session._setup(previous, endpoint, None, chosen_model)
         session.expected = method.get("response_sha256")
         session.packet_format = method.get("packet_format", "flat")
         return session

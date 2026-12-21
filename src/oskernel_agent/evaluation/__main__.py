@@ -1,35 +1,37 @@
-"""Run an offline evaluation, or explicitly opt in to two semantic readings per item."""
+"""Production kernel evaluation CLI: offline static analysis or Alibaba Cloud Bailian domestic models only."""
 
 from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 from pathlib import Path
 
 from .pipeline import evaluate
 from .report import render
+from .session import DEFAULT_MODEL, RATES, BailianSession, ensure_domestic_bailian_model
 from .standard import SUBSYSTEMS, load_profile, load_standard
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="按标准核对内核功能及项目亮点，默认离线")
-    parser.add_argument("--repo", type=Path, required=True, help="被评价仓库")
-    parser.add_argument("--out", type=Path, required=True, help="报告目录")
+    parser = argparse.ArgumentParser(
+        description="按 2026 标准评价内核功能、自研亮点与分级缺陷（默认离线；在线语义评价仅使用阿里云百炼国产模型）"
+    )
+    parser.add_argument("--repo", type=Path, required=True, help="被评价内核仓库路径")
+    parser.add_argument("--out", type=Path, required=True, help="评价报告输出目录")
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument(
         "--profile",
         choices=["kernel", "kernel-v1", *SUBSYSTEMS],
         default="kernel",
-        help="默认按 2026 赛规十域评价，kernel-v1 保留历史实验",
+        help="默认按 2026 赛规十域综合评价，kernel-v1 保留早期历史兼容",
     )
-    scope.add_argument("--standard", type=Path, help="外部标准 JSON")
+    scope.add_argument("--standard", type=Path, help="外部自定义标准 JSON")
     parser.add_argument(
         "--stage",
         choices=["preliminary", "final"],
         default="final",
-        help="初赛仅 QEMU，决赛包含两种真机",
+        help="初赛仅 QEMU，决赛包含两种真机实测项清单",
     )
     parser.add_argument(
         "--observations", type=Path, help="可选的实测记录清单 JSON，需绑定源码和标准摘要"
@@ -51,27 +53,29 @@ def main(argv=None):
             "no-project",
         ],
         default="auto",
-        help="联合求解 v2、历史 v1 或消融实验臂。auto 默认保持历史 coherent 兼容",
+        help="默认 auto 启用 v2 引擎（多分辨率制图+Def-Use数据流+存在性见证+Selective-K3）",
     )
     parser.add_argument("--jobs", type=int, choices=range(1, 9), default=1, help="并发评价项数")
-    parser.add_argument("--ownership", type=Path, help="外部来源映射 JSON")
-    parser.add_argument("--exclude", action="append", default=[], help="声明不适用的编号，可重复")
+    parser.add_argument("--ownership", type=Path, help="外部代码归属映射 JSON")
+    parser.add_argument("--exclude", action="append", default=[], help="声明不适用的标准编号，可重复")
     channel = parser.add_mutually_exclusive_group()
     channel.add_argument(
         "--bailian",
         action="store_true",
-        help="显式使用实验配置中的百炼凭证，发送证据片段并保留调用记录",
+        help="启用阿里云百炼平台国产大模型语义评价（读取 config.toml 中的 [api] 凭证）",
     )
     channel.add_argument(
-        "--replay", type=Path, help="只读取已有百炼结果目录，缺记录即停止，完全离线"
+        "--replay", type=Path, help="仅离线复放已有阿里云百炼结果目录，缺记录即停止，完全不联网"
     )
-    channel.add_argument("--upstream", help="显式启用语义复核，将相关源码发至指定 OpenAI 兼容 API")
-    parser.add_argument("--model", help="语义复核模型，密钥取自 OSKERNEL_EVAL_API_KEY")
+    parser.add_argument(
+        "--model",
+        help=f"指定阿里云百炼国产模型（默认 {DEFAULT_MODEL}；可选 {', '.join(RATES)}）",
+    )
     args = parser.parse_args(argv)
     if not args.repo.is_dir():
         parser.error("仓库目录不存在")
-    if not args.bailian and bool(args.upstream) != bool(args.model):
-        parser.error("--upstream 和 --model 必须同时指定")
+    if args.model and not args.bailian:
+        parser.error("--model 仅在启用 --bailian 在线评价时配合使用")
     for path in (args.standard, args.ownership, args.observations):
         if path and path.resolve().is_relative_to(args.repo.resolve()):
             parser.error("标准、来源映射和实测清单必须在被测仓库外")
@@ -80,20 +84,17 @@ def main(argv=None):
     if args.out.resolve().is_relative_to(args.repo.resolve()):
         parser.error("评价结果必须保存在被测仓库外")
     reviewer = None
-    if args.upstream:
-        from .review import Reviewer
-
-        reviewer = Reviewer(args.upstream, os.getenv("OSKERNEL_EVAL_API_KEY", ""), args.model)
     try:
+        if args.model:
+            ensure_domestic_bailian_model(args.model)
         standard = load_standard(args.standard) if args.standard else load_profile(args.profile)
         if args.bailian or args.replay:
             from .review import Reviewer
-            from .session import DEFAULT_MODEL, BailianSession
 
             session = (
                 BailianSession.replay(args.replay)
                 if args.replay
-                else BailianSession(args.out, args.model or DEFAULT_MODEL)
+                else BailianSession(args.out, args.model)
             )
             reviewer = Reviewer("", "", session.model, session=session)
         origins = json.loads(args.ownership.read_text(encoding="utf-8")) if args.ownership else {}

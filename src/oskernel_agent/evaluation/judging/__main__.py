@@ -1,4 +1,4 @@
-"""Audit a frozen DeepSeek experiment. Historical independent panels replay offline."""
+"""[Research-only post-hoc audit utility] Never invoked by production oskernel-evaluate."""
 
 from __future__ import annotations
 
@@ -14,7 +14,9 @@ from .runner import run
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="GPT 与 Gemini 只审核已完成的百炼 DeepSeek 实验")
+    parser = argparse.ArgumentParser(
+        description="[仅限论文科研阶段验证使用] 对已完成的阿里云百炼国产模型实验答卷做事后独立审核，不参与实际内核评价系统部署与计分"
+    )
     commands = parser.add_subparsers(dest="command", required=True)
     check=commands.add_parser("audit",help="读取百炼原始答卷，另存审核意见")
     check.add_argument("--experiment",type=Path,required=True,help="主实验目录，含 evaluation.json 与原始回执")
