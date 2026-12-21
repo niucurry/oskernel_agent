@@ -1,0 +1,130 @@
+{
+  "id": "macro-scheduler-1.0",
+  "title": "调度",
+  "domain": "scheduler",
+  "scope": "竞赛宏内核的静态实现证据，仅核对子要求所列行为。",
+  "items": [
+    {
+      "id": "SC01",
+      "name": "主动让出处理器",
+      "entries": [
+        "sys_sched_yield",
+        "sys_yield"
+      ],
+      "hints": [
+        "yield",
+        "reschedule"
+      ],
+      "checks": [
+        ["a", "调用让出或重调度原语", "\\b(?:yield|yield_now|sched_yield|resched\\w*|schedule)\\s*\\("],
+        ["b", "返回处理结果", "\\breturn\\b|\\bOk\\("]
+      ]
+    },
+    {
+      "id": "SC02",
+      "name": "定时睡眠",
+      "entries": [
+        "sys_nanosleep",
+        "sys_clock_nanosleep"
+      ],
+      "hints": [
+        "nanosleep",
+        "timeout",
+        "sleep"
+      ],
+      "checks": [
+        ["a", "获取睡眠时间参数", "timespec|duration|\\.tv_(?:sec|nsec)|vm_read\\(|copyin\\("],
+        ["b", "进入睡眠或定时等待操作", "\\b(?:\\w*sleep\\w*|wait_timeout|block_until|park_timeout)\\s*\\("]
+      ]
+    },
+    {
+      "id": "SC03",
+      "name": "读取处理器亲和集合",
+      "entries": [
+        "sys_sched_getaffinity"
+      ],
+      "hints": [
+        "getaffinity",
+        "cpumask",
+        "cpu"
+      ],
+      "checks": [
+        ["a", "取得任务或处理器集合信息", "(?:cpu_mask|cpumask|affinity\\(|cpu_num\\(|cpu_count\\(|NCPU|mask\\.as_)"],
+        ["b", "向调用方写入掩码", "copyout\\(|vm_write\\w*\\(|copy_to_user\\(|write_slice\\("]
+      ]
+    },
+    {
+      "id": "SC04",
+      "name": "读取当前处理器编号",
+      "entries": [
+        "sys_getcpu"
+      ],
+      "hints": [
+        "getcpu",
+        "cpu",
+        "id"
+      ],
+      "checks": [
+        ["a", "获取运行时 CPU 标识", "(?:cpuid|cpu_id|mycpu|current_cpu\\w*|this_cpu\\w*)\\s*\\("],
+        ["b", "向调用方传递 CPU 编号", "copyout\\(|vm_write\\w*\\(|copy_to_user\\(|\\.write\\("]
+      ]
+    },
+    {
+      "id": "SC05",
+      "name": "就绪任务选择与切换",
+      "entries": [
+        "scheduler",
+        "schedule",
+        "reschedule",
+        "resched",
+        "pick_next_ready_task",
+        "pick_next_task",
+        "pick_next"
+      ],
+      "hints": [
+        "scheduler",
+        "run_queue",
+        "switch"
+      ],
+      "anchor": "kernel",
+      "checks": [
+        ["a", "按就绪状态或队列挑选任务", "RUNNABLE|[Rr]eady|pick_next|pop_front|run_queue"],
+        ["b", "执行调度交接", "\\b(?:\\w*swtch|switch_to\\w*|context_switch|switch_task|set_current\\w*)\\s*\\("]
+      ]
+    },
+    {
+      "id": "SC-A1",
+      "name": "按掩码更新任务亲和集合",
+      "entries": [
+        "sys_sched_setaffinity"
+      ],
+      "hints": [
+        "setaffinity",
+        "mask",
+        "task"
+      ],
+      "base": "SC03",
+      "checks": [
+        ["a", "读取用户提供的掩码", "copyin\\(|vm_read\\w*\\(|copy_from_user\\(|read_mask\\("],
+        ["b", "把掩码交给目标任务或调度器", "(?:set_\\w*affinity|set_cpu_?mask|set_allowed_cpus)\\s*\\(|(?:affinity|cpumask)\\s*="]
+      ]
+    },
+    {
+      "id": "SC-A2",
+      "name": "绝对时刻睡眠",
+      "entries": [
+        "sys_clock_nanosleep"
+      ],
+      "hints": [
+        "clock_nanosleep",
+        "abstime",
+        "deadline"
+      ],
+      "base": "SC02",
+      "checks": [
+        ["a", "区分绝对和相对时刻", "TIMER_ABSTIME|::ABSTIME|is_absolute"],
+        ["b", "按目标时刻安排等待或计算剩余时长", "(?:sleep_until|checked_sub|saturating_sub|duration_since|time_sub)\\s*\\(|deadline\\s*-"]
+      ]
+    }
+  ]
+}

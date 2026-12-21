@@ -1,0 +1,1853 @@
+{
+  "id": "contest-kernel-2026.1",
+  "title": "2026 内核实现赛道与行业接口评价",
+  "scope": "按赛规十个能力域组织。源码判据为研究分解，平台与性能结论依赖外部实测。",
+  "verified": "2026-12-18",
+  "areas": {
+    "K01": {
+      "name": "Linux 系统调用兼容性",
+      "section": "四.1、三.5",
+      "refs": [
+        "R2"
+      ]
+    },
+    "K02": {
+      "name": "进程与线程管理",
+      "section": "四.2、三.2",
+      "refs": [
+        "R2"
+      ]
+    },
+    "K03": {
+      "name": "虚拟内存与地址变换",
+      "section": "四.3、三.3",
+      "refs": [
+        "R2"
+      ]
+    },
+    "K04": {
+      "name": "文件系统与文件描述符管理",
+      "section": "四.4、三.4",
+      "refs": [
+        "R2"
+      ]
+    },
+    "K05": {
+      "name": "IPC、块设备管理、I/O 与事件机制",
+      "section": "四.5、三.4、九.3",
+      "refs": [
+        "R2",
+        "R4"
+      ]
+    },
+    "K06": {
+      "name": "异常、中断与上下文切换",
+      "section": "四.6、三.1",
+      "refs": [
+        "R2"
+      ]
+    },
+    "K07": {
+      "name": "并发同步与资源回收",
+      "section": "四.7、三.6",
+      "refs": [
+        "R2"
+      ]
+    },
+    "K08": {
+      "name": "RISC-V 与 LoongArch 适配",
+      "section": "四.8、三.7",
+      "refs": [
+        "R2"
+      ]
+    },
+    "K09": {
+      "name": "QEMU 与物理硬件一致性",
+      "section": "四.9、三.7、六.7",
+      "refs": [
+        "R2",
+        "R3"
+      ]
+    },
+    "K10": {
+      "name": "长期稳定性与性能",
+      "section": "四.10、六.2–6、七",
+      "refs": [
+        "R2",
+        "R3"
+      ]
+    }
+  },
+  "items": {
+    "FS01": {
+      "area": "K04",
+      "refs": [
+        "posix-open",
+        "man-open",
+        "vfs"
+      ],
+      "criterion": "路径命中后返回关联打开文件的有效描述符。失败不交付可用描述符。",
+      "role": "core"
+    },
+    "FS02": {
+      "area": "K04",
+      "refs": [
+        "posix-read",
+        "man-read"
+      ],
+      "criterion": "用已打开的描述符读取到指定缓冲区。普通文件允许短读，到达 EOF 返回零。",
+      "role": "core"
+    },
+    "FS03": {
+      "area": "K04",
+      "refs": [
+        "posix-write",
+        "man-write"
+      ],
+      "criterion": "从调用方缓冲区向指定文件写入，按实际写入量返回，允许合法短写。",
+      "role": "core"
+    },
+    "FS04": {
+      "area": "K04",
+      "refs": [
+        "posix-close",
+        "man-close",
+        "vfs"
+      ],
+      "criterion": "成功关闭后原描述符失效。其他仍引用同一打开文件的描述符应能继续访问。",
+      "role": "core"
+    },
+    "FS05": {
+      "area": "K04",
+      "refs": [
+        "posix-dup",
+        "man-dup"
+      ],
+      "criterion": "新旧描述符指向同一打开文件描述，顺序定位与读取可观察到共享偏移。",
+      "role": "core"
+    },
+    "FS06": {
+      "area": "K04",
+      "refs": [
+        "posix-lseek"
+      ],
+      "criterion": "按起点、当前位置或文件末尾计算偏移，成功返回新位置。不可定位的管道应报告 ESPIPE。",
+      "role": "core"
+    },
+    "FS07": {
+      "area": "K04",
+      "refs": [
+        "posix-mkdir"
+      ],
+      "criterion": "在父目录下创建可查询的目录。已有同名对象时报告 EEXIST。",
+      "role": "core"
+    },
+    "FS08": {
+      "area": "K04",
+      "refs": [
+        "man-getdents",
+        "posix-readdir"
+      ],
+      "criterion": "交付可解析目录记录并在目录末尾结束。Linux 原始接口的布局以 getdents64 为准。",
+      "role": "core"
+    },
+    "FS09": {
+      "area": "K04",
+      "refs": [
+        "posix-ftruncate"
+      ],
+      "criterion": "将可写普通文件调到指定长度。验证收缩后的文件大小及扩展段读出零字节值。",
+      "role": "core"
+    },
+    "FS10": {
+      "area": "K04",
+      "refs": [
+        "posix-fsync",
+        "man-fsync"
+      ],
+      "criterion": "向文件后端提交同步，正确返回成功或错误。静态调用不能证明持久化已经完成。",
+      "role": "core"
+    },
+    "FS11": {
+      "area": "K04",
+      "refs": [
+        "man-mount",
+        "vfs"
+      ],
+      "criterion": "目标挂载点按指定文件系统和源建立挂载关系，后续查找可进入挂载树。",
+      "role": "core"
+    },
+    "FS12": {
+      "area": "K04",
+      "refs": [
+        "man-proc_meminfo"
+      ],
+      "criterion": "节点提供当前空闲物理内存统计。固定样例值不能支持动态统计，MemAvailable 不能替代 MemFree。",
+      "role": "core"
+    },
+    "FS13": {
+      "area": "K04",
+      "refs": [
+        "man-read",
+        "posix-read"
+      ],
+      "criterion": "对未打开的描述符读取时报告 EBADF，区分内核错误值与用户库 errno。",
+      "role": "core"
+    },
+    "FS14": {
+      "area": "K04",
+      "refs": [
+        "vfs",
+        "paths",
+        "posix-open"
+      ],
+      "criterion": "从绝对路径根或相对目录起点查找并将结果交给文件层。具体 VFS 对象类型不限。",
+      "role": "core"
+    },
+    "FS-A1": {
+      "area": "K04",
+      "refs": [
+        "man-proc_meminfo"
+      ],
+      "criterion": "Cached 反映文件页缓存。仅展示总内存或交换缓存无法满足此项。",
+      "role": "extension"
+    },
+    "FS-A2": {
+      "area": "K04",
+      "refs": [
+        "man-mount",
+        "vfs"
+      ],
+      "criterion": "MS_MOVE 将已有挂载树移至新位置，原位置不再保留该挂载。路径登记是可选的内部实现证据。",
+      "role": "extension"
+    },
+    "FS-A3": {
+      "area": "K04",
+      "refs": [
+        "man-inotify",
+        "man-inotify_add_watch"
+      ],
+      "criterion": "已有监视项在 IN_MASK_ADD 下合并掩码。新监视项取得可识别的监视描述符。",
+      "role": "extension"
+    },
+    "FS-A4": {
+      "area": "K04",
+      "refs": [
+        "man-getdents",
+        "posix-readdir"
+      ],
+      "criterion": "缓冲区不足时停止提交不完整记录，后续调用从正确位置继续。目录游标可以是不透明值。",
+      "role": "extension"
+    },
+    "FS-A5": {
+      "area": "K04",
+      "refs": [
+        "man-inotify",
+        "man-fanotify"
+      ],
+      "criterion": "在两种通知机制均启用并订阅时，检查有效修改可触发相应事件。双通道组合是研究选项。",
+      "role": "extension"
+    },
+    "FS-A6": {
+      "area": "K04",
+      "refs": [
+        "vfs",
+        "paths",
+        "R3"
+      ],
+      "criterion": "额外实现目录项缓存命中与未命中回退，在命名空间变动后仍应返回有效结果。需要对照实测才能宣称提速。",
+      "role": "mechanism"
+    },
+    "MM01": {
+      "area": "K03",
+      "refs": [
+        "alloc"
+      ],
+      "criterion": "页分配器在可用内存内交付可用页或页帧。具体分配算法和返回类型不限。",
+      "role": "core"
+    },
+    "MM02": {
+      "area": "K03",
+      "refs": [
+        "man-brk"
+      ],
+      "criterion": "按请求改变进程数据段边界，区分 Linux 内核返回的实际边界与 libc 包装函数返回值。",
+      "role": "core"
+    },
+    "MM03": {
+      "area": "K03",
+      "refs": [
+        "posix-mmap",
+        "man-mmap"
+      ],
+      "criterion": "建立指定长度和属性的有效映射，校验长度与对齐。Linux 对零长度请求应报告 EINVAL。",
+      "role": "core"
+    },
+    "MM04": {
+      "area": "K03",
+      "refs": [
+        "posix-munmap",
+        "man-mmap"
+      ],
+      "criterion": "按起始地址与长度移除目标区间的映射，保留无关区域。",
+      "role": "core"
+    },
+    "MM05": {
+      "area": "K03",
+      "refs": [
+        "posix-mprotect"
+      ],
+      "criterion": "按页调整指定范围的访问保护，后续访问应遵循更新后的属性。",
+      "role": "core"
+    },
+    "MM06": {
+      "area": "K03",
+      "refs": [
+        "pt",
+        "riscv",
+        "loongisa"
+      ],
+      "criterion": "使用虚拟地址定位有效页表项并取得物理页。页表层数与条目格式随体系结构而定。",
+      "role": "core"
+    },
+    "MM07": {
+      "area": "K03",
+      "refs": [
+        "pt",
+        "riscv",
+        "loongisa"
+      ],
+      "criterion": "区分缺页原因和地址，成功补映射后可恢复执行，无法处理时走异常结果路径。",
+      "role": "core"
+    },
+    "MM08": {
+      "area": "K03",
+      "refs": [
+        "pt",
+        "riscv",
+        "loongisa",
+        "user"
+      ],
+      "criterion": "核对用户页属性与访问类型的判断，以及访问不允许时的结果分流。具体标志名不限。",
+      "role": "core"
+    },
+    "MM-A1": {
+      "area": "K03",
+      "refs": [
+        "posix-mmap",
+        "man-mmap"
+      ],
+      "criterion": "区分匿名与文件映射，在文件映射路径使用与页对齐约束相符的文件偏移。",
+      "role": "extension"
+    },
+    "MM-A2": {
+      "area": "K03",
+      "refs": [
+        "man-mremap"
+      ],
+      "criterion": "区分允许移动和固定目标的请求，迁移映射应保留原区间有效内容。",
+      "role": "extension"
+    },
+    "MM-A3": {
+      "area": "K03",
+      "refs": [
+        "man-fork",
+        "pt",
+        "R3"
+      ],
+      "criterion": "共享只读页出现写故障时为写入方创建独立副本并更新映射。写时复制是可选优化，普通复制同样可满足 fork。",
+      "role": "mechanism"
+    },
+    "PR01": {
+      "area": "K02",
+      "refs": [
+        "posix-getpid",
+        "man-getpid"
+      ],
+      "criterion": "查询返回当前进程标识。Linux 同一线程组内各线程的 getpid 结果相同。",
+      "role": "core"
+    },
+    "PR02": {
+      "area": "K02",
+      "refs": [
+        "posix-fork",
+        "man-clone"
+      ],
+      "criterion": "由当前执行上下文创建可调度的子执行单元。clone 的共享选项与 fork 等价路径分开核对。",
+      "role": "core"
+    },
+    "PR03": {
+      "area": "K02",
+      "refs": [
+        "posix-exec",
+        "man-execve"
+      ],
+      "criterion": "路径、参数和环境交给映像装载逻辑。成功替换后不再从旧映像的调用点返回。",
+      "role": "core"
+    },
+    "PR04": {
+      "area": "K02",
+      "refs": [
+        "posix-wait",
+        "man-wait"
+      ],
+      "criterion": "按子进程选择范围等待并交付状态，已终止子进程的状态在消费后可回收。",
+      "role": "core"
+    },
+    "PR05": {
+      "area": "K02",
+      "refs": [
+        "posix-_Exit",
+        "man-_exit"
+      ],
+      "criterion": "传递退出状态并终止对应执行单元。Linux 原始 exit 与 exit_group 的终止范围不同。",
+      "role": "core"
+    },
+    "PR06": {
+      "area": "K02",
+      "refs": [
+        "posix-fork",
+        "man-fork"
+      ],
+      "criterion": "核对 fork 或其等价 clone 分支。子进程获得零，父进程获得子进程标识。",
+      "role": "core"
+    },
+    "PR-A1": {
+      "area": "K02",
+      "refs": [
+        "man-clone",
+        "man-getpid"
+      ],
+      "criterion": "明确识别 CLONE_THREAD 并让新线程加入既有线程组。单独共享地址空间不足以证实线程组共享。",
+      "role": "extension"
+    },
+    "PR-A2": {
+      "area": "K02",
+      "refs": [
+        "posix-wait",
+        "man-wait"
+      ],
+      "criterion": "WNOHANG 且存在符合条件但尚未就绪的子进程时立即返回零。",
+      "role": "extension"
+    },
+    "SC01": {
+      "area": "K02",
+      "refs": [
+        "posix-sched_yield",
+        "man-sched"
+      ],
+      "criterion": "提交主动让出请求并报告执行结果。不强制假设另一个任务一定获得处理器。",
+      "role": "core"
+    },
+    "SC02": {
+      "area": "K02",
+      "refs": [
+        "posix-nanosleep",
+        "posix-clock_nanosleep"
+      ],
+      "criterion": "按请求的时间等待，区分正常到期和被打断的返回结果。",
+      "role": "core"
+    },
+    "SC03": {
+      "area": "K02",
+      "refs": [
+        "man-sched_getaffinity"
+      ],
+      "criterion": "取得目标任务实际可运行的处理器掩码并写给调用者。",
+      "role": "core"
+    },
+    "SC04": {
+      "area": "K02",
+      "refs": [
+        "man-getcpu"
+      ],
+      "criterion": "按非空输出参数交付调用当时的 CPU 编号，不能把固定编号视为多核查询结果。",
+      "role": "core"
+    },
+    "SC05": {
+      "area": "K02",
+      "refs": [
+        "man-sched",
+        "sched"
+      ],
+      "criterion": "按当前调度策略从可运行任务中选择对象并交接执行。无需复制 Linux 调度算法。",
+      "role": "core"
+    },
+    "SC-A1": {
+      "area": "K02",
+      "refs": [
+        "man-sched_getaffinity"
+      ],
+      "criterion": "取得调用方掩码并更新目标任务的运行约束，考虑实际可用 CPU 集合。",
+      "role": "extension"
+    },
+    "SC-A2": {
+      "area": "K02",
+      "refs": [
+        "posix-clock_nanosleep",
+        "man-clock_nanosleep"
+      ],
+      "criterion": "TIMER_ABSTIME 以指定时钟的绝对时刻为准，已过去的截止时间无需再等一段相对时间。",
+      "role": "extension"
+    },
+    "SC-A3": {
+      "area": "K02",
+      "refs": [
+        "smp",
+        "R3"
+      ],
+      "criterion": "根据负载或空闲状态在处理器之间重新分配可运行任务，保持亲和约束。不得仅凭迁移函数名推断负载均衡。",
+      "role": "mechanism"
+    },
+    "IP01": {
+      "area": "K05",
+      "refs": [
+        "posix-pipe",
+        "man-pipe"
+      ],
+      "criterion": "成功创建相互连通的读写端并将两个描述符交给调用方。",
+      "role": "core"
+    },
+    "IP02": {
+      "area": "K05",
+      "refs": [
+        "posix-pipe",
+        "man-pipe"
+      ],
+      "criterion": "管道按字节传输，写端全部关闭且数据耗尽时读取应得到 EOF。",
+      "role": "core"
+    },
+    "IP03": {
+      "area": "K05",
+      "refs": [
+        "man-futex",
+        "man-FUTEX_WAIT",
+        "man-FUTEX_WAKE"
+      ],
+      "criterion": "比较 futex 字后按需等待，唤醒操作针对对应等待对象。等待值不匹配时不应入睡。",
+      "role": "core"
+    },
+    "IP04": {
+      "area": "K05",
+      "refs": [
+        "posix-kill",
+        "man-kill",
+        "man-tkill"
+      ],
+      "criterion": "根据目标进程、进程组或线程选择接收者并交给信号逻辑。信号零只作检查。",
+      "role": "core"
+    },
+    "IP05": {
+      "area": "K05",
+      "refs": [
+        "posix-shmget",
+        "man-shmget"
+      ],
+      "criterion": "根据键和创建标志复用或创建共享段，成功返回段标识。",
+      "role": "core"
+    },
+    "IP-A1": {
+      "area": "K05",
+      "refs": [
+        "man-FUTEX_REQUEUE"
+      ],
+      "criterion": "识别重排操作，将符合条件的等待者移往第二个 futex 所在等待队列。",
+      "role": "extension"
+    },
+    "IP-A2": {
+      "area": "K05",
+      "refs": [
+        "posix-shmat",
+        "man-shmat"
+      ],
+      "criterion": "按共享段标识取得后端并附加到调用进程的地址空间，使共享内容可见。",
+      "role": "extension"
+    },
+    "IO01": {
+      "area": "K05",
+      "refs": [
+        "posix-poll",
+        "man-poll",
+        "man-epoll"
+      ],
+      "criterion": "依据请求的描述符或事件集等待，交付已就绪的事件及数量。超时和就绪结果分开处理。",
+      "role": "core"
+    },
+    "DV01": {
+      "area": "K05",
+      "refs": [
+        "console",
+        "tty"
+      ],
+      "criterion": "将实际字符或字节序列提交给平台控制台、串口或终端输出接口。",
+      "role": "core"
+    },
+    "DV02": {
+      "area": "K05",
+      "refs": [
+        "tty",
+        "ntty"
+      ],
+      "criterion": "从终端输入路径取得可用字符并交付读取方。允许中断或轮询方式。",
+      "role": "core"
+    },
+    "DV03": {
+      "area": "K05",
+      "refs": [
+        "virtio",
+        "virt14",
+        "block"
+      ],
+      "criterion": "识别块设备并完成设备初始化或注册，交给块层使用。Virtio 的队列流程仅适用于 Virtio 设备。",
+      "role": "core"
+    },
+    "DV04": {
+      "area": "K05",
+      "refs": [
+        "block",
+        "virt14"
+      ],
+      "criterion": "将指定块号或扇区和数据缓冲区交给设备请求路径。区分读取与写入，驱动接口不限定为 Virtio。",
+      "role": "core"
+    },
+    "DV05": {
+      "area": "K05",
+      "refs": [
+        "man-ioctl",
+        "man-ioctl_tty",
+        "tty"
+      ],
+      "criterion": "由描述符选择设备并按 ioctl 命令分派至设备或终端操作。",
+      "role": "core"
+    },
+    "DV-A1": {
+      "area": "K05",
+      "refs": [
+        "virt14",
+        "virtio"
+      ],
+      "criterion": "核对基于描述符链的请求构造与前后关系。此项仅针对使用相应队列的实现。",
+      "role": "extension"
+    },
+    "DV-A2": {
+      "area": "K05",
+      "refs": [
+        "man-termios",
+        "ntty"
+      ],
+      "criterion": "规范模式中识别配置的擦除字符并修改当前输入行。原始模式不要求相同处理。",
+      "role": "extension"
+    },
+    "SY01": {
+      "area": "K01",
+      "refs": [
+        "man-syscall",
+        "entry"
+      ],
+      "criterion": "按目标架构取得调用号并分派到对应处理路径，区分系统调用入口和普通函数调用。",
+      "role": "core"
+    },
+    "SY02": {
+      "area": "K01",
+      "refs": [
+        "posix-clock_gettime",
+        "man-clock_gettime",
+        "man-gettimeofday"
+      ],
+      "criterion": "读取实际时钟状态并按所选接口的数据结构交给调用方。",
+      "role": "core"
+    },
+    "SY03": {
+      "area": "K01",
+      "refs": [
+        "posix-uname",
+        "man-uname"
+      ],
+      "criterion": "构造并返回包含系统名、版本及机器类型等字段的系统标识。合法的常量字段不自动构成缺陷。",
+      "role": "core"
+    },
+    "SY04": {
+      "area": "K01",
+      "refs": [
+        "posix-times",
+        "man-times",
+        "man-getrusage"
+      ],
+      "criterion": "使用所选接口约定的时间单位和统计对象，向调用者提供进程或线程用时。",
+      "role": "core"
+    },
+    "SY05": {
+      "area": "K01",
+      "refs": [
+        "posix-getrlimit",
+        "man-getrlimit"
+      ],
+      "criterion": "按照所选资源种类返回当前软、硬限额，区分合法的无限值和查询错误。",
+      "role": "core"
+    },
+    "SY06": {
+      "area": "K01",
+      "refs": [
+        "man-syscall",
+        "entry"
+      ],
+      "criterion": "RISC-V 和 LoongArch 按各自约定取得参数并回填结果，区分内核返回和用户库转换。",
+      "role": "core"
+    },
+    "SY07": {
+      "area": "K01",
+      "refs": [
+        "man-syscall",
+        "man-errno"
+      ],
+      "criterion": "未识别的调用号应表达 ENOSYS 语义。负错误号或内部错误枚举需要跟踪到 ABI 出口。",
+      "role": "core"
+    },
+    "SY-A1": {
+      "area": "K01",
+      "refs": [
+        "posix-clock_gettime",
+        "man-clock_gettime"
+      ],
+      "criterion": "区分实时时钟与单调时钟，后者不应随设置墙上时钟而倒退。",
+      "role": "extension"
+    },
+    "SY-A2": {
+      "area": "K01",
+      "refs": [
+        "man-setitimer"
+      ],
+      "criterion": "区分首次到期值和重装间隔，非零间隔用于周期触发，零间隔用于单次到期。",
+      "role": "extension"
+    },
+    "AR01": {
+      "area": "K06",
+      "refs": [
+        "boot",
+        "entry",
+        "T2"
+      ],
+      "criterion": "进入内核初始化并建立运行环境或传递启动参数。RISC-V 的入口约定只适用于该架构。",
+      "role": "core"
+    },
+    "AR02": {
+      "area": "K06",
+      "refs": [
+        "entry",
+        "riscv",
+        "loongisa"
+      ],
+      "criterion": "取得陷入原因并按事件进入相应处理器。异常与中断不应混为同一类处理。",
+      "role": "core"
+    },
+    "AR03": {
+      "area": "K06",
+      "refs": [
+        "timer",
+        "riscv",
+        "loongisa"
+      ],
+      "criterion": "依据当前计数或定时间隔安排下一次定时通知，平台可采用固件服务或定时器寄存器。",
+      "role": "core"
+    },
+    "AR04": {
+      "area": "K06",
+      "refs": [
+        "sched",
+        "man-sched",
+        "R2"
+      ],
+      "criterion": "调度交接涉及保存当前任务状态并恢复目标状态。具体保存集合依赖体系结构和调用约定。",
+      "role": "core"
+    },
+    "AR05": {
+      "area": "K06",
+      "refs": [
+        "entry",
+        "riscv",
+        "loongisa"
+      ],
+      "criterion": "准备用户寄存器上下文和返回地址，按目标平台的返回原语移交执行。",
+      "role": "core"
+    },
+    "AR06": {
+      "area": "K06",
+      "refs": [
+        "intr",
+        "entry",
+        "riscv",
+        "loongisa"
+      ],
+      "criterion": "辨认外部或定时器中断并分派到相应处理程序，注册路径需要能关联对应中断源。",
+      "role": "core"
+    },
+    "CC01": {
+      "area": "K07",
+      "refs": [
+        "locking",
+        "R3"
+      ],
+      "criterion": "共享状态的临界操作由匹配的获取和释放保护。允许作用域锁守卫，类型和上下文应匹配。",
+      "role": "core"
+    },
+    "CC02": {
+      "area": "K07",
+      "refs": [
+        "wait",
+        "man-pipe"
+      ],
+      "criterion": "条件不满足时等待或注册，条件改变后通知相应的等待者。并发时序仍需运行验证。",
+      "role": "core"
+    },
+    "CC03": {
+      "area": "K07",
+      "refs": [
+        "kref",
+        "vfs",
+        "man-close"
+      ],
+      "criterion": "对象引用消耗后在最后持有者释放时回收相关资源，关闭单个描述符不应破坏其他持有者的对象。",
+      "role": "core"
+    },
+    "AR07": {
+      "area": "K08",
+      "refs": [
+        "boot",
+        "riscv",
+        "T7"
+      ],
+      "criterion": "识别 RISC-V 启动交接和本机初始化。启动代码可以由平台固件配合完成。",
+      "role": "core"
+    },
+    "AR08": {
+      "area": "K08",
+      "refs": [
+        "loong",
+        "loongisa",
+        "T7"
+      ],
+      "criterion": "识别 LoongArch 平台的初始化或寄存器配置及内核交接。硬件可用性需启动记录。",
+      "role": "core"
+    },
+    "AR-A1": {
+      "area": "K08",
+      "refs": [
+        "boot",
+        "smp",
+        "T7"
+      ],
+      "criterion": "识别多个处理器并请求其他处理器启动或加入。Linux 的引导方式只作实现参考。",
+      "role": "extension"
+    },
+    "AR-A2": {
+      "area": "K08",
+      "refs": [
+        "boot",
+        "loong",
+        "loongisa",
+        "T7"
+      ],
+      "criterion": "双架构入口可独立实现。分别核对 RISC-V 和 LoongArch 启动证据，不能从一个平台的行为外推另一个。",
+      "role": "extension"
+    }
+  },
+  "observations": [
+    {
+      "id": "RT01",
+      "area": "K01",
+      "name": "系统调用结果、错误码和边界",
+      "scope": "each",
+      "refs": [
+        "R2",
+        "R3",
+        "R4",
+        "man-syscall",
+        "man-read",
+        "man-mmap",
+        "posix-read"
+      ],
+      "criterion": "在同一 ABI 下比较成功值、EOF、无效描述符的 EBADF 和零长度 mmap 的 EINVAL，记录接口层次、输入及预期值。",
+      "requires": []
+    },
+    {
+      "id": "RT02",
+      "area": "K02",
+      "name": "进程、管道与文件组合",
+      "scope": "each",
+      "refs": [
+        "R3",
+        "posix-fork",
+        "posix-exec",
+        "posix-wait",
+        "posix-pipe"
+      ],
+      "criterion": "组合 fork、exec、pipe、文件及 wait，核对子程序输出、端点关闭与父进程取得的退出状态。",
+      "requires": []
+    },
+    {
+      "id": "RT03",
+      "area": "K03",
+      "name": "映射与文件交互",
+      "scope": "each",
+      "refs": [
+        "R3",
+        "posix-mmap",
+        "posix-munmap",
+        "man-mmap",
+        "posix-mprotect"
+      ],
+      "criterion": "比较共享映射与私有映射的数据可见性，核对区域保护变更后的访问结果和解除映射后无关区间的有效性。",
+      "requires": []
+    },
+    {
+      "id": "RT04",
+      "area": "K04",
+      "name": "非固定路径与描述符序列",
+      "scope": "each",
+      "refs": [
+        "R3",
+        "posix-open",
+        "posix-dup",
+        "posix-lseek",
+        "posix-close"
+      ],
+      "criterion": "固定随机种子，变化文件名、路径、内容、长度和调用顺序，验证重复打开、共享偏移和关闭后的状态。",
+      "requires": []
+    },
+    {
+      "id": "RT05",
+      "area": "K05",
+      "name": "I/O 就绪与块设备读写",
+      "scope": "each",
+      "refs": [
+        "R3",
+        "man-pipe",
+        "man-poll",
+        "block",
+        "man-ioctl",
+        "tty"
+      ],
+      "criterion": "核对设备文件打开和控制命令、管道就绪与读尽后的 EOF。使用可丢弃测试镜像核对多个块位置的写入与读回内容。",
+      "requires": []
+    },
+    {
+      "id": "RT06",
+      "area": "K06",
+      "name": "异常、中断与任务恢复",
+      "scope": "each",
+      "refs": [
+        "R2",
+        "R3",
+        "entry",
+        "intr"
+      ],
+      "criterion": "记录任务交替运行时的时钟事件、正常缺页及返回用户态后的进度，对比切换前后任务私有数据。",
+      "requires": []
+    },
+    {
+      "id": "RT07",
+      "area": "K07",
+      "name": "单核与多核并发同步",
+      "scope": "each",
+      "refs": [
+        "R3",
+        "R4",
+        "locking",
+        "lockdep",
+        "wait"
+      ],
+      "criterion": "比较单核和多核的并发生产消费、共享计数和唤醒结果，记录锁顺序、完成进度和最终计数。排查竞态和死锁时不能仅凭超时定因。",
+      "requires": []
+    },
+    {
+      "id": "RT08",
+      "area": "K07",
+      "name": "资源压力及回收",
+      "scope": "each",
+      "refs": [
+        "R3",
+        "kref",
+        "man-getrlimit"
+      ],
+      "criterion": "在限定资源预算内重复申请、释放、再申请，记录达到限额的错误结果和释放后的恢复情况。",
+      "requires": []
+    },
+    {
+      "id": "RT09",
+      "area": "K08",
+      "name": "目标架构启动与基准运行",
+      "scope": "each",
+      "refs": [
+        "T3",
+        "T4",
+        "T7",
+        "T8",
+        "oscomp",
+        "kself"
+      ],
+      "criterion": "在本阶段各目标上以对应镜像完成启动，留存平台、镜像标识、启动日志和同版基准运行记录。",
+      "requires": []
+    },
+    {
+      "id": "RT10",
+      "area": "K09",
+      "name": "RISC-V 虚实行为一致性",
+      "scope": "rv-pair",
+      "refs": [
+        "R2",
+        "R3",
+        "R4",
+        "T7",
+        "kself"
+      ],
+      "criterion": "同源构建在 QEMU RISC-V64 和 VisionFive 2 运行同一输入，比较归一后的功能结果摘要，排除时间戳等非确定字段。",
+      "requires": []
+    },
+    {
+      "id": "RT11",
+      "area": "K09",
+      "name": "LoongArch 虚实行为一致性",
+      "scope": "la-pair",
+      "refs": [
+        "R2",
+        "R3",
+        "R4",
+        "T7",
+        "kself"
+      ],
+      "criterion": "同源构建在 QEMU LoongArch64 和 2K1000LA 运行同一输入，比较归一后的功能结果摘要。",
+      "requires": []
+    },
+    {
+      "id": "RT12",
+      "area": "K10",
+      "name": "持续运行稳定性",
+      "scope": "each",
+      "refs": [
+        "R3",
+        "R4",
+        "ltp",
+        "kself"
+      ],
+      "criterion": "预先约定时长和负载，保留持续时间、迭代次数、进度与资源曲线，检查测试能完成且结果保持正确。",
+      "requires": []
+    },
+    {
+      "id": "RT13",
+      "area": "K10",
+      "name": "通用性与可解释性",
+      "scope": "each",
+      "refs": [
+        "R2",
+        "R3",
+        "R4",
+        "ltp"
+      ],
+      "criterion": "用独立于公开样例的输入、进程名、路径、顺序及随机种子重复功能测试，核对操作语义并说明通用实现路径。特殊分支需检查是否绕过实际机制。",
+      "requires": []
+    },
+    {
+      "id": "RT14",
+      "area": "K10",
+      "name": "正确性前提下的单核与多核性能",
+      "scope": "each",
+      "refs": [
+        "R3",
+        "T2",
+        "T3",
+        "perf"
+      ],
+      "criterion": "同一平台及资源配置上对照测量 CPU、内存、I/O 的单核及多核结果，保留基线、单位、重复次数、离散度和优化原理。仅核验实测记录，不从单次结果推断提速。",
+      "requires": [
+        "RT01",
+        "RT02",
+        "RT03",
+        "RT04",
+        "RT05",
+        "RT06",
+        "RT07",
+        "RT08",
+        "RT09",
+        "RT12",
+        "RT13"
+      ]
+    },
+    {
+      "id": "RT15",
+      "area": "K10",
+      "name": "构建与测评可重现性",
+      "scope": "common",
+      "refs": [
+        "R1",
+        "T5",
+        "T6",
+        "T8",
+        "repro",
+        "oscomp"
+      ],
+      "criterion": "记录源版本、Docker 配置、构建命令、产物摘要和一次测试平台完整运行的功能与性能记录。赛方没有在此要求所有产物逐字节相同。",
+      "requires": []
+    }
+  ],
+  "policies": [
+    {
+      "name": "分域归一化",
+      "refs": [
+        "R2",
+        "T3",
+        "T4"
+      ],
+      "criterion": "按能力域单列基础实现数除以适用基础项数，证据不足保留在分母。扩展、运行记录及亮点分开，不折算比赛成绩。此公式属研究口径。"
+    },
+    {
+      "name": "通用性与取证难度",
+      "refs": [
+        "R2",
+        "R3",
+        "R4"
+      ],
+      "criterion": "固定测试输入的伪造结果需要路径反证。合法常量、平台选择和未检索到的代码不作为违规结论。P1/P2 和 D1–D3 是研究分组。"
+    },
+    {
+      "name": "工程增量",
+      "refs": [
+        "R1",
+        "R3",
+        "T2",
+        "T4"
+      ],
+      "criterion": "基础及兼容扩展本身不自动计亮点。与已实现基础项相比，另有项目机制且证据可定位时才列候选。已接入的第三方计入功能，增量归属按本研究要求排除第三方。"
+    },
+    {
+      "name": "运行范围",
+      "refs": [
+        "T3",
+        "T4",
+        "T7",
+        "R3"
+      ],
+      "criterion": "初赛检查两种 QEMU，决赛再检查两种真机。外部记录需绑定索引、标准、输入与可核对的产物。以下验收场景和记录格式是研究设计。"
+    }
+  ],
+  "sources": {
+    "R1": {
+      "title": "内核实现赛道评审准则进一步说明",
+      "url": "https://gitlab.eduxiji.net/csc1/csc-os/os2026/-/raw/main/%E6%93%8D%E4%BD%9C%E7%B3%BB%E7%BB%9F%E8%AE%BE%E8%AE%A1%E8%B5%9B-%E5%85%B3%E4%BA%8E%E8%AF%84%E5%AE%A1%E5%87%86%E5%88%99%E7%9A%84%E8%BF%9B%E4%B8%80%E6%AD%A5%E8%AF%B4%E6%98%8E-%E7%BB%88%E7%89%88.pdf#page=1",
+      "section": "第1页 一 · 通用内核、工程逻辑与可重现性",
+      "kind": "2026 赛规",
+      "sha256": "d3428033fea8334fe3f35afad92804dc9776bb2bf2aad4f36cd54ade9e5112f5"
+    },
+    "R2": {
+      "title": "内核实现赛道评审准则进一步说明",
+      "url": "https://gitlab.eduxiji.net/csc1/csc-os/os2026/-/raw/main/%E6%93%8D%E4%BD%9C%E7%B3%BB%E7%BB%9F%E8%AE%BE%E8%AE%A1%E8%B5%9B-%E5%85%B3%E4%BA%8E%E8%AF%84%E5%AE%A1%E5%87%86%E5%88%99%E7%9A%84%E8%BF%9B%E4%B8%80%E6%AD%A5%E8%AF%B4%E6%98%8E-%E7%BB%88%E7%89%88.pdf#page=2",
+      "section": "第2页 二至四 · 通用性、核心机制和十个能力域",
+      "kind": "2026 赛规",
+      "sha256": "d3428033fea8334fe3f35afad92804dc9776bb2bf2aad4f36cd54ade9e5112f5"
+    },
+    "R3": {
+      "title": "内核实现赛道评审准则进一步说明",
+      "url": "https://gitlab.eduxiji.net/csc1/csc-os/os2026/-/raw/main/%E6%93%8D%E4%BD%9C%E7%B3%BB%E7%BB%9F%E8%AE%BE%E8%AE%A1%E8%B5%9B-%E5%85%B3%E4%BA%8E%E8%AF%84%E5%AE%A1%E5%87%86%E5%88%99%E7%9A%84%E8%BF%9B%E4%B8%80%E6%AD%A5%E8%AF%B4%E6%98%8E-%E7%BB%88%E7%89%88.pdf#page=3",
+      "section": "第3页 五至七 · 通用实现、组合测试与性能前提",
+      "kind": "2026 赛规",
+      "sha256": "d3428033fea8334fe3f35afad92804dc9776bb2bf2aad4f36cd54ade9e5112f5"
+    },
+    "R4": {
+      "title": "内核实现赛道评审准则进一步说明",
+      "url": "https://gitlab.eduxiji.net/csc1/csc-os/os2026/-/raw/main/%E6%93%8D%E4%BD%9C%E7%B3%BB%E7%BB%9F%E8%AE%BE%E8%AE%A1%E8%B5%9B-%E5%85%B3%E4%BA%8E%E8%AF%84%E5%AE%A1%E5%87%86%E5%88%99%E7%9A%84%E8%BF%9B%E4%B8%80%E6%AD%A5%E8%AF%B4%E6%98%8E-%E7%BB%88%E7%89%88.pdf#page=4",
+      "section": "第4页 九第 1 至 5 项 · 模块、接口、平台与测试",
+      "kind": "2026 赛规",
+      "sha256": "d3428033fea8334fe3f35afad92804dc9776bb2bf2aad4f36cd54ade9e5112f5"
+    },
+    "T2": {
+      "title": "操作系统设计赛全国赛技术方案",
+      "url": "https://gitlab.eduxiji.net/csc1/csc-os/os2026/-/raw/main/2026%E5%B9%B4%E5%85%A8%E5%9B%BD%E5%A4%A7%E5%AD%A6%E7%94%9F%E8%AE%A1%E7%AE%97%E6%9C%BA%E7%B3%BB%E7%BB%9F%E8%83%BD%E5%8A%9B%E5%A4%A7%E8%B5%9B%E6%93%8D%E4%BD%9C%E7%B3%BB%E7%BB%9F%E8%AE%BE%E8%AE%A1%E8%B5%9B%E5%85%A8%E5%9B%BD%E8%B5%9B-%E6%8A%80%E6%9C%AF%E6%96%B9%E6%A1%88.pdf#page=2",
+      "section": "第2页 §1.2 第 1 至 3 项 · 内核目标、正确性与改进",
+      "kind": "2026 赛规",
+      "sha256": "088d4d98940d414d474219e962878c9945c574d0057be3abd136ee0fe5a06dde"
+    },
+    "T3": {
+      "title": "操作系统设计赛全国赛技术方案",
+      "url": "https://gitlab.eduxiji.net/csc1/csc-os/os2026/-/raw/main/2026%E5%B9%B4%E5%85%A8%E5%9B%BD%E5%A4%A7%E5%AD%A6%E7%94%9F%E8%AE%A1%E7%AE%97%E6%9C%BA%E7%B3%BB%E7%BB%9F%E8%83%BD%E5%8A%9B%E5%A4%A7%E8%B5%9B%E6%93%8D%E4%BD%9C%E7%B3%BB%E7%BB%9F%E8%AE%BE%E8%AE%A1%E8%B5%9B%E5%85%A8%E5%9B%BD%E8%B5%9B-%E6%8A%80%E6%9C%AF%E6%96%B9%E6%A1%88.pdf#page=3",
+      "section": "第3页 §2.1 第 1 至 2 项 · 测试环境、功能及性能基准与初赛",
+      "kind": "2026 赛规",
+      "sha256": "088d4d98940d414d474219e962878c9945c574d0057be3abd136ee0fe5a06dde"
+    },
+    "T4": {
+      "title": "操作系统设计赛全国赛技术方案",
+      "url": "https://gitlab.eduxiji.net/csc1/csc-os/os2026/-/raw/main/2026%E5%B9%B4%E5%85%A8%E5%9B%BD%E5%A4%A7%E5%AD%A6%E7%94%9F%E8%AE%A1%E7%AE%97%E6%9C%BA%E7%B3%BB%E7%BB%9F%E8%83%BD%E5%8A%9B%E5%A4%A7%E8%B5%9B%E6%93%8D%E4%BD%9C%E7%B3%BB%E7%BB%9F%E8%AE%BE%E8%AE%A1%E8%B5%9B%E5%85%A8%E5%9B%BD%E8%B5%9B-%E6%8A%80%E6%9C%AF%E6%96%B9%E6%A1%88.pdf#page=4",
+      "section": "第4页 §2.1 第 2 至 3 项 · 决赛平台和评审准则",
+      "kind": "2026 赛规",
+      "sha256": "088d4d98940d414d474219e962878c9945c574d0057be3abd136ee0fe5a06dde"
+    },
+    "T5": {
+      "title": "操作系统设计赛全国赛技术方案",
+      "url": "https://gitlab.eduxiji.net/csc1/csc-os/os2026/-/raw/main/2026%E5%B9%B4%E5%85%A8%E5%9B%BD%E5%A4%A7%E5%AD%A6%E7%94%9F%E8%AE%A1%E7%AE%97%E6%9C%BA%E7%B3%BB%E7%BB%9F%E8%83%BD%E5%8A%9B%E5%A4%A7%E8%B5%9B%E6%93%8D%E4%BD%9C%E7%B3%BB%E7%BB%9F%E8%AE%BE%E8%AE%A1%E8%B5%9B%E5%85%A8%E5%9B%BD%E8%B5%9B-%E6%8A%80%E6%9C%AF%E6%96%B9%E6%A1%88.pdf#page=5",
+      "section": "第5页 §3.1 第 1 项（1）· 工程文件与有效测评记录",
+      "kind": "2026 赛规",
+      "sha256": "088d4d98940d414d474219e962878c9945c574d0057be3abd136ee0fe5a06dde"
+    },
+    "T6": {
+      "title": "操作系统设计赛全国赛技术方案",
+      "url": "https://gitlab.eduxiji.net/csc1/csc-os/os2026/-/raw/main/2026%E5%B9%B4%E5%85%A8%E5%9B%BD%E5%A4%A7%E5%AD%A6%E7%94%9F%E8%AE%A1%E7%AE%97%E6%9C%BA%E7%B3%BB%E7%BB%9F%E8%83%BD%E5%8A%9B%E5%A4%A7%E8%B5%9B%E6%93%8D%E4%BD%9C%E7%B3%BB%E7%BB%9F%E8%AE%BE%E8%AE%A1%E8%B5%9B%E5%85%A8%E5%9B%BD%E8%B5%9B-%E6%8A%80%E6%9C%AF%E6%96%B9%E6%A1%88.pdf#page=6",
+      "section": "第6页 §4.1 至 §4.3 · 基准测试与 Docker 环境",
+      "kind": "2026 赛规",
+      "sha256": "088d4d98940d414d474219e962878c9945c574d0057be3abd136ee0fe5a06dde"
+    },
+    "T7": {
+      "title": "操作系统设计赛全国赛技术方案",
+      "url": "https://gitlab.eduxiji.net/csc1/csc-os/os2026/-/raw/main/2026%E5%B9%B4%E5%85%A8%E5%9B%BD%E5%A4%A7%E5%AD%A6%E7%94%9F%E8%AE%A1%E7%AE%97%E6%9C%BA%E7%B3%BB%E7%BB%9F%E8%83%BD%E5%8A%9B%E5%A4%A7%E8%B5%9B%E6%93%8D%E4%BD%9C%E7%B3%BB%E7%BB%9F%E8%AE%BE%E8%AE%A1%E8%B5%9B%E5%85%A8%E5%9B%BD%E8%B5%9B-%E6%8A%80%E6%9C%AF%E6%96%B9%E6%A1%88.pdf#page=7",
+      "section": "第7页 §4.3 · 两种架构的 QEMU 和指定开发板",
+      "kind": "2026 赛规",
+      "sha256": "088d4d98940d414d474219e962878c9945c574d0057be3abd136ee0fe5a06dde"
+    },
+    "T8": {
+      "title": "操作系统设计赛全国赛技术方案",
+      "url": "https://gitlab.eduxiji.net/csc1/csc-os/os2026/-/raw/main/2026%E5%B9%B4%E5%85%A8%E5%9B%BD%E5%A4%A7%E5%AD%A6%E7%94%9F%E8%AE%A1%E7%AE%97%E6%9C%BA%E7%B3%BB%E7%BB%9F%E8%83%BD%E5%8A%9B%E5%A4%A7%E8%B5%9B%E6%93%8D%E4%BD%9C%E7%B3%BB%E7%BB%9F%E8%AE%BE%E8%AE%A1%E8%B5%9B%E5%85%A8%E5%9B%BD%E8%B5%9B-%E6%8A%80%E6%9C%AF%E6%96%B9%E6%A1%88.pdf#page=8",
+      "section": "第8页 第五节 · 公开测试资源",
+      "kind": "2026 赛规",
+      "sha256": "088d4d98940d414d474219e962878c9945c574d0057be3abd136ee0fe5a06dde"
+    },
+    "alloc": {
+      "title": "Memory Allocation Guide",
+      "url": "https://docs.kernel.org/core-api/memory-allocation.html",
+      "section": "Selecting memory allocator",
+      "kind": "Linux 内核文档"
+    },
+    "block": {
+      "title": "Multi-Queue Block IO Queueing Mechanism (blk-mq)",
+      "url": "https://docs.kernel.org/block/blk-mq.html",
+      "section": "Introduction · Submission queues",
+      "kind": "Linux 内核文档"
+    },
+    "boot": {
+      "title": "RISC-V Kernel Boot Requirements and Constraints",
+      "url": "https://docs.kernel.org/arch/riscv/boot.html",
+      "section": "Pre-kernel Requirements / Early Boot Requirements",
+      "kind": "Linux 内核文档"
+    },
+    "console": {
+      "title": "Console",
+      "url": "https://docs.kernel.org/driver-api/tty/console.html",
+      "section": "Struct Console",
+      "kind": "Linux 内核文档"
+    },
+    "entry": {
+      "title": "Entry/exit handling for exceptions, interrupts, syscalls and KVM",
+      "url": "https://docs.kernel.org/core-api/entry.html",
+      "section": "Syscalls / Interrupts and regular exceptions",
+      "kind": "Linux 内核文档"
+    },
+    "intr": {
+      "title": "Linux generic IRQ handling",
+      "url": "https://docs.kernel.org/core-api/genericirq.html",
+      "section": "Abstraction layers",
+      "kind": "Linux 内核文档"
+    },
+    "kref": {
+      "title": "Adding reference counters (krefs) to kernel objects",
+      "url": "https://docs.kernel.org/core-api/kref.html",
+      "section": "Kref rules",
+      "kind": "Linux 内核文档"
+    },
+    "kself": {
+      "title": "Linux Kernel Selftests",
+      "url": "https://docs.kernel.org/dev-tools/kselftest.html",
+      "section": "Running the selftests / Running a subset of selftests",
+      "kind": "Linux 内核文档"
+    },
+    "lockdep": {
+      "title": "Runtime locking correctness validator",
+      "url": "https://docs.kernel.org/locking/lockdep-design.html",
+      "section": "Multi-lock dependency rules",
+      "kind": "Linux 内核文档"
+    },
+    "locking": {
+      "title": "Lock types and their rules",
+      "url": "https://docs.kernel.org/locking/locktypes.html",
+      "section": "Lock categories / Owner semantics / Lock type nesting rules",
+      "kind": "Linux 内核文档"
+    },
+    "loong": {
+      "title": "1. Introduction to LoongArch",
+      "url": "https://docs.kernel.org/arch/loongarch/introduction.html",
+      "section": "§1.1 Registers / §1.3 Virtual Memory",
+      "kind": "Linux 内核文档"
+    },
+    "loongisa": {
+      "title": "LoongArch Reference Manual Vol. 1",
+      "url": "https://loongson.github.io/LoongArch-Documentation/LoongArch-Vol1-EN.html",
+      "section": "§4.2.6.1 ERTN、§5.4 页表、§6 中断和异常、§7.6 定时器",
+      "kind": "LoongArch 架构参考手册"
+    },
+    "ltp": {
+      "title": "Linux Test Project",
+      "url": "https://linux-test-project.readthedocs.io/en/latest/users/quick_start.html",
+      "section": "Running tests",
+      "kind": "行业测试实践"
+    },
+    "man-FUTEX_REQUEUE": {
+      "title": "FUTEX_REQUEUE(2const)",
+      "url": "https://man7.org/linux/man-pages/man2/FUTEX_REQUEUE.2const.html",
+      "section": "DESCRIPTION / ERRORS / RETURN VALUE",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-FUTEX_WAIT": {
+      "title": "FUTEX_WAIT(2const)",
+      "url": "https://man7.org/linux/man-pages/man2/FUTEX_WAIT.2const.html",
+      "section": "DESCRIPTION / ERRORS / RETURN VALUE",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-FUTEX_WAKE": {
+      "title": "FUTEX_WAKE(2const)",
+      "url": "https://man7.org/linux/man-pages/man2/FUTEX_WAKE.2const.html",
+      "section": "DESCRIPTION / ERRORS / RETURN VALUE",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-_exit": {
+      "title": "_exit(2)",
+      "url": "https://man7.org/linux/man-pages/man2/_exit.2.html",
+      "section": "DESCRIPTION / RETURN VALUE",
+      "kind": "Linux man-pages 6.18"
+    },
+    "man-brk": {
+      "title": "brk(2)",
+      "url": "https://man7.org/linux/man-pages/man2/brk.2.html",
+      "section": "DESCRIPTION / RETURN VALUE",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-clock_gettime": {
+      "title": "clock_gettime(2)",
+      "url": "https://man7.org/linux/man-pages/man2/clock_gettime.2.html",
+      "section": "DESCRIPTION / ERRORS / RETURN VALUE",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-clock_nanosleep": {
+      "title": "clock_nanosleep(2)",
+      "url": "https://man7.org/linux/man-pages/man2/clock_nanosleep.2.html",
+      "section": "DESCRIPTION / ERRORS / RETURN VALUE",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-clone": {
+      "title": "clone(2)",
+      "url": "https://man7.org/linux/man-pages/man2/clone.2.html",
+      "section": "DESCRIPTION · CLONE_THREAD、CLONE_VM / RETURN VALUE",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-close": {
+      "title": "close(2)",
+      "url": "https://man7.org/linux/man-pages/man2/close.2.html",
+      "section": "DESCRIPTION / ERRORS / RETURN VALUE",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-dup": {
+      "title": "dup(2)",
+      "url": "https://man7.org/linux/man-pages/man2/dup.2.html",
+      "section": "DESCRIPTION / ERRORS / RETURN VALUE",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-epoll": {
+      "title": "epoll(7)",
+      "url": "https://man7.org/linux/man-pages/man7/epoll.7.html",
+      "section": "DESCRIPTION",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-errno": {
+      "title": "errno(3)",
+      "url": "https://man7.org/linux/man-pages/man3/errno.3.html",
+      "section": "DESCRIPTION",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-execve": {
+      "title": "execve(2)",
+      "url": "https://man7.org/linux/man-pages/man2/execve.2.html",
+      "section": "DESCRIPTION / ERRORS / RETURN VALUE",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-fanotify": {
+      "title": "fanotify(7)",
+      "url": "https://man7.org/linux/man-pages/man7/fanotify.7.html",
+      "section": "DESCRIPTION · FAN_MODIFY",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-fork": {
+      "title": "fork(2)",
+      "url": "https://man7.org/linux/man-pages/man2/fork.2.html",
+      "section": "DESCRIPTION / RETURN VALUE / NOTES · copy-on-write",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-fsync": {
+      "title": "fsync(2)",
+      "url": "https://man7.org/linux/man-pages/man2/fsync.2.html",
+      "section": "DESCRIPTION / ERRORS / RETURN VALUE",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-futex": {
+      "title": "futex(2)",
+      "url": "https://man7.org/linux/man-pages/man2/futex.2.html",
+      "section": "DESCRIPTION / ERRORS / RETURN VALUE",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-getcpu": {
+      "title": "getcpu(2)",
+      "url": "https://man7.org/linux/man-pages/man2/getcpu.2.html",
+      "section": "DESCRIPTION / ERRORS / RETURN VALUE",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-getdents": {
+      "title": "getdents(2)",
+      "url": "https://man7.org/linux/man-pages/man2/getdents.2.html",
+      "section": "DESCRIPTION / ERRORS / RETURN VALUE",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-getpid": {
+      "title": "getpid(2)",
+      "url": "https://man7.org/linux/man-pages/man2/getpid.2.html",
+      "section": "DESCRIPTION / ERRORS",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-getrlimit": {
+      "title": "getrlimit(2)",
+      "url": "https://man7.org/linux/man-pages/man2/getrlimit.2.html",
+      "section": "DESCRIPTION / ERRORS / RETURN VALUE",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-getrusage": {
+      "title": "getrusage(2)",
+      "url": "https://man7.org/linux/man-pages/man2/getrusage.2.html",
+      "section": "DESCRIPTION / ERRORS / RETURN VALUE",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-gettimeofday": {
+      "title": "gettimeofday(2)",
+      "url": "https://man7.org/linux/man-pages/man2/gettimeofday.2.html",
+      "section": "DESCRIPTION / ERRORS / RETURN VALUE",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-inotify": {
+      "title": "inotify(7)",
+      "url": "https://man7.org/linux/man-pages/man7/inotify.7.html",
+      "section": "DESCRIPTION · IN_MASK_ADD、IN_MODIFY",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-inotify_add_watch": {
+      "title": "inotify_add_watch(2)",
+      "url": "https://man7.org/linux/man-pages/man2/inotify_add_watch.2.html",
+      "section": "DESCRIPTION / ERRORS / RETURN VALUE",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-ioctl": {
+      "title": "ioctl(2)",
+      "url": "https://man7.org/linux/man-pages/man2/ioctl.2.html",
+      "section": "DESCRIPTION / ERRORS / RETURN VALUE",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-ioctl_tty": {
+      "title": "ioctl_tty(2)",
+      "url": "https://man7.org/linux/man-pages/man2/ioctl_tty.2.html",
+      "section": "DESCRIPTION / RETURN VALUE",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-kill": {
+      "title": "kill(2)",
+      "url": "https://man7.org/linux/man-pages/man2/kill.2.html",
+      "section": "DESCRIPTION / ERRORS / RETURN VALUE",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-mmap": {
+      "title": "mmap(2)",
+      "url": "https://man7.org/linux/man-pages/man2/mmap.2.html",
+      "section": "DESCRIPTION / ERRORS / RETURN VALUE",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-mount": {
+      "title": "mount(2)",
+      "url": "https://man7.org/linux/man-pages/man2/mount.2.html",
+      "section": "DESCRIPTION · MS_MOVE",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-mremap": {
+      "title": "mremap(2)",
+      "url": "https://man7.org/linux/man-pages/man2/mremap.2.html",
+      "section": "DESCRIPTION / ERRORS / RETURN VALUE",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-open": {
+      "title": "open(2)",
+      "url": "https://man7.org/linux/man-pages/man2/open.2.html",
+      "section": "DESCRIPTION / ERRORS / RETURN VALUE",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-pipe": {
+      "title": "pipe(7)",
+      "url": "https://man7.org/linux/man-pages/man7/pipe.7.html",
+      "section": "DESCRIPTION",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-poll": {
+      "title": "poll(2)",
+      "url": "https://man7.org/linux/man-pages/man2/poll.2.html",
+      "section": "DESCRIPTION / ERRORS / RETURN VALUE",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-proc_meminfo": {
+      "title": "proc_meminfo(5)",
+      "url": "https://man7.org/linux/man-pages/man5/proc_meminfo.5.html",
+      "section": "DESCRIPTION · MemFree、Cached",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-read": {
+      "title": "read(2)",
+      "url": "https://man7.org/linux/man-pages/man2/read.2.html",
+      "section": "DESCRIPTION / ERRORS / RETURN VALUE",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-sched": {
+      "title": "sched(7)",
+      "url": "https://man7.org/linux/man-pages/man7/sched.7.html",
+      "section": "DESCRIPTION · Scheduling policies",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-sched_getaffinity": {
+      "title": "sched_getaffinity(2)",
+      "url": "https://man7.org/linux/man-pages/man2/sched_getaffinity.2.html",
+      "section": "DESCRIPTION / ERRORS / RETURN VALUE",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-setitimer": {
+      "title": "setitimer(2)",
+      "url": "https://man7.org/linux/man-pages/man2/setitimer.2.html",
+      "section": "DESCRIPTION / ERRORS / RETURN VALUE",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-shmat": {
+      "title": "shmat(2)",
+      "url": "https://man7.org/linux/man-pages/man2/shmat.2.html",
+      "section": "DESCRIPTION / ERRORS / RETURN VALUE",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-shmget": {
+      "title": "shmget(2)",
+      "url": "https://man7.org/linux/man-pages/man2/shmget.2.html",
+      "section": "DESCRIPTION / ERRORS / RETURN VALUE",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-syscall": {
+      "title": "syscall(2)",
+      "url": "https://man7.org/linux/man-pages/man2/syscall.2.html",
+      "section": "ERRORS / NOTES · Architecture calling conventions",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-termios": {
+      "title": "termios(3)",
+      "url": "https://man7.org/linux/man-pages/man3/termios.3.html",
+      "section": "DESCRIPTION / RETURN VALUE",
+      "kind": "Linux man-pages 6.18"
+    },
+    "man-times": {
+      "title": "times(2)",
+      "url": "https://man7.org/linux/man-pages/man2/times.2.html",
+      "section": "DESCRIPTION / ERRORS / RETURN VALUE",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-tkill": {
+      "title": "tkill(2)",
+      "url": "https://man7.org/linux/man-pages/man2/tkill.2.html",
+      "section": "DESCRIPTION / ERRORS / RETURN VALUE",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-uname": {
+      "title": "uname(2)",
+      "url": "https://man7.org/linux/man-pages/man2/uname.2.html",
+      "section": "DESCRIPTION / ERRORS / RETURN VALUE",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-wait": {
+      "title": "wait(2)",
+      "url": "https://man7.org/linux/man-pages/man2/wait.2.html",
+      "section": "DESCRIPTION · WNOHANG / RETURN VALUE",
+      "kind": "Linux man-pages 6.20"
+    },
+    "man-write": {
+      "title": "write(2)",
+      "url": "https://man7.org/linux/man-pages/man2/write.2.html",
+      "section": "DESCRIPTION / ERRORS / RETURN VALUE",
+      "kind": "Linux man-pages 6.20"
+    },
+    "ntty": {
+      "title": "N_TTY",
+      "url": "https://docs.kernel.org/driver-api/tty/n_tty.html",
+      "section": "Internal Functions · eraser",
+      "kind": "Linux 内核文档"
+    },
+    "oscomp": {
+      "title": "内核赛道公开测试",
+      "url": "https://github.com/oscomp/testsuits-for-oskernel",
+      "section": "README",
+      "kind": "赛方公开用例"
+    },
+    "paths": {
+      "title": "Pathname lookup",
+      "url": "https://docs.kernel.org/filesystems/path-lookup.html",
+      "section": "Introduction to pathname lookup / RCU-walk",
+      "kind": "Linux 内核文档"
+    },
+    "perf": {
+      "title": "perf-stat(1)",
+      "url": "https://man7.org/linux/man-pages/man1/perf-stat.1.html",
+      "section": "OPTIONS · --repeat",
+      "kind": "Linux 性能工具"
+    },
+    "posix-_Exit": {
+      "title": "_Exit()",
+      "url": "https://pubs.opengroup.org/onlinepubs/9799919799/functions/_Exit.html",
+      "section": "DESCRIPTION / RETURN VALUE / ERRORS",
+      "kind": "POSIX.1-2024 · Issue 8"
+    },
+    "posix-clock_gettime": {
+      "title": "clock_gettime()",
+      "url": "https://pubs.opengroup.org/onlinepubs/9799919799/functions/clock_gettime.html",
+      "section": "DESCRIPTION / RETURN VALUE / ERRORS",
+      "kind": "POSIX.1-2024 · Issue 8"
+    },
+    "posix-clock_nanosleep": {
+      "title": "clock_nanosleep()",
+      "url": "https://pubs.opengroup.org/onlinepubs/9799919799/functions/clock_nanosleep.html",
+      "section": "DESCRIPTION / RETURN VALUE / ERRORS",
+      "kind": "POSIX.1-2024 · Issue 8"
+    },
+    "posix-close": {
+      "title": "close()",
+      "url": "https://pubs.opengroup.org/onlinepubs/9799919799/functions/close.html",
+      "section": "DESCRIPTION / RETURN VALUE / ERRORS",
+      "kind": "POSIX.1-2024 · Issue 8"
+    },
+    "posix-dup": {
+      "title": "dup()",
+      "url": "https://pubs.opengroup.org/onlinepubs/9799919799/functions/dup.html",
+      "section": "DESCRIPTION / RETURN VALUE / ERRORS",
+      "kind": "POSIX.1-2024 · Issue 8"
+    },
+    "posix-exec": {
+      "title": "exec()",
+      "url": "https://pubs.opengroup.org/onlinepubs/9799919799/functions/exec.html",
+      "section": "DESCRIPTION / RETURN VALUE / ERRORS",
+      "kind": "POSIX.1-2024 · Issue 8"
+    },
+    "posix-fork": {
+      "title": "fork()",
+      "url": "https://pubs.opengroup.org/onlinepubs/9799919799/functions/fork.html",
+      "section": "DESCRIPTION / RETURN VALUE / ERRORS",
+      "kind": "POSIX.1-2024 · Issue 8"
+    },
+    "posix-fsync": {
+      "title": "fsync()",
+      "url": "https://pubs.opengroup.org/onlinepubs/9799919799/functions/fsync.html",
+      "section": "DESCRIPTION / RETURN VALUE / ERRORS",
+      "kind": "POSIX.1-2024 · Issue 8"
+    },
+    "posix-ftruncate": {
+      "title": "ftruncate()",
+      "url": "https://pubs.opengroup.org/onlinepubs/9799919799/functions/ftruncate.html",
+      "section": "DESCRIPTION / RETURN VALUE / ERRORS",
+      "kind": "POSIX.1-2024 · Issue 8"
+    },
+    "posix-getpid": {
+      "title": "getpid()",
+      "url": "https://pubs.opengroup.org/onlinepubs/9799919799/functions/getpid.html",
+      "section": "DESCRIPTION / RETURN VALUE / ERRORS",
+      "kind": "POSIX.1-2024 · Issue 8"
+    },
+    "posix-getrlimit": {
+      "title": "getrlimit()",
+      "url": "https://pubs.opengroup.org/onlinepubs/9799919799/functions/getrlimit.html",
+      "section": "DESCRIPTION / RETURN VALUE / ERRORS",
+      "kind": "POSIX.1-2024 · Issue 8"
+    },
+    "posix-kill": {
+      "title": "kill()",
+      "url": "https://pubs.opengroup.org/onlinepubs/9799919799/functions/kill.html",
+      "section": "DESCRIPTION / RETURN VALUE / ERRORS",
+      "kind": "POSIX.1-2024 · Issue 8"
+    },
+    "posix-lseek": {
+      "title": "lseek()",
+      "url": "https://pubs.opengroup.org/onlinepubs/9799919799/functions/lseek.html",
+      "section": "DESCRIPTION / RETURN VALUE / ERRORS",
+      "kind": "POSIX.1-2024 · Issue 8"
+    },
+    "posix-mkdir": {
+      "title": "mkdir()",
+      "url": "https://pubs.opengroup.org/onlinepubs/9799919799/functions/mkdir.html",
+      "section": "DESCRIPTION / RETURN VALUE / ERRORS",
+      "kind": "POSIX.1-2024 · Issue 8"
+    },
+    "posix-mmap": {
+      "title": "mmap()",
+      "url": "https://pubs.opengroup.org/onlinepubs/9799919799/functions/mmap.html",
+      "section": "DESCRIPTION / RETURN VALUE / ERRORS",
+      "kind": "POSIX.1-2024 · Issue 8"
+    },
+    "posix-mprotect": {
+      "title": "mprotect()",
+      "url": "https://pubs.opengroup.org/onlinepubs/9799919799/functions/mprotect.html",
+      "section": "DESCRIPTION / RETURN VALUE / ERRORS",
+      "kind": "POSIX.1-2024 · Issue 8"
+    },
+    "posix-munmap": {
+      "title": "munmap()",
+      "url": "https://pubs.opengroup.org/onlinepubs/9799919799/functions/munmap.html",
+      "section": "DESCRIPTION / RETURN VALUE / ERRORS",
+      "kind": "POSIX.1-2024 · Issue 8"
+    },
+    "posix-nanosleep": {
+      "title": "nanosleep()",
+      "url": "https://pubs.opengroup.org/onlinepubs/9799919799/functions/nanosleep.html",
+      "section": "DESCRIPTION / RETURN VALUE / ERRORS",
+      "kind": "POSIX.1-2024 · Issue 8"
+    },
+    "posix-open": {
+      "title": "open()",
+      "url": "https://pubs.opengroup.org/onlinepubs/9799919799/functions/open.html",
+      "section": "DESCRIPTION / RETURN VALUE / ERRORS",
+      "kind": "POSIX.1-2024 · Issue 8"
+    },
+    "posix-pipe": {
+      "title": "pipe()",
+      "url": "https://pubs.opengroup.org/onlinepubs/9799919799/functions/pipe.html",
+      "section": "DESCRIPTION / RETURN VALUE / ERRORS",
+      "kind": "POSIX.1-2024 · Issue 8"
+    },
+    "posix-poll": {
+      "title": "poll()",
+      "url": "https://pubs.opengroup.org/onlinepubs/9799919799/functions/poll.html",
+      "section": "DESCRIPTION / RETURN VALUE / ERRORS",
+      "kind": "POSIX.1-2024 · Issue 8"
+    },
+    "posix-read": {
+      "title": "read()",
+      "url": "https://pubs.opengroup.org/onlinepubs/9799919799/functions/read.html",
+      "section": "DESCRIPTION / RETURN VALUE / ERRORS",
+      "kind": "POSIX.1-2024 · Issue 8"
+    },
+    "posix-readdir": {
+      "title": "readdir()",
+      "url": "https://pubs.opengroup.org/onlinepubs/9799919799/functions/readdir.html",
+      "section": "DESCRIPTION / RETURN VALUE / ERRORS",
+      "kind": "POSIX.1-2024 · Issue 8"
+    },
+    "posix-sched_yield": {
+      "title": "sched_yield()",
+      "url": "https://pubs.opengroup.org/onlinepubs/9799919799/functions/sched_yield.html",
+      "section": "DESCRIPTION / RETURN VALUE / ERRORS",
+      "kind": "POSIX.1-2024 · Issue 8"
+    },
+    "posix-shmat": {
+      "title": "shmat()",
+      "url": "https://pubs.opengroup.org/onlinepubs/9799919799/functions/shmat.html",
+      "section": "DESCRIPTION / RETURN VALUE / ERRORS",
+      "kind": "POSIX.1-2024 · Issue 8"
+    },
+    "posix-shmget": {
+      "title": "shmget()",
+      "url": "https://pubs.opengroup.org/onlinepubs/9799919799/functions/shmget.html",
+      "section": "DESCRIPTION / RETURN VALUE / ERRORS",
+      "kind": "POSIX.1-2024 · Issue 8"
+    },
+    "posix-times": {
+      "title": "times()",
+      "url": "https://pubs.opengroup.org/onlinepubs/9799919799/functions/times.html",
+      "section": "DESCRIPTION / RETURN VALUE / ERRORS",
+      "kind": "POSIX.1-2024 · Issue 8"
+    },
+    "posix-uname": {
+      "title": "uname()",
+      "url": "https://pubs.opengroup.org/onlinepubs/9799919799/functions/uname.html",
+      "section": "DESCRIPTION / RETURN VALUE / ERRORS",
+      "kind": "POSIX.1-2024 · Issue 8"
+    },
+    "posix-wait": {
+      "title": "wait()",
+      "url": "https://pubs.opengroup.org/onlinepubs/9799919799/functions/wait.html",
+      "section": "DESCRIPTION / RETURN VALUE / ERRORS",
+      "kind": "POSIX.1-2024 · Issue 8"
+    },
+    "posix-write": {
+      "title": "write()",
+      "url": "https://pubs.opengroup.org/onlinepubs/9799919799/functions/write.html",
+      "section": "DESCRIPTION / RETURN VALUE / ERRORS",
+      "kind": "POSIX.1-2024 · Issue 8"
+    },
+    "pt": {
+      "title": "Page Tables",
+      "url": "https://docs.kernel.org/mm/page_tables.html",
+      "section": "MMU, TLB, and Page Faults",
+      "kind": "Linux 内核文档"
+    },
+    "repro": {
+      "title": "Reproducible builds",
+      "url": "https://docs.kernel.org/kbuild/reproducible-builds.html",
+      "section": "Reproducible builds · Timestamps / Absolute filenames",
+      "kind": "Linux 内核文档"
+    },
+    "riscv": {
+      "title": "Supervisor ISA",
+      "url": "https://docs.riscv.org/reference/isa/v20260120/priv/supervisor.html",
+      "section": "§11.1.1 监督态寄存器、§11.1.3 地址转换",
+      "kind": "RISC-V 特权架构 v20260120"
+    },
+    "sched": {
+      "title": "CFS Scheduler",
+      "url": "https://docs.kernel.org/scheduler/sched-design-CFS.html",
+      "section": "§6 Scheduling classes · pick_next_task",
+      "kind": "Linux 内核文档"
+    },
+    "smp": {
+      "title": "Scheduler Domains",
+      "url": "https://docs.kernel.org/scheduler/sched-domains.html",
+      "section": "Scheduler Domains · load_balance",
+      "kind": "Linux 内核文档"
+    },
+    "timer": {
+      "title": "High resolution timers and dynamic ticks design notes",
+      "url": "https://docs.kernel.org/timers/highres.html",
+      "section": "clock event management",
+      "kind": "Linux 内核文档"
+    },
+    "tty": {
+      "title": "TTY Driver and TTY Operations",
+      "url": "https://docs.kernel.org/driver-api/tty/tty_driver.html",
+      "section": "TTY Operations Reference",
+      "kind": "Linux 内核文档"
+    },
+    "user": {
+      "title": "Unreliable Guide To Hacking The Linux Kernel",
+      "url": "https://docs.kernel.org/kernel-hacking/hacking.html",
+      "section": "Common Routines · copy_to_user / copy_from_user",
+      "kind": "Linux 内核文档"
+    },
+    "vfs": {
+      "title": "Overview of the Linux Virtual File System",
+      "url": "https://docs.kernel.org/filesystems/vfs.html",
+      "section": "The File Object / Directory Entry Cache (dcache)",
+      "kind": "Linux 内核文档"
+    },
+    "virt14": {
+      "title": "Virtual I/O Device (VIRTIO) 1.4 CS01",
+      "url": "https://docs.oasis-open.org/virtio/virtio/v1.4/cs01/virtio-v1.4-cs01.html",
+      "section": "§2.7.5 描述符表、§3.1 初始化、§5.2 块设备",
+      "kind": "OASIS 委员会规范"
+    },
+    "virtio": {
+      "title": "Virtio on Linux",
+      "url": "https://docs.kernel.org/driver-api/virtio/virtio.html",
+      "section": "Device discovery and probing / virtqueues",
+      "kind": "Linux 内核文档"
+    },
+    "wait": {
+      "title": "Driver Basics",
+      "url": "https://docs.kernel.org/driver-api/basics.html",
+      "section": "Wait queues and Wake events",
+      "kind": "Linux 内核文档"
+    }
+  }
+}

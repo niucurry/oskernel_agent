@@ -406,8 +406,9 @@ def discover_active_local_cargo_crates(repo_root: Path) -> tuple[set[str], dict[
 class FrozenRepoIndex:
     """Deterministic whole-checkout lexical/symbol/caller/field/type/reachability index pinned to one repo root."""
 
-    def __init__(self, repo_root: Path) -> None:
+    def __init__(self, repo_root: Path, *, include_dependencies: bool = False) -> None:
         self.repo_root = repo_root.resolve()
+        self.include_dependencies = include_dependencies
         self.files: dict[str, list[str]] = {}
         self.file_sha256: dict[str, str] = {}
         self.definitions: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -450,8 +451,17 @@ class FrozenRepoIndex:
         manifest_parts: list[str] = []
         patched_prefixes = self._discover_patched_local_crate_dirs()
         self.patched_local_crate_dirs: set[str] = patched_prefixes
+        # A capability evaluation can follow calls into any local library. Keep the
+        # historical audit's narrower Cargo policy and fingerprints unchanged.
+        skipped = _SKIP_DIR_NAMES
+        if self.include_dependencies:
+            skipped = (skipped - {"vendor", "third_party"}) | {
+                "test", "tests", "examples", "benches", "fixtures", "fuzz",
+            }
         for path in sorted(self.repo_root.rglob("*")):
             if path.is_symlink():
+                if self.include_dependencies:
+                    continue
                 try:
                     resolved = path.resolve()
                     resolved.relative_to(self.repo_root)
@@ -463,8 +473,8 @@ class FrozenRepoIndex:
                 continue
             rel = path.relative_to(self.repo_root).as_posix()
             rel_parts = path.relative_to(self.repo_root).parts
-            if any(part in _SKIP_DIR_NAMES for part in rel_parts[:-1]):
-                if not any(rel.startswith(pref + "/") for pref in patched_prefixes):
+            if any(part in skipped for part in rel_parts[:-1]):
+                if self.include_dependencies or not any(rel.startswith(pref + "/") for pref in patched_prefixes):
                     continue
             try:
                 raw = path.read_bytes()

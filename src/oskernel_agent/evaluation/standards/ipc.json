@@ -1,0 +1,133 @@
+{
+  "id": "macro-ipc-1.0",
+  "title": "进程间通信",
+  "domain": "ipc",
+  "scope": "竞赛宏内核的静态实现证据，仅核对子要求所列行为。",
+  "items": [
+    {
+      "id": "IP01",
+      "name": "建立管道",
+      "entries": [
+        "sys_pipe2",
+        "sys_pipe"
+      ],
+      "hints": [
+        "pipe",
+        "pipe2",
+        "pipealloc"
+      ],
+      "checks": [
+        ["a", "创建成对管道端点", "\\b(?:pipealloc|make_pipe|new_pipe|create_pipe|pipe_pair|pipe|Pipe::new|\\w*pipe_alloc)\\s*\\("],
+        ["b", "将描述符对交给调用方", "copyout\\(|vm_write\\w*\\(|copy_to_user\\(|\\.write\\("]
+      ]
+    },
+    {
+      "id": "IP02",
+      "name": "管道数据传输",
+      "entries": [
+        "Pipe::read",
+        "Pipe::write",
+        "piperead",
+        "pipewrite",
+        "pipe_read",
+        "pipe_write",
+        "read_pipe",
+        "write_pipe"
+      ],
+      "hints": [
+        "pipe",
+        "ring",
+        "buffer"
+      ],
+      "anchor": "kernel",
+      "checks": [
+        ["a", "访问管道缓冲区或游标", "(?:nread|nwrite|ring_buf|ringbuf|buffer|\\.buf\\b|->data\\b)"],
+        ["b", "传输字节或推进游标", "copyout\\(|copyin\\(|advance_read_index|advance_write_index|read_slice\\(|write_slice\\(|(?:nread|nwrite)(?:\\+\\+|\\s*\\+=)|copy_from_slice"]
+      ]
+    },
+    {
+      "id": "IP03",
+      "name": "Futex 等待与唤醒分派",
+      "entries": [
+        "sys_futex",
+        "sys_futex_time64"
+      ],
+      "hints": [
+        "futex",
+        "wait",
+        "wake"
+      ],
+      "checks": [
+        ["a", "等待操作转入等待处理", "(?:WAIT|::Wait)[\\s\\S]{0,650}?(?:wait\\w*|sleep\\w*)\\s*\\("],
+        ["b", "唤醒操作转入唤醒处理", "(?:WAKE|::Wake)[\\s\\S]{0,550}?wake\\w*\\s*\\("]
+      ]
+    },
+    {
+      "id": "IP04",
+      "name": "发送进程信号",
+      "entries": [
+        "sys_kill",
+        "sys_tkill",
+        "sys_tgkill"
+      ],
+      "hints": [
+        "kill",
+        "send_signal",
+        "signal"
+      ],
+      "checks": [
+        ["a", "根据目标标识选择接收者", "\\b(?:pid|tid|tgid|target)\\b"],
+        ["b", "传递信号给目标处理逻辑", "(?:\\w*kill|send_\\w*signal\\w*|deliver_signal|signal_send|send_sig\\w*)\\s*\\("]
+      ]
+    },
+    {
+      "id": "IP05",
+      "name": "共享内存段获取",
+      "entries": [
+        "sys_shmget"
+      ],
+      "hints": [
+        "shmget",
+        "shared",
+        "segment"
+      ],
+      "checks": [
+        ["a", "按键或创建标志处理共享段", "IPC_CREAT|IPC_PRIVATE|\\bkey\\b"],
+        ["b", "索引现有段或建立新段", "(?:segments|shm_table|\\.insert\\(|\\.get\\(|shmget\\(|alloc_shm\\(|new_segment\\()"]
+      ]
+    },
+    {
+      "id": "IP-A1",
+      "name": "Futex 等待队列迁移",
+      "entries": [
+        "sys_futex"
+      ],
+      "hints": [
+        "futex",
+        "requeue"
+      ],
+      "base": "IP03",
+      "checks": [
+        ["a", "区分队列重排操作", "REQUEUE|::(?:Cmp)?Requeue"],
+        ["b", "向重排操作传入目标地址或队列", "requeue\\w*\\s*\\([^;]{0,400}(?:uaddr2|new_addr|target|key2|dest)"]
+      ]
+    },
+    {
+      "id": "IP-A2",
+      "name": "共享段附加到进程地址空间",
+      "entries": [
+        "sys_shmat"
+      ],
+      "hints": [
+        "shmat",
+        "shared",
+        "address"
+      ],
+      "base": "IP05",
+      "checks": [
+        ["a", "按段标识取得共享对象", "\\b(?:shmid|segment|shm_id)\\b"],
+        ["b", "创建共享映射或附加记录", "\\b(?:map\\w*|shmat|attach\\w*|add_mapping)\\s*\\("]
+      ]
+    }
+  ]
+}

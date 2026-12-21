@@ -1,0 +1,131 @@
+{
+  "id": "macro-syscall-1.0",
+  "title": "系统调用与时间",
+  "domain": "syscall",
+  "scope": "竞赛宏内核的静态实现证据，仅核对子要求所列行为。",
+  "items": [
+    {
+      "id": "SY01",
+      "name": "系统调用号分派",
+      "entries": [
+        "syscall",
+        "handle_syscall",
+        "syscall_dispatch",
+        "do_syscall"
+      ],
+      "hints": [
+        "syscall",
+        "dispatch",
+        "sysno"
+      ],
+      "anchor": "kernel",
+      "checks": [
+        ["a", "从执行上下文或参数取得系统调用号", "sysno\\(|syscall_id|\\b(?:nr|sysno|syscall_num)\\b|\\ba\\[7\\]|->a7"],
+        ["b", "根据调用号选择处理函数", "case\\s+SYS_|Sysno::\\w+\\s*=>|syscalls\\[|syscall_table\\["]
+      ]
+    },
+    {
+      "id": "SY02",
+      "name": "读取系统时钟",
+      "entries": [
+        "sys_clock_gettime",
+        "sys_gettimeofday"
+      ],
+      "hints": [
+        "clock_gettime",
+        "time",
+        "timeval"
+      ],
+      "checks": [
+        ["a", "取得动态时间值", "(?:time_now|clock_now|\\w*_time|\\w*get_time\\w*|\\w*get_ntime|\\w*_now|\\w*_time_nanos)\\s*\\("],
+        ["b", "向调用方写入时间数据", "copyout\\(|vm_write\\w*\\(|copy_to_user\\(|\\.write\\("]
+      ]
+    },
+    {
+      "id": "SY03",
+      "name": "报告系统标识",
+      "entries": [
+        "sys_uname"
+      ],
+      "hints": [
+        "utsname",
+        "uname",
+        "machine"
+      ],
+      "checks": [
+        ["a", "构造或读取系统标识信息", "utsname|UTSNAME|\\.sysname|\\.machine|uname\\(|UNAME"],
+        ["b", "向调用方交付标识信息", "copyout\\(|vm_write\\w*\\(|copy_to_user\\(|\\.write\\("]
+      ]
+    },
+    {
+      "id": "SY04",
+      "name": "读取进程时间统计",
+      "entries": [
+        "sys_times",
+        "sys_getrusage"
+      ],
+      "hints": [
+        "times",
+        "utime",
+        "stime",
+        "usage"
+      ],
+      "checks": [
+        ["a", "取得进程或线程的计时数据", "utime|stime|time_stat|cpu_time|user_time|runtime\\(|usage\\("],
+        ["b", "向调用方传递统计数据", "copyout\\(|vm_write\\w*\\(|copy_to_user\\(|\\.write\\("]
+      ]
+    },
+    {
+      "id": "SY05",
+      "name": "获取进程资源限额",
+      "entries": [
+        "sys_prlimit64",
+        "sys_getrlimit"
+      ],
+      "hints": [
+        "prlimit",
+        "rlimit",
+        "resource"
+      ],
+      "checks": [
+        ["a", "按资源类型或编号选择限额", "\\bresource\\b|RLIMIT_\\w+"],
+        ["b", "读取当前限额并准备旧值", "\\brlimits?\\b|\\w*get_?rlimit\\w*\\(|\\.limit\\(|old_limit\\.vm_write"]
+      ]
+    },
+    {
+      "id": "SY-A1",
+      "name": "多类时钟选择",
+      "entries": [
+        "sys_clock_gettime"
+      ],
+      "hints": [
+        "clock",
+        "realtime",
+        "monotonic"
+      ],
+      "base": "SY02",
+      "checks": [
+        ["a", "存在实时时钟分支", "(?:CLOCK_REALTIME|::Realtime|::REALTIME)\\b"],
+        ["b", "存在单调时钟分支", "(?:CLOCK_MONOTONIC|::Monotonic|::MONOTONIC)\\b"]
+      ]
+    },
+    {
+      "id": "SY-A2",
+      "name": "周期性间隔定时器",
+      "entries": [
+        "sys_setitimer",
+        "sys_settimer"
+      ],
+      "hints": [
+        "itimer",
+        "interval",
+        "timer"
+      ],
+      "base": "SY02",
+      "checks": [
+        ["a", "从定时器请求读取周期属性", "it_interval|\\.interval\\b|interval\\s*="],
+        ["b", "把定时器请求交给进程或定时器后端", "set_?itimer\\w*\\(|set_timer\\(|\\.set\\(|timer\\w*\\s*=|\\.arm\\("]
+      ]
+    }
+  ]
+}

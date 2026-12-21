@@ -1,0 +1,564 @@
+{
+  "id": "kernel-supplement-2026.1",
+  "title": "赛规与行业接口补充项",
+  "scope": "按具体路径核对功能和可选工程机制",
+  "items": [
+    {
+      "id": "SY06",
+      "name": "系统调用 ABI 参数和结果",
+      "domain": "syscall",
+      "entries": [
+        "syscall",
+        "handle_syscall",
+        "syscall_dispatch",
+        "do_syscall"
+      ],
+      "anchor": "kernel",
+      "hints": [
+        "syscall",
+        "register"
+      ],
+      "checks": [
+        [
+          "a",
+          "取得用户寄存器参数或已解码的参数数组",
+          "\\b(?:args|a|argv|params)\\s*\\[\\s*[0-5]\\s*\\](?!\\s*=(?!=))|(?:trapframe|uctx|tf)(?:\\.|->)(?:a[0-5]\\b|arg\\w*)(?!\\s*=)|\\b\\w*get_arg\\s*\\("
+        ],
+        [
+          "b",
+          "将结果写入返回寄存器或返回上下文",
+          "(?:trapframe|tf|ctx|uctx)(?:\\.|->)a0\\s*=\\s*\\w+|(?:set_retval|set_return_value|set_syscall_ret|set_result|set_ret)\\s*\\(\\s*(?:ret\\w*|res\\w*|val\\w*|output\\w*)\\b"
+        ]
+      ]
+    },
+    {
+      "id": "SY07",
+      "name": "未实现的系统调用号",
+      "domain": "syscall",
+      "entries": [
+        "syscall",
+        "handle_syscall",
+        "syscall_dispatch",
+        "do_syscall"
+      ],
+      "anchor": "kernel",
+      "hints": [
+        "syscall",
+        "error"
+      ],
+      "checks": [
+        [
+          "a",
+          "存在未识别调用号的分派路径",
+          "default\\s*:|\\b_\\s*=>|(?:None|Err\\([^)]*\\))\\s*=>|(?:try_from|from_raw)\\s*\\(|let\\s+Some\\([^)]*\\)\\s*=\\s*\\w+::(?:new|try_from)\\([^;]{0,100}?\\)\\s*else\\s*\\{"
+        ],
+        [
+          "b",
+          "该路径按系统调用 ABI 报告 ENOSYS",
+          "(?:default\\s*:|\\b_\\s*=>|(?:None|Err\\([^)]*\\))\\s*=>|(?:try_from|from_raw)\\s*\\(|let\\s+Some\\([^)]*\\)\\s*=\\s*\\w+::(?:new|try_from)\\([^;]{0,100}?\\)\\s*else\\s*\\{)(?:\\s*\\w+!\\([^;]*\\);)?[^;]{0,220}?\\b(?:ENOSYS|NoSys|NotImplemented|FunctionNotImplemented)\\b"
+        ]
+      ]
+    },
+    {
+      "id": "FS13",
+      "name": "无效描述符的读取结果",
+      "domain": "filesystem",
+      "entries": [
+        "sys_read"
+      ],
+      "anchor": "dispatch",
+      "hints": [
+        "fd",
+        "descriptor"
+      ],
+      "checks": [
+        [
+          "a",
+          "对读取目标进行描述符表查找或合法性判断",
+          "(?:get_file_like|from_fd|fdget|fd_lookup)\\s*\\(|ofile\\s*\\[|\\bfd\\s*<\\s*0"
+        ],
+        [
+          "b",
+          "无效描述符路径产生 EBADF 或等价内部错误",
+          "\\b(?:EBADF|BadFileDescriptor|BadFd|BadFD)\\b"
+        ]
+      ]
+    },
+    {
+      "id": "FS14",
+      "name": "VFS 路径查找与节点交接",
+      "domain": "filesystem",
+      "entries": [
+        "sys_openat",
+        "sys_open"
+      ],
+      "anchor": "dispatch",
+      "hints": [
+        "path",
+        "vfs",
+        "open"
+      ],
+      "checks": [
+        [
+          "a",
+          "使用目录上下文或根节点解析目标路径",
+          "(?:resolve\\w*|namei|lookup\\w*|get_absolute_path|path_walk|open_at|open_file_at)\\s*\\("
+        ],
+        [
+          "b",
+          "将节点或解析后的路径交给文件操作层",
+          "(?:\\b(?:open|openat|fileopen|open_with_\\w+|\\w*_open(?:at)?|lookup_inode)\\s*\\(|\\.open\\w*\\()"
+        ]
+      ]
+    },
+    {
+      "id": "MM06",
+      "name": "页表遍历与地址转换",
+      "domain": "memory",
+      "entries": [
+        "walkaddr",
+        "walk",
+        "translate_va",
+        "translate",
+        "virt_to_phys",
+        "query_page",
+        "lookup_page",
+        "get_page_table_entry",
+        "page_walk"
+      ],
+      "anchor": "kernel",
+      "hints": [
+        "page",
+        "pte",
+        "walk"
+      ],
+      "checks": [
+        [
+          "a",
+          "依据虚拟地址定位页表项或映射层级",
+          "(?:PX\\s*\\(|p[gt]e?_index|vpn\\w*|\\.query\\(|walk\\w*\\(|\\.indices\\(|page_table|pagetable)"
+        ],
+        [
+          "b",
+          "读取有效映射的物理页号或物理地址",
+          "(?:PTE2PA|\\.paddr\\(|\\.ppn\\(|pte\\w*phys|phys_addr|paddr\\b|\\bppn\\b|pte\\s*>>)"
+        ]
+      ]
+    },
+    {
+      "id": "MM07",
+      "name": "缺页处理与地址空间更新",
+      "domain": "memory",
+      "entries": [
+        "handle_page_fault",
+        "handle_page_fault_concurrent",
+        "page_fault_handler",
+        "do_page_fault",
+        "pagefault",
+        "usertrap",
+        "new_user_task"
+      ],
+      "anchor": "kernel",
+      "hints": [
+        "fault",
+        "page"
+      ],
+      "checks": [
+        [
+          "a",
+          "取得故障地址或访问类型",
+          "(?:fault_addr|fault_va|PageFault\\(|stval|r_stval|badv|fault_flags|fault_vaddr|fault_address)"
+        ],
+        [
+          "b",
+          "交给缺页处理器解析映射或按故障结果分流",
+          "(?:handle_page_fault\\w*|do_page_fault|map_page\\w*|lazy_alloc\\w*|resolve_fault|pagefault\\w*)\\s*\\(|MAPERR|ACCERR"
+        ]
+      ]
+    },
+    {
+      "id": "MM08",
+      "name": "页表访问属性与用户态隔离",
+      "domain": "memory",
+      "entries": [
+        "walkaddr",
+        "copyout",
+        "copyin",
+        "handle_page_fault",
+        "handle_page_fault_concurrent",
+        "user_access",
+        "check_user_range",
+        "map_user_page"
+      ],
+      "anchor": "kernel",
+      "hints": [
+        "user",
+        "perm",
+        "pte"
+      ],
+      "checks": [
+        [
+          "a",
+          "区分用户可访问的映射或地址范围",
+          "PTE_U\\b|::USER\\b|USER_(?:SPACE|END|TOP|LIMIT)|is_user\\w*\\("
+        ],
+        [
+          "b",
+          "按访问方式或页表属性选择处理路径",
+          "(?:if|match|return|contains|intersects)[^;{}]{0,160}(?:PTE_[RWX]|::(?:READ|WRITE|EXECUTE)|is_writable|access_flags|user_flags)"
+        ]
+      ]
+    },
+    {
+      "id": "PR06",
+      "name": "fork 的父子返回语义",
+      "domain": "process",
+      "entries": [
+        "sys_fork",
+        "sys_clone",
+        "sys_clone3"
+      ],
+      "anchor": "dispatch",
+      "hints": [
+        "fork",
+        "clone",
+        "child"
+      ],
+      "checks": [
+        [
+          "a",
+          "准备子任务的零返回值",
+          "(?:->a0|\\.a0|regs\\[\\s*(?:10|4)\\s*\\])\\s*=\\s*0\\b|(?:set_retval|set_return_value|set_syscall_ret)\\(0\\)"
+        ],
+        [
+          "b",
+          "父任务取得新进程标识",
+          "(?:return|Ok\\()[^;\\n]{0,110}(?:pid|child_id|child_tid|new_tid|tid\\b)"
+        ]
+      ]
+    },
+    {
+      "id": "IO01",
+      "name": "就绪事件等待与交付",
+      "domain": "ipc",
+      "entries": [
+        "sys_poll",
+        "sys_ppoll",
+        "sys_epoll_wait",
+        "sys_epoll_pwait",
+        "sys_select",
+        "sys_pselect6"
+      ],
+      "anchor": "dispatch",
+      "hints": [
+        "poll",
+        "select",
+        "event"
+      ],
+      "checks": [
+        [
+          "a",
+          "按请求的描述符或事件集启动等待或轮询",
+          "\\b(?:poll\\w*|epoll\\w*|select\\w*|wait_events|do_poll|do_select)\\s*\\("
+        ],
+        [
+          "b",
+          "回传就绪集合、事件标志或就绪数量",
+          "\\.revents\\s*=\\s*\\w+|copyout\\(|vm_write\\w*\\(|copy_to_user\\(|return\\s+(?:ready_count|nfds_ready)\\b"
+        ]
+      ]
+    },
+    {
+      "id": "AR06",
+      "name": "中断来源识别与中断处理",
+      "domain": "architecture",
+      "entries": [
+        "devintr",
+        "usertrap",
+        "kerneltrap",
+        "handle_trap",
+        "handle_irq",
+        "irq_handler",
+        "dispatch_irq",
+        "init_interrupt",
+        "new_user_task"
+      ],
+      "anchor": "kernel",
+      "hints": [
+        "irq",
+        "interrupt",
+        "timer"
+      ],
+      "checks": [
+        [
+          "a",
+          "识别外部中断或定时器中断来源",
+          "(?:Interrupt|irq\\b|SCAUSE|scause|plic_claim|timer_interrupt|ESTAT)"
+        ],
+        [
+          "b",
+          "调用相应处理器或注册明确的处理回调",
+          "(?:\\w*intr|\\w*_irq|handle_interrupt|irq_dispatch|on_timer_tick|register\\w*handler|dispatch\\w*irq)\\s*\\("
+        ]
+      ]
+    },
+    {
+      "id": "CC01",
+      "name": "互斥访问与释放",
+      "domain": "synchronization",
+      "entries": [
+        "acquire",
+        "spin_lock",
+        "mutex_lock",
+        "lock_irqsave",
+        "piperead",
+        "pipewrite",
+        "scheduler",
+        "sys_futex",
+        "Pipe::read",
+        "Pipe::write"
+      ],
+      "anchor": "kernel",
+      "hints": [
+        "lock",
+        "mutex",
+        "spin"
+      ],
+      "checks": [
+        [
+          "a",
+          "获取锁或执行等价互斥操作",
+          "\\b(?:acquire|spin_lock\\w*|mutex_lock|lock|lock_irqsave|compare_exchange\\w*)\\s*\\("
+        ],
+        [
+          "b",
+          "临界操作有匹配的解锁或受作用域约束的锁守卫",
+          "\\b(?:release|spin_unlock\\w*|mutex_unlock|unlock\\w*|drop)\\s*\\(|let\\s+(?:mut\\s+)?(?P<guard>[a-zA-Z_]\\w*)\\s*=\\s*[^;]+\\.lock\\(\\)\\s*;[^}]{0,340}\\b(?P=guard)\\."
+        ]
+      ]
+    },
+    {
+      "id": "CC02",
+      "name": "条件等待和唤醒",
+      "domain": "synchronization",
+      "entries": [
+        "piperead",
+        "pipewrite",
+        "pipe_read",
+        "pipe_write",
+        "Pipe::read",
+        "Pipe::write",
+        "wait_event",
+        "wait_for_completion"
+      ],
+      "anchor": "kernel",
+      "hints": [
+        "wait",
+        "wake",
+        "pipe"
+      ],
+      "checks": [
+        [
+          "a",
+          "在条件未满足时等待或注册等待者",
+          "\\b(?:sleep\\w*|wait\\w*|block_until|register_waker|park|block_on)\\s*\\("
+        ],
+        [
+          "b",
+          "状态改变后通知相应的等待者",
+          "\\b(?:wake\\w*|notify\\w*|signal\\w*|unpark)\\s*\\("
+        ]
+      ]
+    },
+    {
+      "id": "CC03",
+      "name": "对象最后一次引用与资源回收",
+      "domain": "synchronization",
+      "entries": [
+        "fileclose",
+        "iput",
+        "close_file_like",
+        "release_file",
+        "fput",
+        "freeproc",
+        "put_page"
+      ],
+      "anchor": "kernel",
+      "hints": [
+        "free",
+        "release",
+        "close"
+      ],
+      "checks": [
+        [
+          "a",
+          "递减引用或检查最后持有者",
+          "(?:if|match)\\s+[^;]{0,120}strong_count\\s*\\(|\\b(?:fetch_sub|dec_ref\\w*|refcount_dec\\w*|kref_put)\\s*\\(|\\b(?:ref|refcnt|ref_count|f_count)\\s*(?:--|-=|==\\s*1)|--\\w+->(?:ref|refcnt|ref_count|f_count)\\b"
+        ],
+        [
+          "b",
+          "进入对象释放、后端关闭或销毁路径",
+          "\\b(?:\\w*free\\w*|iput|pipeclose|\\w*close\\w*|drop|destroy\\w*)\\s*\\(|->type\\s*=\\s*FD_NONE"
+        ]
+      ]
+    },
+    {
+      "id": "AR07",
+      "name": "RISC-V 启动与内核入口",
+      "domain": "architecture",
+      "entries": [
+        "start",
+        "start_kernel",
+        "kmain",
+        "main",
+        "kernel_main",
+        "rust_main",
+        "init_kernel"
+      ],
+      "anchor": "kernel",
+      "hints": [
+        "riscv",
+        "hart",
+        "sbi"
+      ],
+      "checks": [
+        [
+          "a",
+          "启动链出现 RISC-V 特有的交接或寄存器操作",
+          "(?:\\b(?:r_mhartid|w_satp|w_mstatus|sbi_\\w+|riscv_\\w+)\\s*\\(|\\bsatp::|\\bSstatus\\b)"
+        ],
+        [
+          "b",
+          "建立执行环境或移交内核主流程",
+          "\\b(?:w_mepc|\\w*start_kernel|kernel_main|init_early|setup_vm|sbi_hart_start)\\s*\\("
+        ]
+      ]
+    },
+    {
+      "id": "AR08",
+      "name": "LoongArch 启动与内核入口",
+      "domain": "architecture",
+      "entries": [
+        "start",
+        "start_kernel",
+        "kmain",
+        "main",
+        "kernel_main",
+        "rust_main",
+        "init_kernel"
+      ],
+      "anchor": "kernel",
+      "hints": [
+        "loongarch",
+        "la_",
+        "csr"
+      ],
+      "checks": [
+        [
+          "a",
+          "启动链使用 LoongArch 专有寄存器或平台入口",
+          "\\b(?:loongarch\\w*|csrwr\\w*|w_crmd|write_csr\\w*|csr_write\\w*|setup_dmw\\w*)\\s*\\(|\\b(?:crmd|dmw\\w*)::"
+        ],
+        [
+          "b",
+          "建立本机执行环境或调用本机硬件初始化逻辑",
+          "\\b(?:la_\\w*init\\w*|\\w*start_kernel|kernel_main|init_early|init_arch|setup_tlb\\w*)\\s*\\("
+        ]
+      ]
+    },
+    {
+      "id": "MM-A3",
+      "name": "写时复制的写故障处理",
+      "domain": "memory",
+      "entries": [
+        "cow_fault",
+        "handle_cow_fault",
+        "cow_alloc",
+        "handle_page_fault",
+        "handle_page_fault_concurrent",
+        "pagefault",
+        "usertrap"
+      ],
+      "anchor": "kernel",
+      "base": "MM07",
+      "hints": [
+        "cow",
+        "fault",
+        "copy"
+      ],
+      "checks": [
+        [
+          "a",
+          "写入时区分共享只读页和普通映射",
+          "\\b(?:PTE_COW|COW|Cow|CopyOnWrite|is_cow|cow_page)\\b"
+        ],
+        [
+          "b",
+          "复制页内容并切换写入方的映射",
+          "(?:copy_page|copy_nonoverlapping|memmove|memcpy|copy_from_slice)\\s*\\([\\s\\S]{0,600}(?:remap|map_page\\w*\\(|mappages\\(|set_pte|\\*pte\\s*=|update_page)"
+        ]
+      ]
+    },
+    {
+      "id": "FS-A6",
+      "name": "路径查找缓存与回退",
+      "domain": "filesystem",
+      "entries": [
+        "sys_openat",
+        "sys_open"
+      ],
+      "anchor": "dispatch",
+      "base": "FS14",
+      "hints": [
+        "cache",
+        "dentry",
+        "lookup"
+      ],
+      "checks": [
+        [
+          "a",
+          "按目录项或路径键查缓存",
+          "\\b(?:d_lookup|lookup_fast|dentry_cache|path_cache|dcache|lookup_cached|cache_lookup)\\b"
+        ],
+        [
+          "b",
+          "未命中时回退到后端并填入或更新缓存",
+          "(?:lookup_slow|lookup_inode|read_inode|\\.lookup\\(|dirlookup\\()[\\s\\S]{0,640}?(?:cache_insert|cache_add|\\.insert\\(|d_add\\(|cache_put)"
+        ]
+      ]
+    },
+    {
+      "id": "SC-A3",
+      "name": "多处理器就绪队列负载均衡",
+      "domain": "scheduler",
+      "entries": [
+        "load_balance",
+        "balance_load",
+        "rebalance_domains",
+        "steal_task",
+        "try_steal",
+        "scheduler",
+        "resched"
+      ],
+      "anchor": "kernel",
+      "base": "SC05",
+      "hints": [
+        "balance",
+        "steal",
+        "migrate"
+      ],
+      "checks": [
+        [
+          "a",
+          "根据队列负载、空闲状态或可运行任务数选择来源",
+          "(?:busiest|nr_running|load_avg|is_idle|queue_len|run_queue\\w*\\.len\\()"
+        ],
+        [
+          "b",
+          "将可运行任务迁移或从其他队列取回",
+          "\\b(?:migrate\\w*|steal\\w*|detach_tasks|pull_task\\w*|move_task\\w*)\\s*\\("
+        ]
+      ]
+    }
+  ]
+}

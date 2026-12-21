@@ -18,8 +18,6 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
-import yaml
-
 DEFAULT_LIBRARIES_PATH = "config/libraries.yaml"
 
 # 内置兜底：config/libraries.yaml 缺失时仍能工作（与该文件保持同步）。
@@ -93,7 +91,9 @@ def load_library_registry(
     libraries = _DEFAULT_LIBRARIES
     vendor_dirs = set(_DEFAULT_VENDOR_DIRS)
     p = Path(path or DEFAULT_LIBRARIES_PATH)
-    if p.exists():
+    if p.is_file():
+        import yaml
+
         data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
         libs = data.get("libraries")
         if libs:
@@ -103,7 +103,7 @@ def load_library_registry(
     seg_to_entry: dict[str, tuple[str, bool]] = {}
     for name, segs in libraries.items():
         required = set(_DEFAULT_CONTEXT_REQUIRED_SEGMENTS)
-        if p.exists():
+        if p.is_file():
             entry = next(
                 (item for item in (data.get("libraries") or []) if item.get("name") == name),
                 {},
@@ -128,7 +128,11 @@ def load_library_component_registry(
     :func:`discover_library_context` 用仓库内包清单和真实导入语句共同激活。
     """
     p = Path(path or DEFAULT_LIBRARIES_PATH)
-    data = yaml.safe_load(p.read_text(encoding="utf-8")) or {} if p.exists() else {}
+    data = {}
+    if p.is_file():
+        import yaml
+
+        data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
     configured = data.get("libraries") or []
     entries = configured or [
         {"name": name, "segments": segments}

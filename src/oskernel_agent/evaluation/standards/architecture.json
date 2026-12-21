@@ -1,0 +1,173 @@
+{
+  "id": "macro-architecture-1.0",
+  "title": "体系结构",
+  "domain": "architecture",
+  "scope": "竞赛宏内核的静态实现证据，仅核对子要求所列行为。",
+  "items": [
+    {
+      "id": "AR01",
+      "name": "内核启动初始化",
+      "entries": [
+        "main",
+        "kmain",
+        "kernel_main",
+        "rust_main",
+        "start",
+        "start_kernel",
+        "init_kernel"
+      ],
+      "hints": [
+        "boot",
+        "kernel",
+        "init",
+        "entry"
+      ],
+      "anchor": "kernel",
+      "checks": [
+        ["a", "进入平台或通用内核初始化逻辑", "(?:\\w*start_kernel|\\w*kernel_main|\\w*init\\w*|rust_main)\\s*\\("],
+        ["b", "配置运行环境或传递启动参数", "\\b(?:args|envs|hartid|cpu_id|hardware_cpu_id|stack|entry|cmdline)\\b|(?:w_\\w+|set_\\w+)\\("]
+      ]
+    },
+    {
+      "id": "AR02",
+      "name": "陷入事件分派",
+      "entries": [
+        "usertrap",
+        "kerneltrap",
+        "trap_handler",
+        "handle_trap",
+        "devintr",
+        "handle_exception",
+        "handle_user_trap",
+        "new_user_task",
+        "run_user_task"
+      ],
+      "hints": [
+        "trap",
+        "exception",
+        "interrupt"
+      ],
+      "anchor": "kernel",
+      "checks": [
+        ["a", "取得中断或异常原因", "(?:cause|scause|estat|ReturnReason|TrapReason|TrapKind|Trap::|exception_code|trap_reason)"],
+        ["b", "按事件选择处理路径", "\\b(?:match|switch|if)\\b[\\s\\S]{0,800}?(?:interrupt|irq|syscall|devintr|timer|exception|fault)"]
+      ]
+    },
+    {
+      "id": "AR03",
+      "name": "下一次时钟事件",
+      "entries": [
+        "timer_init",
+        "set_next_timeout",
+        "set_oneshot_timer",
+        "init_interrupt",
+        "init_timer"
+      ],
+      "hints": [
+        "timer",
+        "tick",
+        "deadline"
+      ],
+      "anchor": "kernel",
+      "checks": [
+        ["a", "取得当前计数或定时间隔", "(?:r_time|wall_time|monotonic_time|rdtime|time_ticks|current_ticks|TICKS_PER|period|interval|deadline|NANOS_PER|time_nanos)"],
+        ["b", "配置下一次定时通知", "\\b(?:set_timer|set_oneshot_timer|set_next_event|set_next_timeout|write_timer|w_stimecmp|\\w*timer_set)\\s*\\("]
+      ]
+    },
+    {
+      "id": "AR04",
+      "name": "任务上下文交接",
+      "entries": [
+        "sched",
+        "scheduler",
+        "switch_to",
+        "context_switch",
+        "swtch",
+        "switch_task"
+      ],
+      "hints": [
+        "context",
+        "switch",
+        "task"
+      ],
+      "anchor": "kernel",
+      "checks": [
+        ["a", "引用待保存与恢复的任务状态", "context|\\.ctx\\b|->ctx|prev_task|next_task|current_task"],
+        ["b", "调用体系结构切换原语", "\\b(?:\\w*swtch|switch_to\\w*|context_switch|switch_context|switch_task)\\s*\\("]
+      ]
+    },
+    {
+      "id": "AR05",
+      "name": "返回用户程序",
+      "entries": [
+        "usertrapret",
+        "return_to_user",
+        "run_user_task",
+        "run_user",
+        "new_user_task",
+        "user_return",
+        "trap_return"
+      ],
+      "hints": [
+        "user",
+        "trap",
+        "return",
+        "context"
+      ],
+      "anchor": "kernel",
+      "checks": [
+        ["a", "取得或准备用户寄存器上下文", "trapframe|trap_frame|uctx|user_ctx|UserContext|user_context"],
+        ["b", "进入用户态恢复或执行原语", "(?:userret|trap_return|return_to_user|run_user|\\.run|\\.execute|restore_user|sret|ertn)\\b"]
+      ]
+    },
+    {
+      "id": "AR-A1",
+      "name": "多核启动协调",
+      "entries": [
+        "start_secondary_cpus",
+        "smp_init",
+        "start_hart",
+        "start_kernel",
+        "kernel_main",
+        "main"
+      ],
+      "hints": [
+        "secondary",
+        "hart",
+        "smp",
+        "cpu"
+      ],
+      "anchor": "kernel",
+      "base": "AR01",
+      "checks": [
+        ["a", "选择其他处理器或遍历处理器集合", "\\b(?:for|while)\\b[\\s\\S]{0,270}?(?:hart|cpu|NCPU|core)"],
+        ["b", "请求启动其他处理器", "\\b(?:\\w*hart_start|start_secondary\\w*|start_cpu\\w*|boot_secondary\\w*|cpu_on)\\s*\\("]
+      ]
+    },
+    {
+      "id": "AR-A2",
+      "name": "分架构启动路径",
+      "entries": [
+        "main",
+        "kmain",
+        "rust_main",
+        "start",
+        "start_kernel",
+        "init_kernel",
+        "kernel_main"
+      ],
+      "hints": [
+        "loongarch",
+        "riscv",
+        "hal",
+        "boot"
+      ],
+      "anchor": "kernel",
+      "base": "AR01",
+      "checks": [
+        ["a", "在启动链中存在 RISC-V 专用调用或寄存器配置", "\\b(?:sbi_\\w+|w_mstatus|w_satp|r_mhartid|riscv_\\w+)\\s*\\("],
+        ["b", "在启动链中存在 LoongArch 专用调用或寄存器配置", "\\b(?:la_\\w+|loongarch\\w*|csrwr\\w*|w_crmd)\\s*\\("]
+      ]
+    }
+  ]
+}

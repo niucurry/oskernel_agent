@@ -1,0 +1,135 @@
+{
+  "id": "macro-process-1.0",
+  "title": "进程与线程",
+  "domain": "process",
+  "scope": "竞赛宏内核的静态实现证据，仅核对子要求所列行为。",
+  "items": [
+    {
+      "id": "PR01",
+      "name": "进程标识查询",
+      "entries": [
+        "sys_getpid"
+      ],
+      "hints": [
+        "pid",
+        "current",
+        "process"
+      ],
+      "checks": [
+        ["a", "取得当前进程或线程上下文", "\\b(?:current|myproc|current_task|current_process)\\s*\\("],
+        ["b", "读取所属进程标识", "\\b(?:visible_pid|pid|tgid|get_pid)\\b"]
+      ]
+    },
+    {
+      "id": "PR02",
+      "name": "派生执行单元",
+      "entries": [
+        "sys_clone",
+        "sys_fork",
+        "sys_clone3"
+      ],
+      "hints": [
+        "clone",
+        "fork",
+        "create",
+        "task"
+      ],
+      "checks": [
+        ["a", "进入派生或复制实现", "\\b(?:\\w*clone\\w*|\\w*fork\\w*|allocproc|new_task)\\s*\\("],
+        ["b", "准备子任务上下文或提交子任务", "copy\\w*\\(|spawn\\w*\\(|allocproc\\(|trapframe|new_task|child_ctx|child_uctx|RUNNABLE"]
+      ]
+    },
+    {
+      "id": "PR03",
+      "name": "装载用户程序",
+      "entries": [
+        "sys_execve",
+        "sys_execveat"
+      ],
+      "hints": [
+        "execve",
+        "image",
+        "elf",
+        "program"
+      ],
+      "checks": [
+        ["a", "取得程序路径与调用参数", "(?:path|filename)[\\s\\S]{0,360}?(?:argv|args)|(?:argv|args)[\\s\\S]{0,360}?(?:path|filename)"],
+        ["b", "提交映像装载或进程替换", "\\b(?:exec|do_exec\\w*|execve|load_\\w*program|load_elf|exec_app)\\s*\\("]
+      ]
+    },
+    {
+      "id": "PR04",
+      "name": "等待子进程状态",
+      "entries": [
+        "sys_wait4",
+        "sys_waitpid",
+        "sys_wait",
+        "sys_waitid"
+      ],
+      "hints": [
+        "wait",
+        "child",
+        "zombie"
+      ],
+      "checks": [
+        ["a", "按子进程标识或等待范围选择对象", "\\b(?:pid|child|children|wait_target|wait_pid|idtype)\\b"],
+        ["b", "进入等待或子进程回收路径", "(?:wait\\w*|reap\\w*|sleep_on_chan|do_wait\\w*)\\s*\\(|ZOMBIE"]
+      ]
+    },
+    {
+      "id": "PR05",
+      "name": "进程退出",
+      "entries": [
+        "sys_exit",
+        "sys_exit_group"
+      ],
+      "hints": [
+        "exit",
+        "terminate",
+        "process"
+      ],
+      "checks": [
+        ["a", "接收或编码退出值", "(?:exit_code|status|exit_state|exit\\(n\\)|\\bn\\s*<<)"],
+        ["b", "提交退出操作", "\\b(?:exit|do_exit|thread_exit|exit_current\\w*|terminate)\\s*\\("]
+      ]
+    },
+    {
+      "id": "PR-A1",
+      "name": "克隆时的线程组共享",
+      "entries": [
+        "sys_clone",
+        "sys_clone3"
+      ],
+      "hints": [
+        "clone",
+        "thread",
+        "group"
+      ],
+      "base": "PR02",
+      "checks": [
+        ["a", "根据线程克隆标志选择创建方式", "CLONE_THREAD|::THREAD\\b"],
+        ["b", "共享已有进程对象或线程组", "(?:proc\\w*|group)\\.clone\\(|thread_group|create_thread\\(|clone_thread\\(|alloc_thread\\(|thread_create\\("]
+      ]
+    },
+    {
+      "id": "PR-A2",
+      "name": "选择非阻塞等待方式",
+      "entries": [
+        "sys_wait4",
+        "sys_waitpid",
+        "sys_wait",
+        "sys_waitid"
+      ],
+      "hints": [
+        "wait",
+        "nohang",
+        "child"
+      ],
+      "base": "PR04",
+      "checks": [
+        ["a", "读取非阻塞等待选项", "WNOHANG|::NOHANG"],
+        ["b", "该选项有提前返回分支", "(?:WNOHANG|::NOHANG)[\\s\\S]{0,260}?(?:return|Ok\\(|break)"]
+      ]
+    }
+  ]
+}

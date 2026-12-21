@@ -1,0 +1,159 @@
+{
+  "id": "macro-device-1.0",
+  "title": "设备",
+  "domain": "device",
+  "scope": "竞赛宏内核的静态实现证据，仅核对子要求所列行为。",
+  "items": [
+    {
+      "id": "DV01",
+      "name": "控制台输出",
+      "entries": [
+        "Console::write",
+        "consolewrite",
+        "console_write",
+        "console_putchar",
+        "putchar",
+        "uartputc",
+        "write_bytes"
+      ],
+      "hints": [
+        "console",
+        "uart",
+        "putchar"
+      ],
+      "anchor": "kernel",
+      "checks": [
+        ["a", "处理输出字节或字符序列", "\\b(?:char|byte|bytes|buf|src|ch|c)\\b"],
+        ["b", "交给串口、固件或终端输出接口", "(?:put_char\\w*|uartputc\\w*|sbi_call|write_byte\\w*|console_putchar|console_write|putchar|write_reg)\\s*\\("]
+      ]
+    },
+    {
+      "id": "DV02",
+      "name": "控制台输入",
+      "entries": [
+        "Console::read",
+        "consoleread",
+        "console_read",
+        "uartgetc",
+        "console_getchar",
+        "read_bytes"
+      ],
+      "hints": [
+        "console",
+        "uart",
+        "getchar"
+      ],
+      "anchor": "kernel",
+      "checks": [
+        ["a", "从串口、固件或输入队列读取", "\\b(?:uartgetc|sbi_call|console_getchar|read_reg|read_bytes?|pop_front)\\s*\\(|\\b(?:rx|input)\\."],
+        ["b", "返回字符或拷贝到读取缓冲区", "\\breturn\\s+\\w+|copyout\\(|read_bytes|copy_from_slice|Ok\\("]
+      ]
+    },
+    {
+      "id": "DV03",
+      "name": "块设备初始化",
+      "entries": [
+        "virtio_disk_init",
+        "init_drivers",
+        "probe_all_devices",
+        "block_init",
+        "init_block_device"
+      ],
+      "hints": [
+        "virtio",
+        "block",
+        "disk",
+        "driver"
+      ],
+      "anchor": "kernel",
+      "checks": [
+        ["a", "探测设备或读取设备标识", "VENDOR_ID|DEVICE_ID|MAGIC_VALUE|probe_\\w*\\(|\\w*device_tree\\w*\\(|scan_bus\\("],
+        ["b", "设置队列、注册设备或保存设备实例", "QUEUE_\\w+|\\.push\\(|\\.register\\(|init_queue\\(|add_device\\(|\\.add\\("]
+      ]
+    },
+    {
+      "id": "DV04",
+      "name": "块数据传输",
+      "entries": [
+        "virtio_rw",
+        "disk_rw",
+        "read_block",
+        "write_block",
+        "raw_read",
+        "raw_write",
+        "read_sector",
+        "write_sector"
+      ],
+      "hints": [
+        "disk",
+        "block",
+        "sector",
+        "virtio"
+      ],
+      "anchor": "kernel",
+      "checks": [
+        ["a", "使用块号或扇区位置", "sector|block_id|blockno|block_num|block_idx"],
+        ["b", "提交块请求到设备或驱动队列", "QUEUE_NOTIFY|notify\\(|read_blocks?\\(|write_blocks?\\(|submit\\w*\\(|read_sector\\(|write_sector\\("]
+      ]
+    },
+    {
+      "id": "DV05",
+      "name": "终端设备控制分派",
+      "entries": [
+        "sys_ioctl"
+      ],
+      "hints": [
+        "ioctl",
+        "tty",
+        "device"
+      ],
+      "checks": [
+        ["a", "取得描述符对应设备对象", "get_file_like\\(|from_fd\\(|ofile\\s*\\[|fdget\\("],
+        ["b", "将命令传递至文件或设备控制接口", "(?:\\.ioctl|->ioctl|\\w+_ioctl|\\w*tty_ctl)\\s*\\("]
+      ]
+    },
+    {
+      "id": "DV-A1",
+      "name": "块设备多描述符请求",
+      "entries": [
+        "virtio_rw",
+        "disk_rw",
+        "submit_request"
+      ],
+      "hints": [
+        "virtio",
+        "descriptor",
+        "queue"
+      ],
+      "anchor": "kernel",
+      "base": "DV04",
+      "checks": [
+        ["a", "取得一组描述符或队列槽", "alloc\\w*_desc\\(|alloc_chain\\(|alloc\\w*descriptor\\("],
+        ["b", "构造前后相连的描述符或散布列表", "DESC_F_NEXT|\\.next\\s*=|->next\\s*=|scatter_gather|add_chain\\("]
+      ]
+    },
+    {
+      "id": "DV-A2",
+      "name": "控制台行编辑",
+      "entries": [
+        "drain_input",
+        "consoleintr",
+        "console_input",
+        "tty_receive",
+        "receive_char",
+        "process_char"
+      ],
+      "hints": [
+        "console",
+        "tty",
+        "input"
+      ],
+      "anchor": "kernel",
+      "base": "DV02",
+      "checks": [
+        ["a", "识别回退或删除键", "is_erase_char|BACKSPACE|ERASE|0x7[fF]|VERASE|backspace\\("],
+        ["b", "修改输入缓冲区或游标", "\\.pop\\(|\\.erase\\(|\\.e--|\\.e\\s*-=|delete_char\\(|erase_char\\("]
+      ]
+    }
+  ]
+}

@@ -21,12 +21,14 @@ oskernel-agent = "oskernel_agent.cli.agent:main"
 oskernel-setup = "oskernel_agent.cli.setup_opencode:setup"
 oskernel-compare = "oskernel_agent.comparison.pipeline.__main__:main"
 oskernel-finals = "oskernel_agent.finals.__main__:main"
+oskernel-evaluate = "oskernel_agent.evaluation.__main__:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["oskernel_agent*"]
 
 [tool.setuptools.package-data]
+"oskernel_agent.evaluation" = ["standards/*.json", "standards/2026/*.json"]
 "oskernel_agent.prompts" = ["templates/*.md"]
 "oskernel_agent.comparison.ai_detect.vendor.ai_code_detector" = ["templates/*.jinja2"]
 

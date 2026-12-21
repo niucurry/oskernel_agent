@@ -1,0 +1,132 @@
+{
+  "id": "macro-memory-1.0",
+  "title": "内存管理",
+  "domain": "memory",
+  "scope": "竞赛宏内核的静态实现证据，仅核对子要求所列行为。",
+  "items": [
+    {
+      "id": "MM01",
+      "name": "物理页申请",
+      "entries": [
+        "kalloc",
+        "alloc_frame",
+        "alloc_page",
+        "alloc_pages",
+        "page_alloc",
+        "pmem_alloc_pages"
+      ],
+      "hints": [
+        "frame",
+        "page",
+        "allocator",
+        "pmem"
+      ],
+      "anchor": "kernel",
+      "checks": [
+        ["a", "使用页分配器或可用页集合", "alloc_pages?\\s*\\(|free_list|freelist|global_allocator\\(|buddy_alloc|frame_alloc\\("],
+        ["b", "产生分配结果或物理地址", "\\breturn\\s+\\w+|\\bOk\\(|phys_addr|virt_to_phys|\\.map\\("]
+      ]
+    },
+    {
+      "id": "MM02",
+      "name": "调整进程堆边界",
+      "entries": [
+        "sys_brk",
+        "sys_sbrk"
+      ],
+      "hints": [
+        "brk",
+        "heap",
+        "growproc"
+      ],
+      "checks": [
+        ["a", "取得进程或堆状态", "current\\(|myproc\\(|heap|\\.brk\\b"],
+        ["b", "提交堆边界变动", "growproc\\(|set_brk\\(|brk\\s*=|\\.store\\(|\\.map_alloc\\(|set_heap|adjust_brk|heap_end\\s*="]
+      ]
+    },
+    {
+      "id": "MM03",
+      "name": "建立虚拟地址区间",
+      "entries": [
+        "sys_mmap",
+        "sys_mmap2"
+      ],
+      "hints": [
+        "mmap",
+        "mapping",
+        "vma"
+      ],
+      "checks": [
+        ["a", "处理区间长度或页对齐", "\\b(?:len|length|size)\\b\\s*(?:[!=<>]|as\\b|\\.)|align_\\w+\\(|PGROUNDUP"],
+        ["b", "向地址空间或映射后端提交区间", "\\b(?:mmap|do_mmap|map_alloc|map_fixed|map_region|map_area|alloc_mmap_vma|map)\\s*\\("]
+      ]
+    },
+    {
+      "id": "MM04",
+      "name": "解除地址映射",
+      "entries": [
+        "sys_munmap"
+      ],
+      "hints": [
+        "munmap",
+        "unmap",
+        "vma"
+      ],
+      "checks": [
+        ["a", "接收地址与区间长度", "(?:addr|start)[^;]{0,150}\\b(?:len|length|size)\\b"],
+        ["b", "调用解除映射操作", "(?:munmap|\\w*unmap\\w*|remove_area)\\s*\\("]
+      ]
+    },
+    {
+      "id": "MM05",
+      "name": "内存区域属性调整",
+      "entries": [
+        "sys_mprotect"
+      ],
+      "hints": [
+        "mprotect",
+        "protect",
+        "flags"
+      ],
+      "checks": [
+        ["a", "将请求的保护模式转换为映射属性", "PROT_\\w+|prot\\.into|from_bits\\w*\\(prot|\\w*perm\\w*\\(prot|\\bprot\\s+as"],
+        ["b", "提交区域保护属性变化", "(?:protect|change_flags|update_flags|set_flags)\\s*\\(|\\.flags\\s*=|->perm\\s*="]
+      ]
+    },
+    {
+      "id": "MM-A1",
+      "name": "文件映射的偏移与后端选择",
+      "entries": [
+        "sys_mmap",
+        "sys_mmap2"
+      ],
+      "hints": [
+        "mapping",
+        "file",
+        "offset"
+      ],
+      "base": "MM03",
+      "checks": [
+        ["a", "区分匿名映射与文件映射", "(?:MAP_|::)ANON\\w*|is_anonymous\\("],
+        ["b", "在文件映射中使用文件偏移", "(?:file|fd)[^;]{0,300}\\b(?:off|offset|file_offset)\\b|(?:off|offset)\\s*:[^;]{0,150}file"]
+      ]
+    },
+    {
+      "id": "MM-A2",
+      "name": "内存映射区间迁移",
+      "entries": [
+        "sys_mremap"
+      ],
+      "hints": [
+        "mremap",
+        "resize",
+        "mapping"
+      ],
+      "base": "MM03",
+      "checks": [
+        ["a", "处理区间移动或固定目标选项", "MREMAP_(?:MAYMOVE|FIXED)|::(?:MAYMOVE|FIXED)"],
+        ["b", "建立目标区域或执行迁移", "(?:remap|move_area|move_mapping|map_alloc|map_fixed|map_region|map|copy_within)\\s*\\("]
+      ]
+    }
+  ]
+}

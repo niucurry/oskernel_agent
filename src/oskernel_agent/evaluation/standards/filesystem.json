@@ -1,0 +1,126 @@
+{
+  "id": "macro-fs-1.0",
+  "title": "竞赛宏内核文件系统 · 静态实现标准",
+  "scope": "C/Rust 类 Unix 内核，核对已接入的处理路径及列出的操作。仅评价这些子要求，不代表完整 ABI、运行结果或作者身份。",
+  "items": [
+    {
+      "id": "FS01", "name": "打开文件并分配描述符", "entries": ["sys_openat", "sys_open"],
+      "checks": [
+        ["open", "从路径发起文件打开操作", "(?:\\bopen|\\w+_open(?:at)?|open_with_\\w+)\\s*\\("],
+        ["fd", "为结果分配或登记文件描述符", "\\b(?:fdalloc|add_to_fd(?:_table)?|add_file_like|alloc_fd|fd_install)\\s*\\("]
+      ]
+    },
+    {
+      "id": "FS02", "name": "按描述符读取", "entries": ["sys_read"],
+      "checks": [
+        ["lookup", "按描述符查找文件对象", "(?:ofile\\s*\\[|(?:get_file_like|from_fd|fdget|fd_lookup)\\s*\\()"],
+        ["read", "向文件读取操作传入目标缓冲区", "(?:->read|\\.read|\\b(?:fileread|vfs_read|read_file_like|file_read|ext4_fread))\\s*\\([^;]*?\\b(?:buf|buffer|va|addr|dst|uaddr)\\b"]
+      ]
+    },
+    {
+      "id": "FS03", "name": "按描述符写入", "entries": ["sys_write"],
+      "checks": [
+        ["lookup", "按描述符查找文件对象", "(?:ofile\\s*\\[|(?:get_file_like|from_fd|fdget|fd_lookup)\\s*\\()"],
+        ["write", "向文件写操作传入源缓冲区", "(?:->write|\\.write|\\b(?:filewrite|vfs_write|write_file_like|file_write|ext4_fwrite))\\s*\\([^;]*?\\b(?:buf|buffer|va|addr|src|uaddr)\\b"]
+      ]
+    },
+    {
+      "id": "FS04", "name": "关闭描述符", "entries": ["sys_close"],
+      "checks": [
+        ["remove", "从描述符表移除对应条目", "(?:ofile\\s*\\[fd\\]\\s*=\\s*(?:0|NULL)|\\.remove\\(fd\\b|\\b(?:fd_remove|remove_fd|fd_close)\\s*\\()"],
+        ["close", "执行关闭操作或取出对象并释放持有的引用", "(?:->close|fileclose|close_file_like|drop|file_close)\\s*\\("]
+      ]
+    },
+    {
+      "id": "FS05", "name": "复制描述符", "entries": ["sys_dup"],
+      "checks": [
+        ["source", "从原描述符取得文件对象", "(?:ofile\\s*\\[|(?:get_file_like|from_fd|fdget)\\s*\\()"],
+        ["copy", "将同一对象登记到新描述符", "(?:add_file_like_from|fdalloc|dup_file|fd_install)\\s*\\("]
+      ]
+    },
+    {
+      "id": "FS06", "name": "文件定位", "entries": ["sys_lseek"],
+      "checks": [
+        ["origin", "根据定位基准选择或约束偏移计算", "(?:match\\s+whence|switch\\s*\\(whence|whence\\s*[<>!=]=?|SeekFrom::)"],
+        ["seek", "传递偏移或定位参数并调用后端", "(?:\\.seek|\\w+_(?:lseek|fseek|seek))\\s*\\([^;]*?\\b(?:offset|pos)\\b"]
+      ]
+    },
+    {
+      "id": "FS07", "name": "建立目录", "entries": ["sys_mkdirat", "sys_mkdir"],
+      "checks": [
+        ["path", "解析父目录或目标路径", "(?:get_absolute_path|resolve_nonexistent|resolve_parent|nameiparent|path_lookup)\\s*\\("],
+        ["mkdir", "发起目录节点创建操作", "(?:\\w+_mkdir|ext4_dir_mk|create_dir)\\s*\\(|\\.create\\([^;]*?NodeType::Directory"]
+      ]
+    },
+    {
+      "id": "FS08", "name": "枚举目录项", "entries": ["sys_getdents64", "sys_getdents"],
+      "checks": [
+        ["iterate", "调用目录迭代后端", "(?:\\.read_dir|\\w+_getdents|ext4_dir_entry_next|dir_next)\\s*\\("],
+        ["copy", "将结果写入调用者缓冲区", "(?:vm_write_slice|copyout|copy_to_user)\\s*\\("]
+      ]
+    },
+    {
+      "id": "FS09", "name": "调整文件长度", "entries": ["sys_ftruncate"],
+      "checks": [
+        ["lookup", "查找需要调整的文件", "(?:ofile\\s*\\[|(?:from_fd|fdget|get_file_like)\\s*\\()"],
+        ["length", "将请求的长度传给截断或设置长度操作", "(?:set_len|\\w+_ftruncate|\\w+_truncate)\\s*\\([^;]*?\\b(?:len|length|size)\\b"]
+      ]
+    },
+    {
+      "id": "FS10", "name": "同步文件数据", "entries": ["sys_fsync"],
+      "checks": [
+        ["lookup", "根据描述符选择目标文件", "(?:ofile\\s*\\[|(?:from_fd|fdget|get_file_like)\\s*\\()"],
+        ["flush", "向后端提交同步或缓存刷新请求", "(?:\\.sync|\\w+_cache_flush|\\w+_fsync|flush_cache)\\s*\\("]
+      ]
+    },
+    {
+      "id": "FS11", "name": "挂载文件系统", "entries": ["sys_mount"],
+      "checks": [
+        ["target", "处理用户指定的挂载路径", "(?:get_absolute_path|vm_load_string|copyinstr|resolve)\\s*\\("],
+        ["mount", "提交文件系统和目标路径到挂载操作", "(?:mount_filesystem_at|fs_mount|vfs_mount|\\.mount)\\s*\\("]
+      ]
+    },
+    {
+      "id": "FS12", "name": "动态内存信息节点", "literal": "meminfo",
+      "checks": [
+        ["node", "注册或创建 meminfo 节点", "(?:create_file|\\.add|register_file|add_file)\\s*\\(\\s*\"(?:/proc/)?meminfo\""],
+        ["dynamic", "从内存管理状态获取空闲量并生成 MemFree", "(?:available_pages|free_pages|freeram|free_memory)\\s*\\([\\s\\S]{0,800}?MemFree:", "MemFree:\\s*[0-9]+\\s*kB"]
+      ]
+    },
+    {
+      "id": "FS-A1", "name": "缓存占用统计", "base": "FS12", "literal": "meminfo",
+      "checks": [
+        ["usage", "从内存统计中取出页缓存用量", "(?:usages\\s*\\([^;]*;[^;]*PageCache|page_cache_usage\\s*\\()"],
+        ["emit", "将缓存用量写入 Cached 字段", "(?<!Swap)Cached:\\s*(?:\\{|%)[\\s\\S]{0,500}?\\bcached\\b"]
+      ]
+    },
+    {
+      "id": "FS-A2", "name": "挂载点迁移与登记维护", "base": "FS11", "entries": ["sys_mount"],
+      "checks": [
+        ["move", "按迁移标志将源挂载点接入目标位置", "MS_MOVE[\\s\\S]{0,950}?bind_mount\\("],
+        ["update", "卸载旧位置并更新挂载路径集合", "\\.unmount\\(\\)[\\s\\S]{0,400}?(?:paths\\.push|register_mount_path\\(&target)"]
+      ]
+    },
+    {
+      "id": "FS-A3", "name": "文件监视项增量更新", "base": "FS01", "entries": ["sys_inotify_add_watch"],
+      "checks": [
+        ["merge", "已监视对象支持增量合并事件掩码", "IN_MASK_ADD[\\s\\S]{0,240}?\\.mask\\s*\\|\\s*mask"],
+        ["add", "新对象分配监视编号并加入监视集合", "(?:next_wd|alloc_wd)[\\s\\S]{0,220}?(?:watches\\.push|insert_watch)"]
+      ]
+    },
+    {
+      "id": "FS-A4", "name": "目录分批读取的游标管理", "base": "FS08", "entries": ["sys_getdents64", "sys_getdents"],
+      "checks": [
+        ["space", "根据剩余容量中止目录项写入", "(?:if\\s+!buffer\\.write_entry|if\\s*\\(totlen\\s*\\+\\s*reclen\\s*>\\s*count)"],
+        ["progress", "提交成功写入后的目录游标供后续读取", "(?:\\*dir_offset|dir->offset|f->f_pos)\\s*=\\s*(?:offset|next_offset|dir_pos)\\b"]
+      ]
+    },
+    {
+      "id": "FS-A5", "name": "按事件选择写入通知", "base": "FS03", "entries": ["sys_write"],
+      "checks": [
+        ["condition", "写入有进展时才触发修改事件", "if\\s*\\(?\\s*(?:written|nwritten|ret)\\s*>\\s*0[^{]*\\{[^}]*?IN_MODIFY"],
+        ["notify", "对写入文件发起两类独立事件通知", "(?:notify_inotify_file|inotify_modify)\\([^;]*;\\s*(?:notify_fanotify_modify|fanotify_modify)\\("]
+      ]
+    }
+  ]
+}
